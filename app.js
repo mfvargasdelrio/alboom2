@@ -550,7 +550,6 @@ function NewAlbumScreen({ navigation }) {
         privacy,
         invite_link: link,
         plan: 'Free',
-        photo_count: 0,
       }]).select().single();
 
       if (error) {
