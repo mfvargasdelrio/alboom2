@@ -1,11 +1,13 @@
-// alubum v1.1.0
+// alubum v1.2.0
 import { supabase } from './supabase';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import * as MediaLibrary from 'expo-media-library';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import * as TaskManager from 'expo-task-manager';
+import * as BackgroundFetch from 'expo-background-fetch';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
@@ -314,6 +316,137 @@ const formatBytes = (bytes) => {
   if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
   return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
 };
+
+// ─── Auto-upload en background ────────────────────────────────────────────────
+const AUTO_UPLOAD_TASK = 'alubum-auto-upload';
+const LAST_CHECK_KEY   = 'lastAutoUploadCheck';
+
+// Núcleo del auto-upload: busca fotos nuevas y las sube a los álbumes que correspondan
+const autoUploadCheck = async () => {
+  try {
+    // 1. Usuario logueado
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return 0;
+
+    // 2. Permiso de galería
+    const { status: mediaStatus } = await MediaLibrary.getPermissionsAsync();
+    if (mediaStatus !== 'granted') return 0;
+
+    // 3. Fotos creadas desde la última revisión
+    const lastCheckStr = await AsyncStorage.getItem(LAST_CHECK_KEY);
+    const lastCheck = lastCheckStr ? parseInt(lastCheckStr) : Date.now() - 10 * 60 * 1000;
+    const { assets } = await MediaLibrary.getAssetsAsync({
+      mediaType: MediaLibrary.MediaType.photo,
+      createdAfter: lastCheck,
+      sortBy: MediaLibrary.SortBy.creationTime,
+      first: 20,
+    });
+    // Actualizar timestamp antes de subir (evita duplicados si hay error)
+    await AsyncStorage.setItem(LAST_CHECK_KEY, Date.now().toString());
+    if (!assets || assets.length === 0) return 0;
+
+    // 4. Ubicación actual
+    const { status: locStatus } = await Location.getForegroundPermissionsAsync();
+    if (locStatus !== 'granted') return 0;
+    const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+    const coords = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
+
+    // 5. Álbumes activos ahora (propios + colaborador)
+    const now = new Date().toISOString();
+    const { data: ownAlbums } = await supabase
+      .from('albums')
+      .select('*')
+      .eq('owner', user.id)
+      .lte('start_date', now)
+      .gte('end_date', now);
+
+    const { data: collabRows } = await supabase
+      .from('album_collaborators')
+      .select('album_id')
+      .eq('user_id', user.id);
+
+    let collabAlbums = [];
+    if (collabRows && collabRows.length > 0) {
+      const ids = collabRows.map(r => r.album_id);
+      const { data } = await supabase
+        .from('albums')
+        .select('*')
+        .in('id', ids)
+        .lte('start_date', now)
+        .gte('end_date', now);
+      collabAlbums = data || [];
+    }
+
+    // Filtrar los álbumes donde el usuario está en la zona ahora mismo
+    const allAlbums = [...(ownAlbums || []), ...collabAlbums].map(dbToAlbum);
+    const matchingAlbums = allAlbums.filter(album => isInZone(coords, album));
+    if (matchingAlbums.length === 0) return 0;
+
+    // 6. Subir cada foto a cada álbum que coincide
+    let uploadedCount = 0;
+    for (const asset of assets) {
+      try {
+        const info = await MediaLibrary.getAssetInfoAsync(asset);
+        const uri = info.localUri || asset.uri;
+        if (!uri) continue;
+
+        const compressedUri = await compressImage(uri, asset.width, 'media');
+        const response = await fetch(compressedUri);
+        const blob = await response.blob();
+
+        for (const album of matchingAlbums) {
+          const filename = `${user.id}/${album.id}/${Date.now()}_${asset.id}.jpg`;
+          const { error: upErr } = await supabase.storage
+            .from('photos')
+            .upload(filename, blob, { contentType: 'image/jpeg', upsert: false });
+
+          if (!upErr) {
+            const { data: { publicUrl } } = supabase.storage.from('photos').getPublicUrl(filename);
+            await supabase.from('photos').insert({
+              album_id: album.id,
+              url: publicUrl,
+              uploaded_by: user.id,
+              created_at: new Date(asset.creationTime).toISOString(),
+            });
+            uploadedCount++;
+          }
+        }
+      } catch (photoErr) {
+        console.log('auto-upload foto error:', photoErr.message);
+      }
+    }
+
+    // 7. Notificar al usuario cuántas fotos se subieron
+    if (uploadedCount > 0) {
+      const albumNames = matchingAlbums.map(a => a.name).join(', ');
+      await Notifications.scheduleNotificationAsync({
+        content: {
+          title: '📸 Subida automática',
+          body: `${uploadedCount} foto${uploadedCount !== 1 ? 's' : ''} añadida${uploadedCount !== 1 ? 's' : ''} a: ${albumNames}`,
+          data: {},
+        },
+        trigger: null,
+      });
+    }
+
+    return uploadedCount;
+  } catch (e) {
+    console.log('autoUploadCheck error:', e.message);
+    return 0;
+  }
+};
+
+// Tarea de background: se ejecuta periódicamente aunque la app esté cerrada
+TaskManager.defineTask(AUTO_UPLOAD_TASK, async () => {
+  try {
+    const count = await autoUploadCheck();
+    return count > 0
+      ? BackgroundFetch.BackgroundFetchResult.NewData
+      : BackgroundFetch.BackgroundFetchResult.NoData;
+  } catch {
+    return BackgroundFetch.BackgroundFetchResult.Failed;
+  }
+});
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -3733,6 +3866,18 @@ function App() {
     });
 
     // Escuchar cambios de estado de autenticación
+    // Registrar tarea de auto-upload en background (cada 15 min como mínimo)
+    BackgroundFetch.registerTaskAsync(AUTO_UPLOAD_TASK, {
+      minimumInterval: 15 * 60, // 15 minutos
+      stopOnTerminate: false,   // continúa aunque se cierre la app
+      startOnBoot: true,        // se reactiva al reiniciar el dispositivo
+    }).catch(() => {}); // ignora si ya estaba registrado
+
+    // Listener inmediato: cuando se saca una foto con la app abierta o en background
+    const mediaListener = MediaLibrary.addChangeListener(() => {
+      autoUploadCheck();
+    });
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         navigationRef.current?.reset({ index: 0, routes: [{ name: 'Login' }] });
@@ -3820,6 +3965,7 @@ function App() {
       subscription.unsubscribe();
       Notifications.removeNotificationSubscription(notifListener);
       Notifications.removeNotificationSubscription(responseListener);
+      mediaListener.remove();
     };
   }, []);
 
