@@ -7,7 +7,7 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import * as TaskManager from 'expo-task-manager';
-import * as BackgroundFetch from 'expo-background-fetch';
+// expo-background-fetch desactivado temporalmente
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
@@ -436,17 +436,8 @@ const autoUploadCheck = async () => {
   }
 };
 
-// Tarea de background: se ejecuta periódicamente aunque la app esté cerrada
-TaskManager.defineTask(AUTO_UPLOAD_TASK, async () => {
-  try {
-    const count = await autoUploadCheck();
-    return count > 0
-      ? BackgroundFetch.BackgroundFetchResult.NewData
-      : BackgroundFetch.BackgroundFetchResult.NoData;
-  } catch {
-    return BackgroundFetch.BackgroundFetchResult.Failed;
-  }
-});
+// Tarea de background (desactivada hasta resolver compatibilidad nativa)
+// TaskManager.defineTask(AUTO_UPLOAD_TASK, async () => { ... });
 
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -3881,14 +3872,6 @@ function App() {
         registerForPushNotifications().then(token => savePushToken(token));
       }
     });
-
-    // Escuchar cambios de estado de autenticación
-    // Registrar tarea de auto-upload en background (cada 15 min como mínimo)
-    BackgroundFetch.registerTaskAsync(AUTO_UPLOAD_TASK, {
-      minimumInterval: 15 * 60, // 15 minutos
-      stopOnTerminate: false,   // continúa aunque se cierre la app
-      startOnBoot: true,        // se reactiva al reiniciar el dispositivo
-    }).catch(() => {}); // ignora si ya estaba registrado
 
     // Listener inmediato: cuando se saca una foto con la app abierta o en background
     const mediaListener = MediaLibrary.addChangeListener(() => {
