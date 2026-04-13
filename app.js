@@ -3906,10 +3906,8 @@ function App() {
         setAuthChecked(true);
       });
 
-    // Listener inmediato: cuando se saca una foto con la app abierta o en background
-    const mediaListener = MediaLibrary.addChangeListener(() => {
-      autoUploadCheck();
-    });
+    // MediaLibrary.addChangeListener desactivado temporalmente (diagnostico)
+    const mediaListener = { remove: () => {} };
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
