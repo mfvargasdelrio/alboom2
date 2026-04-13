@@ -3864,11 +3864,6 @@ class ErrorBoundary extends React.Component {
 }
 
 function App() {
-  return (
-    <View style={{flex:1, backgroundColor:'red', alignItems:'center', justifyContent:'center'}}>
-      <Text style={{color:'white', fontSize:40, fontWeight:'bold'}}>HOLA</Text>
-    </View>
-  );
   // ── Todos los hooks PRIMERO, sin ningún return antes de ellos ────────────────
   const [crashError, setCrashError] = React.useState(global.__lastCrashError || null);
   const [dark, setDark] = React.useState(false);
@@ -3877,14 +3872,9 @@ function App() {
   const navigationRef = React.useRef(null);
   const theme = {dark, toggle: () => setDark(d => !d)};
 
-  // useFonts DEBE estar antes de cualquier return condicional
-  const [fontsLoaded, fontError] = useFonts({
-    DMSans_400Regular,
-    DMSans_500Medium,
-    DMSans_600SemiBold,
-    DMSans_700Bold,
-  });
-  const fontsReady = fontsLoaded || !!fontError;
+  // useFonts desactivado temporalmente para diagnóstico
+  // const [fontsLoaded, fontError] = useFonts({ DMSans_400Regular, DMSans_500Medium, DMSans_600SemiBold, DMSans_700Bold });
+  const fontsReady = true; // saltamos carga de fuentes
 
   // Capturador global de errores (async/useEffect)
   React.useEffect(() => {
