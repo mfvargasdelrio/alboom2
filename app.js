@@ -3840,6 +3840,23 @@ function HomeTabs() {
   );
 }
 
+class ErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  render() {
+    if (this.state.error) {
+      return (
+        <View style={{flex:1, backgroundColor:'#fff', padding:24, paddingTop:60}}>
+          <Text style={{fontSize:18, fontWeight:'bold', color:'#C94B75', marginBottom:12}}>⚠️ Error de inicio</Text>
+          <Text style={{fontSize:13, color:'#333', fontFamily:'monospace'}}>{String(this.state.error)}</Text>
+          <Text style={{fontSize:11, color:'#999', marginTop:16}}>{this.state.error?.stack?.slice(0,400)}</Text>
+        </View>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function App() {
   const [dark, setDark] = React.useState(false);
   const [authChecked, setAuthChecked] = React.useState(false);
@@ -3980,17 +3997,19 @@ function App() {
   }
 
   return (
-    <ThemeContext.Provider value={theme}>
-      <NavigationContainer ref={navigationRef}>
-        <Stack.Navigator
-          initialRouteName={initialRoute}
-          screenOptions={{headerShown: false, animation: 'slide_from_right'}}>
-          <Stack.Screen name="Onboarding" component={OnboardingScreen} />
-          <Stack.Screen name="Login" component={LoginScreen} />
-          <Stack.Screen name="Main" component={HomeTabs} />
-        </Stack.Navigator>
-      </NavigationContainer>
-    </ThemeContext.Provider>
+    <ErrorBoundary>
+      <ThemeContext.Provider value={theme}>
+        <NavigationContainer ref={navigationRef}>
+          <Stack.Navigator
+            initialRouteName={initialRoute}
+            screenOptions={{headerShown: false, animation: 'slide_from_right'}}>
+            <Stack.Screen name="Onboarding" component={OnboardingScreen} />
+            <Stack.Screen name="Login" component={LoginScreen} />
+            <Stack.Screen name="Main" component={HomeTabs} />
+          </Stack.Navigator>
+        </NavigationContainer>
+      </ThemeContext.Provider>
+    </ErrorBoundary>
   );
 }
 
