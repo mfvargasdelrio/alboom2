@@ -2,7 +2,7 @@
   "expo": {
     "name": "alubum4",
     "slug": "alubum4",
-    "version": "1.0.6",
+    "version": "1.1.0",
     "splash": {
       "backgroundColor": "#ffffff"
     },
@@ -28,7 +28,14 @@
       }
     },
     "plugins": [
-      "expo-font"
+      "expo-font",
+      [
+        "expo-notifications",
+        {
+          "color": "#C94B75",
+          "sounds": []
+        }
+      ]
     ]
   }
 }
