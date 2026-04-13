@@ -1,19 +1,4 @@
 // alubum v1.2.0
-// ─── Capturador global de errores (diagnóstico) ───────────────────────────────
-let _globalErrorSetter = null;
-const _prevHandler = global.ErrorUtils?.getGlobalHandler?.();
-if (global.ErrorUtils) {
-  global.ErrorUtils.setGlobalHandler((error, isFatal) => {
-    if (_globalErrorSetter) {
-      _globalErrorSetter(String(error?.message || error));
-    } else {
-      // Si todavía no hay setter, guardar en variable temporal
-      global.__lastCrashError = String(error?.message || error);
-    }
-    // NO llamar al handler original para que no cierre la app
-    // _prevHandler?.(error, isFatal);
-  });
-}
 import { supabase } from './supabase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
@@ -27,7 +12,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
 import React from 'react';
-import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState } from 'react-native';
 import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { useColorScheme } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -3864,28 +3849,19 @@ class ErrorBoundary extends React.Component {
 }
 
 function App() {
-  // ── Todos los hooks PRIMERO, sin ningún return antes de ellos ────────────────
-  const [crashError, setCrashError] = React.useState(global.__lastCrashError || null);
   const [dark, setDark] = React.useState(false);
   const [authChecked, setAuthChecked] = React.useState(false);
   const [initialRoute, setInitialRoute] = React.useState('Onboarding');
   const navigationRef = React.useRef(null);
   const theme = {dark, toggle: () => setDark(d => !d)};
 
-  // useFonts desactivado temporalmente para diagnóstico
-  // const [fontsLoaded, fontError] = useFonts({ DMSans_400Regular, DMSans_500Medium, DMSans_600SemiBold, DMSans_700Bold });
-  const fontsReady = true; // saltamos carga de fuentes
-
-  // Capturador global de errores (async/useEffect)
-  React.useEffect(() => {
-    _globalErrorSetter = (msg) => setCrashError(msg);
-    return () => { _globalErrorSetter = null; };
-  }, []);
+  const [fontsLoaded, fontError] = useFonts({
+    DMSans_400Regular, DMSans_500Medium, DMSans_600SemiBold, DMSans_700Bold,
+  });
+  const fontsReady = fontsLoaded || !!fontError;
 
   React.useEffect(() => {
-    try {
-    // Verificar si hay sesión activa al arrancar
-    // Timeout de 4s por si getSession cuelga (ej: AsyncStorage lento)
+    // Verificar sesión activa al arrancar (timeout de 4s por si AsyncStorage cuelga)
     const sessionTimeout = setTimeout(() => {
       setInitialRoute('Onboarding');
       setAuthChecked(true);
@@ -3896,9 +3872,7 @@ function App() {
         clearTimeout(sessionTimeout);
         setInitialRoute(session ? 'Main' : 'Onboarding');
         setAuthChecked(true);
-        if (session) {
-          registerForPushNotifications().then(token => savePushToken(token));
-        }
+        if (session) registerForPushNotifications().then(token => savePushToken(token));
       })
       .catch(() => {
         clearTimeout(sessionTimeout);
@@ -3906,14 +3880,15 @@ function App() {
         setAuthChecked(true);
       });
 
-    // MediaLibrary.addChangeListener desactivado temporalmente (diagnostico)
-    const mediaListener = { remove: () => {} };
+    // Auto-upload: revisar fotos nuevas cada vez que la app vuelve a primer plano
+    const appStateSub = AppState.addEventListener('change', nextState => {
+      if (nextState === 'active') autoUploadCheck();
+    });
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         navigationRef.current?.reset({ index: 0, routes: [{ name: 'Login' }] });
       } else if (event === 'SIGNED_IN') {
-        // Registrar push token al iniciar sesión
         registerForPushNotifications().then(token => savePushToken(token));
         if (navigationRef.current) {
           const currentRoute = navigationRef.current.getCurrentRoute()?.name;
@@ -3924,21 +3899,14 @@ function App() {
       }
     });
 
-    // ── Listener: notificación recibida con app en primer plano ──────────────
-    const notifListener = Notifications.addNotificationReceivedListener(notification => {
-      // La notificación ya se muestra como alert por setNotificationHandler
-      console.log('Notif en primer plano:', notification.request.content.title);
-    });
+    // Notificación recibida con app en primer plano
+    const notifListener = Notifications.addNotificationReceivedListener(() => {});
 
-    // ── Listener: usuario tocó una notificación ───────────────────────────────
+    // Usuario tocó una notificación
     const responseListener = Notifications.addNotificationResponseReceivedListener(response => {
       const data = response.notification.request.content.data || {};
       if (!navigationRef.current) return;
-
-      // Navegar a Main primero (por si la app estaba cerrada)
       navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
-
-      // Luego navegar a la pantalla correcta según los datos de la notificación
       setTimeout(() => {
         if (data.album_id) {
           navigationRef.current?.navigate('Inicio', {
@@ -3959,13 +3927,12 @@ function App() {
             },
           });
         } else {
-          // Sin destino específico → ir a la pantalla de notificaciones
           navigationRef.current?.navigate('Avisos');
         }
       }, 400);
     });
 
-    // ── Manejar notificación inicial si la app fue abierta desde una push ────
+    // Notificación inicial si la app fue abierta desde una push
     Notifications.getLastNotificationResponseAsync().then(response => {
       if (!response || !navigationRef.current) return;
       const data = response.notification.request.content.data || {};
@@ -3994,24 +3961,11 @@ function App() {
 
     return () => {
       subscription.unsubscribe();
-      Notifications.removeNotificationSubscription(notifListener);
-      Notifications.removeNotificationSubscription(responseListener);
-      mediaListener.remove();
+      notifListener.remove();
+      responseListener.remove();
+      appStateSub.remove();
     };
-    } catch (e) {
-      setCrashError('useEffect error: ' + String(e?.message || e));
-    }
   }, []);
-
-  // Mostrar error si se capturó alguno
-  if (crashError) {
-    return (
-      <View style={{flex:1, backgroundColor:'#fff', padding:20, paddingTop:60}}>
-        <Text style={{fontSize:16, fontWeight:'bold', color:'red', marginBottom:10}}>💥 Error:</Text>
-        <Text style={{fontSize:13, color:'#333'}}>{crashError}</Text>
-      </View>
-    );
-  }
 
   // Splash mientras cargan fuentes o se verifica la sesión
   if (!authChecked || !fontsReady) {
@@ -4024,19 +3978,17 @@ function App() {
   }
 
   return (
-    <ErrorBoundary>
-      <ThemeContext.Provider value={theme}>
-        <NavigationContainer ref={navigationRef}>
-          <Stack.Navigator
-            initialRouteName={initialRoute}
-            screenOptions={{headerShown: false, animation: 'slide_from_right'}}>
-            <Stack.Screen name="Onboarding" component={OnboardingScreen} />
-            <Stack.Screen name="Login" component={LoginScreen} />
-            <Stack.Screen name="Main" component={HomeTabs} />
-          </Stack.Navigator>
-        </NavigationContainer>
-      </ThemeContext.Provider>
-    </ErrorBoundary>
+    <ThemeContext.Provider value={theme}>
+      <NavigationContainer ref={navigationRef}>
+        <Stack.Navigator
+          initialRouteName={initialRoute}
+          screenOptions={{headerShown: false, animation: 'slide_from_right'}}>
+          <Stack.Screen name="Onboarding" component={OnboardingScreen} />
+          <Stack.Screen name="Login" component={LoginScreen} />
+          <Stack.Screen name="Main" component={HomeTabs} />
+        </Stack.Navigator>
+      </NavigationContainer>
+    </ThemeContext.Provider>
   );
 }
 
