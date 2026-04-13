@@ -1,4 +1,19 @@
 // alubum v1.2.0
+// ─── Capturador global de errores (diagnóstico) ───────────────────────────────
+let _globalErrorSetter = null;
+const _prevHandler = global.ErrorUtils?.getGlobalHandler?.();
+if (global.ErrorUtils) {
+  global.ErrorUtils.setGlobalHandler((error, isFatal) => {
+    if (_globalErrorSetter) {
+      _globalErrorSetter(String(error?.message || error));
+    } else {
+      // Si todavía no hay setter, guardar en variable temporal
+      global.__lastCrashError = String(error?.message || error);
+    }
+    // NO llamar al handler original para que no cierre la app
+    // _prevHandler?.(error, isFatal);
+  });
+}
 import { supabase } from './supabase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
@@ -3849,11 +3864,26 @@ class ErrorBoundary extends React.Component {
 }
 
 function App() {
+  const [crashError, setCrashError] = React.useState(global.__lastCrashError || null);
   const [dark, setDark] = React.useState(false);
   const [authChecked, setAuthChecked] = React.useState(false);
   const [initialRoute, setInitialRoute] = React.useState('Onboarding');
   const navigationRef = React.useRef(null);
   const theme = {dark, toggle: () => setDark(d => !d)};
+
+  React.useEffect(() => {
+    _globalErrorSetter = (msg) => setCrashError(msg);
+    return () => { _globalErrorSetter = null; };
+  }, []);
+
+  if (crashError) {
+    return (
+      <View style={{flex:1, backgroundColor:'#fff', padding:20, paddingTop:60}}>
+        <Text style={{fontSize:16, fontWeight:'bold', color:'red', marginBottom:10}}>💥 Error capturado:</Text>
+        <Text style={{fontSize:13, color:'#333'}}>{crashError}</Text>
+      </View>
+    );
+  }
 
   const [fontsLoaded] = useFonts({
     DMSans_400Regular,
