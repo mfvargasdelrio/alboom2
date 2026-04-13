@@ -536,10 +536,11 @@ function NewAlbumScreen({ navigation }) {
         polygonData = JSON.stringify(polygon);
       }
 
-      // Link de invitación único
+      // Link de invitación único — usa el ID real del álbum (se obtiene después del insert)
+      // El link provisional usa slug+code; se actualiza con el ID real tras crear
       const slug = name.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').slice(0, 30);
       const code = Math.random().toString(36).substring(2, 6);
-      const link = `https://alubum.app/join/${slug}-${code}`;
+      const link = `alubum://join/${slug}-${code}`;
 
       const { data, error } = await supabase.from('albums').insert([{
         name,
@@ -562,7 +563,10 @@ function NewAlbumScreen({ navigation }) {
         Alert.alert('Error al crear álbum', error.message || 'Revisa tu conexión e intenta de nuevo.');
         return null;
       }
-      return data;
+      // Actualizar invite_link con el ID real del álbum
+      const realLink = `alubum://join/${data.id}`;
+      await supabase.from('albums').update({ invite_link: realLink }).eq('id', data.id);
+      return { ...data, invite_link: realLink };
     } catch (e) {
       Alert.alert('Error', e.message || 'No se pudo crear el álbum.');
       return null;
@@ -3961,6 +3965,34 @@ function App() {
       if (nextState === 'active') autoUploadCheck();
     });
 
+    // Deep links: manejar alubum://join/ALBUM_ID
+    const handleDeepLink = async ({ url }) => {
+      if (!url || !url.startsWith('alubum://join/')) return;
+      const albumId = url.replace('alubum://join/', '').trim();
+      if (!albumId) return;
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      // Unir al usuario como colaborador
+      await supabase.from('album_collaborators').upsert(
+        { album_id: albumId, user_id: user.id, role: 'viewer' },
+        { onConflict: 'album_id,user_id' }
+      );
+      // Cargar álbum y navegar
+      const { data: album } = await supabase.from('albums').select('*').eq('id', albumId).single();
+      if (album && navigationRef.current) {
+        navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
+        setTimeout(() => {
+          navigationRef.current?.navigate('Inicio', {
+            screen: 'AlbumDetail',
+            params: { album: dbToAlbum(album) },
+          });
+        }, 400);
+      }
+    };
+    const deepLinkSub = Linking.addEventListener('url', handleDeepLink);
+    // Manejar si la app fue abierta desde un link
+    Linking.getInitialURL().then(url => { if (url) handleDeepLink({ url }); });
+
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         navigationRef.current?.reset({ index: 0, routes: [{ name: 'Login' }] });
@@ -4040,6 +4072,7 @@ function App() {
       notifListener.remove();
       responseListener.remove();
       appStateSub.remove();
+      deepLinkSub.remove();
     };
   }, []);
 
