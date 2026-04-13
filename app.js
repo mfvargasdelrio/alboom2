@@ -3885,23 +3885,37 @@ function App() {
     );
   }
 
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     DMSans_400Regular,
     DMSans_500Medium,
     DMSans_600SemiBold,
     DMSans_700Bold,
   });
+  // Si las fuentes fallan, continuar igual (usar fuente del sistema)
+  const fontsReady = fontsLoaded || !!fontError;
 
   React.useEffect(() => {
     // Verificar si hay sesión activa al arrancar
-    supabase.auth.getSession().then(({ data: { session } }) => {
-      setInitialRoute(session ? 'Main' : 'Onboarding');
+    // Timeout de 4s por si getSession cuelga (ej: AsyncStorage lento)
+    const sessionTimeout = setTimeout(() => {
+      setInitialRoute('Onboarding');
       setAuthChecked(true);
-      // Registrar push token si hay sesión activa
-      if (session) {
-        registerForPushNotifications().then(token => savePushToken(token));
-      }
-    });
+    }, 4000);
+
+    supabase.auth.getSession()
+      .then(({ data: { session } }) => {
+        clearTimeout(sessionTimeout);
+        setInitialRoute(session ? 'Main' : 'Onboarding');
+        setAuthChecked(true);
+        if (session) {
+          registerForPushNotifications().then(token => savePushToken(token));
+        }
+      })
+      .catch(() => {
+        clearTimeout(sessionTimeout);
+        setInitialRoute('Onboarding');
+        setAuthChecked(true);
+      });
 
     // Listener inmediato: cuando se saca una foto con la app abierta o en background
     const mediaListener = MediaLibrary.addChangeListener(() => {
@@ -4000,11 +4014,11 @@ function App() {
   }, []);
 
   // Splash mientras cargan fuentes o se verifica la sesión
-  if (!authChecked || !fontsLoaded) {
+  if (!authChecked || !fontsReady) {
     return (
       <View style={{flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center'}}>
         <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
-        <Text style={{fontSize: 38, fontFamily: F.medium, color: C.brand, letterSpacing: -1}}>alubum</Text>
+        <Text style={{fontSize: 38, fontFamily: fontsReady ? F.medium : undefined, color: C.brand, letterSpacing: -1}}>alubum</Text>
       </View>
     );
   }
