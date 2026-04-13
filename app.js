@@ -12,7 +12,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
 import React from 'react';
-import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert } from 'react-native';
 import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { useColorScheme } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -318,12 +318,17 @@ const formatBytes = (bytes) => {
 };
 
 // ─── Auto-upload en background ────────────────────────────────────────────────
-const AUTO_UPLOAD_TASK = 'alubum-auto-upload';
-const LAST_CHECK_KEY   = 'lastAutoUploadCheck';
+const AUTO_UPLOAD_TASK       = 'alubum-auto-upload';
+const LAST_CHECK_KEY         = 'lastAutoUploadCheck';
+const AUTO_UPLOAD_ENABLED_KEY = 'autoUploadEnabled'; // global on/off
 
 // Núcleo del auto-upload: busca fotos nuevas y las sube a los álbumes que correspondan
 const autoUploadCheck = async () => {
   try {
+    // 0. Comprobar si la función está activada globalmente
+    const enabled = await AsyncStorage.getItem(AUTO_UPLOAD_ENABLED_KEY);
+    if (enabled === 'false') return 0;
+
     // 1. Usuario logueado
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return 0;
@@ -356,7 +361,8 @@ const autoUploadCheck = async () => {
     const { data: ownAlbums } = await supabase
       .from('albums')
       .select('*')
-      .eq('owner', user.id)
+      .eq('owner_id', user.id)
+      .neq('auto_upload', false)
       .lte('start_date', now)
       .gte('end_date', now);
 
@@ -372,6 +378,7 @@ const autoUploadCheck = async () => {
         .from('albums')
         .select('*')
         .in('id', ids)
+        .neq('auto_upload', false)
         .lte('start_date', now)
         .gte('end_date', now);
       collabAlbums = data || [];
@@ -546,10 +553,13 @@ function NewAlbumScreen({ navigation }) {
         photo_count: 0,
       }]).select().single();
 
-      if (error) { console.log('Error guardando album:', error); return null; }
+      if (error) {
+        Alert.alert('Error al crear álbum', error.message || 'Revisa tu conexión e intenta de nuevo.');
+        return null;
+      }
       return data;
     } catch (e) {
-      console.log('Error:', e);
+      Alert.alert('Error', e.message || 'No se pudo crear el álbum.');
       return null;
     }
   };
@@ -1102,6 +1112,12 @@ function AlbumDetailScreen({ route, navigation }) {
   const [photos, setPhotos] = React.useState([]);
   const [loadingPhotos, setLoadingPhotos] = React.useState(true);
   const [photoCount, setPhotoCount] = React.useState(album.photos ?? 0);
+  const [autoUpload, setAutoUpload] = React.useState(album.auto_upload !== false);
+
+  const toggleAutoUpload = async (val) => {
+    setAutoUpload(val);
+    await supabase.from('albums').update({ auto_upload: val }).eq('id', album.id);
+  };
 
   React.useEffect(() => {
     loadPhotos();
@@ -1212,6 +1228,21 @@ function AlbumDetailScreen({ route, navigation }) {
         <TouchableOpacity style={[styles.avatar, styles.avatarAdd]} onPress={() => navigation.navigate('Invite', { album })}>
           <Text style={styles.avatarAddText}>+</Text>
         </TouchableOpacity>
+      </View>
+
+      {/* Toggle subida automática */}
+      <View style={[styles.configBlock, {marginHorizontal: 20, marginBottom: 12}]}>
+        <View style={[styles.configRow, {borderBottomWidth: 0}]}>
+          <View style={{flex:1}}>
+            <Text style={[styles.configLabel, {fontSize: 14}]}>Subida automática</Text>
+            <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
+              {autoUpload ? 'Las fotos se suben solas al estar en la zona' : 'Desactivado para este álbum'}
+            </Text>
+          </View>
+          <TouchableOpacity onPress={() => toggleAutoUpload(!autoUpload)} style={[styles.toggle, autoUpload && styles.toggleOn]}>
+            <View style={[styles.toggleThumb, autoUpload && styles.toggleThumbOn]} />
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Acciones */}
@@ -3356,10 +3387,19 @@ function ProfileScreen({ navigation }) {
   const theme = useTheme();
   const [user, setUser] = React.useState(null);
   const [loggingOut, setLoggingOut] = React.useState(false);
+  const [autoUploadOn, setAutoUploadOn] = React.useState(true);
 
   React.useEffect(() => {
     supabase.auth.getUser().then(({ data: { user } }) => setUser(user));
+    AsyncStorage.getItem(AUTO_UPLOAD_ENABLED_KEY).then(val => {
+      setAutoUploadOn(val !== 'false');
+    });
   }, []);
+
+  const toggleAutoUpload = async (val) => {
+    setAutoUploadOn(val);
+    await AsyncStorage.setItem(AUTO_UPLOAD_ENABLED_KEY, val ? 'true' : 'false');
+  };
 
   const getInitials = () => {
     if (!user) return '??';
@@ -3429,6 +3469,15 @@ function ProfileScreen({ navigation }) {
           <Text style={styles.configLabel}>Notificaciones</Text>
           <Text style={{color: C.brand, fontSize: 16}}>›</Text>
         </TouchableOpacity>
+        <View style={styles.configRow}>
+          <View style={{flex:1}}>
+            <Text style={styles.configLabel}>Subida automática de fotos</Text>
+            <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>Sube fotos al estar en la zona del álbum</Text>
+          </View>
+          <TouchableOpacity onPress={() => toggleAutoUpload(!autoUploadOn)} style={[styles.toggle, autoUploadOn && styles.toggleOn]}>
+            <View style={[styles.toggleThumb, autoUploadOn && styles.toggleThumbOn]} />
+          </TouchableOpacity>
+        </View>
         <View style={styles.configRow}>
           <Text style={styles.configLabel}>Modo oscuro</Text>
           <TouchableOpacity onPress={() => theme.toggle()} style={[styles.toggle, theme.dark && styles.toggleOn]}>
