@@ -215,8 +215,10 @@ const dbToAlbum = (row) => {
     radiusKm: row.radius_km ?? 10,
     zone_type: row.zone_type || 'circle',   // 'circle' | 'polygon'
     polygonPoints,                           // [{latitude, longitude}] | null
-    startDate: row.start_date ? new Date(row.start_date) : new Date(),
-    endDate: row.end_date ? new Date(row.end_date) : new Date(),
+    startDate: row.start_date ? new Date(row.start_date) : null,
+    endDate: row.end_date ? new Date(row.end_date) : null,
+    dateFilter: row.date_filter !== false,
+    autoUpload: row.auto_upload !== false,
     privacy: row.privacy || 'privado',
     invite_link: row.invite_link || '',
     created_at: row.created_at,
@@ -362,9 +364,7 @@ const autoUploadCheck = async () => {
       .from('albums')
       .select('*')
       .eq('owner_id', user.id)
-      .neq('auto_upload', false)
-      .lte('start_date', now)
-      .gte('end_date', now);
+      .neq('auto_upload', false);
 
     const { data: collabRows } = await supabase
       .from('album_collaborators')
@@ -378,15 +378,19 @@ const autoUploadCheck = async () => {
         .from('albums')
         .select('*')
         .in('id', ids)
-        .neq('auto_upload', false)
-        .lte('start_date', now)
-        .gte('end_date', now);
+        .neq('auto_upload', false);
       collabAlbums = data || [];
     }
 
-    // Filtrar los álbumes donde el usuario está en la zona ahora mismo
+    // Filtrar: zona + fecha (solo si date_filter está activado)
+    const nowDate = new Date();
     const allAlbums = [...(ownAlbums || []), ...collabAlbums].map(dbToAlbum);
-    const matchingAlbums = allAlbums.filter(album => isInZone(coords, album));
+    const matchingAlbums = allAlbums.filter(album => {
+      if (!isInZone(coords, album)) return false;
+      if (!album.dateFilter) return true; // sin límite de tiempo
+      if (!album.startDate || !album.endDate) return true;
+      return nowDate >= album.startDate && nowDate <= album.endDate;
+    });
     if (matchingAlbums.length === 0) return 0;
 
     // 6. Subir cada foto a cada álbum que coincide
@@ -464,6 +468,7 @@ function NewAlbumScreen({ navigation }) {
   const [showShareModal, setShowShareModal] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   // Zona geográfica
+  const [dateFilter, setDateFilter] = React.useState(true); // false = sin límite de tiempo
   const [zoneType, setZoneType] = React.useState('circle'); // 'circle' | 'polygon'
   const [radiusKm, setRadiusKm] = React.useState(0.5);
   const [circleCenter, setCircleCenter] = React.useState(null);
@@ -545,8 +550,9 @@ function NewAlbumScreen({ navigation }) {
         radius_km,
         polygon: polygonData,
         zone_type: zoneType,
-        start_date: startDate.toISOString(),
-        end_date: endDate.toISOString(),
+        start_date: dateFilter ? startDate.toISOString() : null,
+        end_date: dateFilter ? endDate.toISOString() : null,
+        date_filter: dateFilter,
         privacy,
         invite_link: link,
         plan: 'Free',
@@ -864,37 +870,59 @@ function NewAlbumScreen({ navigation }) {
 
       {step === 2 && (
         <View>
+          {/* Toggle filtro de fecha */}
           <View style={styles.newAlbumSection}>
-            <Text style={styles.newAlbumLabel}>Inicio del evento</Text>
             <View style={styles.configBlock}>
-              <TouchableOpacity style={styles.configRow} onPress={() => setShowStartDate(true)}>
-                <Text style={styles.configLabel}>Fecha inicio</Text>
-                <Text style={styles.configVal}>{formatDate(startDate)}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]} onPress={() => setShowStartTime(true)}>
-                <Text style={styles.configLabel}>Hora inicio</Text>
-                <Text style={styles.configVal}>{formatTime(startDate)}</Text>
-              </TouchableOpacity>
+              <View style={[styles.configRow, {borderBottomWidth: 0}]}>
+                <View style={{flex: 1}}>
+                  <Text style={styles.configLabel}>Limitar por fecha y hora</Text>
+                  <Text style={{fontSize: 11, color: C.textFaint, fontFamily: F.regular, marginTop: 2}}>
+                    {dateFilter ? 'Las fotos solo se suben durante el período definido' : 'Sin límite de tiempo — solo filtra por lugar'}
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setDateFilter(v => !v)} style={[styles.toggle, dateFilter && styles.toggleOn]}>
+                  <View style={[styles.toggleThumb, dateFilter && styles.toggleThumbOn]} />
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
-          <View style={styles.newAlbumSection}>
-            <Text style={styles.newAlbumLabel}>Cierre del evento</Text>
-            <View style={styles.configBlock}>
-              <TouchableOpacity style={styles.configRow} onPress={() => setShowEndDate(true)}>
-                <Text style={styles.configLabel}>Fecha cierre</Text>
-                <Text style={styles.configVal}>{formatDate(endDate)}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]} onPress={() => setShowEndTime(true)}>
-                <Text style={styles.configLabel}>Hora cierre</Text>
-                <Text style={styles.configVal}>{formatTime(endDate)}</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-          <View style={styles.newAlbumSection}>
-            <View style={styles.durationBadge}>
-              <Text style={styles.durationText}>📅 Del {formatDate(startDate)} {formatTime(startDate)} al {formatDate(endDate)} {formatTime(endDate)}</Text>
-            </View>
-          </View>
+
+          {/* Pickers de fecha — solo si filtro está activado */}
+          {dateFilter && (
+            <>
+              <View style={styles.newAlbumSection}>
+                <Text style={styles.newAlbumLabel}>Inicio del evento</Text>
+                <View style={styles.configBlock}>
+                  <TouchableOpacity style={styles.configRow} onPress={() => setShowStartDate(true)}>
+                    <Text style={styles.configLabel}>Fecha inicio</Text>
+                    <Text style={styles.configVal}>{formatDate(startDate)}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]} onPress={() => setShowStartTime(true)}>
+                    <Text style={styles.configLabel}>Hora inicio</Text>
+                    <Text style={styles.configVal}>{formatTime(startDate)}</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+              <View style={styles.newAlbumSection}>
+                <Text style={styles.newAlbumLabel}>Cierre del evento</Text>
+                <View style={styles.configBlock}>
+                  <TouchableOpacity style={styles.configRow} onPress={() => setShowEndDate(true)}>
+                    <Text style={styles.configLabel}>Fecha cierre</Text>
+                    <Text style={styles.configVal}>{formatDate(endDate)}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]} onPress={() => setShowEndTime(true)}>
+                    <Text style={styles.configLabel}>Hora cierre</Text>
+                    <Text style={styles.configVal}>{formatTime(endDate)}</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+              <View style={styles.newAlbumSection}>
+                <View style={styles.durationBadge}>
+                  <Text style={styles.durationText}>📅 Del {formatDate(startDate)} {formatTime(startDate)} al {formatDate(endDate)} {formatTime(endDate)}</Text>
+                </View>
+              </View>
+            </>
+          )}
           {showStartDate && (
             <DateTimePicker value={startDate} mode="date" display="default"
               onChange={(e, d) => { setShowStartDate(false); if (d) setStartDate(d); }} />
