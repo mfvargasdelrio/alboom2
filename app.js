@@ -8,6 +8,7 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import * as TaskManager from 'expo-task-manager';
 // expo-background-fetch desactivado temporalmente
+import * as Contacts from 'expo-contacts'; // npx expo install expo-contacts
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
@@ -2553,16 +2554,22 @@ function EditProfileScreen({ navigation }) {
 
 function InviteScreen({ route, navigation }) {
   const { album } = route.params || {};
+  const [activeTab, setActiveTab] = React.useState('search'); // 'search' | 'contacts'
   const [search, setSearch] = React.useState('');
   const [results, setResults] = React.useState([]);
-  const [selected, setSelected] = React.useState([]); // [{id, full_name, email}]
-  const [existingIds, setExistingIds] = React.useState([]); // colaboradores ya en el album
+  const [selected, setSelected] = React.useState([]);
+  const [existingIds, setExistingIds] = React.useState([]);
   const [currentUserId, setCurrentUserId] = React.useState(null);
   const [searching, setSearching] = React.useState(false);
   const [sending, setSending] = React.useState(false);
   const [doneMsg, setDoneMsg] = React.useState('');
   const [linkCopied, setLinkCopied] = React.useState(false);
   const debounceRef = React.useRef(null);
+  // Contactos
+  const [contactsLoading, setContactsLoading] = React.useState(false);
+  const [contactsOnApp, setContactsOnApp] = React.useState([]);   // usuarios registrados
+  const [contactsOff, setContactsOff] = React.useState([]);       // no registrados
+  const [contactsLoaded, setContactsLoaded] = React.useState(false);
 
   // Cargar colaboradores actuales del album y el usuario actual
   React.useEffect(() => {
@@ -2600,6 +2607,61 @@ function InviteScreen({ route, navigation }) {
       setSearching(false);
     }, 300);
   }, [search, currentUserId]);
+
+  // Cargar contactos del teléfono y cruzar con usuarios registrados
+  const loadContacts = async () => {
+    setContactsLoading(true);
+    try {
+      const { status } = await Contacts.requestPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permiso denegado', 'Activa el acceso a contactos en Configuración del teléfono para usar esta función.');
+        setContactsLoading(false);
+        return;
+      }
+      const { data } = await Contacts.getContactsAsync({
+        fields: [Contacts.Fields.Emails, Contacts.Fields.Name],
+      });
+      // Recolectar emails únicos con nombre
+      const emailMap = {};
+      for (const c of data) {
+        if (c.emails?.length) {
+          for (const e of c.emails) {
+            const email = e.email?.toLowerCase().trim();
+            if (email && !emailMap[email]) {
+              emailMap[email] = c.name || email.split('@')[0];
+            }
+          }
+        }
+      }
+      const allEmails = Object.keys(emailMap);
+      if (allEmails.length === 0) {
+        setContactsOff([]);
+        setContactsOnApp([]);
+        setContactsLoaded(true);
+        setContactsLoading(false);
+        return;
+      }
+      // Buscar cuáles están registrados en alubum
+      const { data: profiles } = await supabase
+        .from('profiles')
+        .select('id, full_name, email')
+        .in('email', allEmails);
+
+      const registeredEmails = new Set((profiles || []).map(p => p.email?.toLowerCase()));
+      const onApp = (profiles || []).filter(p => p.id !== currentUserId);
+      const offApp = allEmails
+        .filter(e => !registeredEmails.has(e))
+        .map(e => ({ email: e, name: emailMap[e] }))
+        .slice(0, 50); // limitar a 50
+
+      setContactsOnApp(onApp);
+      setContactsOff(offApp);
+      setContactsLoaded(true);
+    } catch (e) {
+      Alert.alert('Error', 'No se pudieron cargar los contactos.');
+    }
+    setContactsLoading(false);
+  };
 
   const getInitials = (name, email) => {
     const src = name || email || '?';
@@ -2686,6 +2748,37 @@ function InviteScreen({ route, navigation }) {
     setTimeout(() => setLinkCopied(false), 2500);
   };
 
+  const inviteByWhatsApp = (contact) => {
+    const link = album?.invite_link || '';
+    const msg = encodeURIComponent(`¡Hola ${contact.name}! Te invito al álbum "${album?.name}" en alubum 📸. Descarga la app y únete: ${link}`);
+    Linking.openURL(`whatsapp://send?text=${msg}`);
+  };
+
+  const UserRow = ({ u, alreadyIn }) => {
+    const sel = isSelected(u.id);
+    return (
+      <TouchableOpacity
+        style={[styles.inviteContact, alreadyIn && { opacity: 0.45 }]}
+        onPress={() => !alreadyIn && toggleSelect(u)}
+        activeOpacity={alreadyIn ? 1 : 0.7}>
+        <View style={[styles.inviteAvatar, sel && styles.inviteAvatarOn]}>
+          <Text style={[styles.inviteAvatarText, sel && { color: 'white' }]}>
+            {getInitials(u.full_name, u.email)}
+          </Text>
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.searchResultName}>{u.full_name || u.email?.split('@')[0] || 'Usuario'}</Text>
+          <Text style={styles.searchResultMeta}>{alreadyIn ? '✓ Ya es colaborador' : u.email}</Text>
+        </View>
+        {!alreadyIn && (
+          <View style={[styles.inviteCheck, sel && styles.inviteCheckOn]}>
+            {sel && <Text style={{ color: 'white', fontSize: 12 }}>✓</Text>}
+          </View>
+        )}
+      </TouchableOpacity>
+    );
+  };
+
   return (
     <ScrollView style={styles.container} keyboardShouldPersistTaps="handled">
       <View style={styles.detailHeader}>
@@ -2696,23 +2789,21 @@ function InviteScreen({ route, navigation }) {
         <Text style={styles.detailMeta}>{album?.emoji} {album?.name}</Text>
       </View>
 
-      {/* Campo de búsqueda real */}
-      <View style={[styles.inviteSearchBox, { borderWidth: 1, borderColor: search.length > 0 ? '#d4537e' : 'transparent' }]}>
-        <Text style={styles.searchIcon}>🔍</Text>
-        <TextInput
-          style={{ flex: 1, fontSize: 15, color: C.text }}
-          placeholder="Buscar por nombre o email..."
-          placeholderTextColor="rgba(0,0,0,0.3)"
-          value={search}
-          onChangeText={setSearch}
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
-        {search.length > 0 && (
-          <TouchableOpacity onPress={() => { setSearch(''); setResults([]); }}>
-            <Text style={{ fontSize: 16, color: 'rgba(0,0,0,0.3)', paddingHorizontal: 6 }}>✕</Text>
+      {/* Pestañas */}
+      <View style={{ flexDirection: 'row', marginHorizontal: 20, marginBottom: 16, backgroundColor: C.surface2, borderRadius: 12, padding: 4 }}>
+        {[['search', '🔍 Buscar'], ['contacts', '👥 Contactos']].map(([tab, label]) => (
+          <TouchableOpacity
+            key={tab}
+            style={{ flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center',
+              backgroundColor: activeTab === tab ? C.surface : 'transparent' }}
+            onPress={() => {
+              setActiveTab(tab);
+              if (tab === 'contacts' && !contactsLoaded) loadContacts();
+            }}>
+            <Text style={{ fontSize: 13, fontFamily: activeTab === tab ? F.semibold : F.regular,
+              color: activeTab === tab ? C.brand : C.textSoft }}>{label}</Text>
           </TouchableOpacity>
-        )}
+        ))}
       </View>
 
       {/* Chips de seleccionados */}
@@ -2733,54 +2824,107 @@ function InviteScreen({ route, navigation }) {
         </View>
       )}
 
-      {/* Resultados de búsqueda */}
-      {search.trim().length >= 2 && (
-        <View style={styles.newAlbumSection}>
-          <Text style={styles.newAlbumLabel}>
-            {searching ? 'Buscando...' : results.length + ' resultado' + (results.length !== 1 ? 's' : '')}
-          </Text>
-          {!searching && results.length === 0 && (
-            <Text style={{ color: 'rgba(0,0,0,0.35)', fontSize: 13, paddingVertical: 10 }}>
-              No se encontraron usuarios con ese nombre o email
-            </Text>
-          )}
-          {results.map(u => {
-            const alreadyIn = existingIds.includes(u.id);
-            const sel = isSelected(u.id);
-            return (
-              <TouchableOpacity
-                key={u.id}
-                style={[styles.inviteContact, alreadyIn && { opacity: 0.45 }]}
-                onPress={() => !alreadyIn && toggleSelect(u)}
-                activeOpacity={alreadyIn ? 1 : 0.7}>
-                <View style={[styles.inviteAvatar, sel && styles.inviteAvatarOn]}>
-                  <Text style={[styles.inviteAvatarText, sel && { color: 'white' }]}>
-                    {getInitials(u.full_name, u.email)}
-                  </Text>
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.searchResultName}>{u.full_name || u.email?.split('@')[0] || 'Usuario'}</Text>
-                  <Text style={styles.searchResultMeta}>
-                    {alreadyIn ? '✓ Ya es colaborador' : u.email}
-                  </Text>
-                </View>
-                {!alreadyIn && (
-                  <View style={[styles.inviteCheck, sel && styles.inviteCheckOn]}>
-                    {sel && <Text style={{ color: 'white', fontSize: 12 }}>✓</Text>}
-                  </View>
-                )}
+      {/* ── Pestaña Buscar ── */}
+      {activeTab === 'search' && (
+        <>
+          <View style={[styles.inviteSearchBox, { borderWidth: 1, borderColor: search.length > 0 ? C.brand : 'transparent' }]}>
+            <Text style={styles.searchIcon}>🔍</Text>
+            <TextInput
+              style={{ flex: 1, fontSize: 15, color: C.text }}
+              placeholder="Buscar por nombre o email..."
+              placeholderTextColor={C.textFaint}
+              value={search}
+              onChangeText={setSearch}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+            {search.length > 0 && (
+              <TouchableOpacity onPress={() => { setSearch(''); setResults([]); }}>
+                <Text style={{ fontSize: 16, color: C.textFaint, paddingHorizontal: 6 }}>✕</Text>
               </TouchableOpacity>
-            );
-          })}
-        </View>
+            )}
+          </View>
+          {search.trim().length >= 2 ? (
+            <View style={styles.newAlbumSection}>
+              <Text style={styles.newAlbumLabel}>
+                {searching ? 'Buscando...' : results.length + ' resultado' + (results.length !== 1 ? 's' : '')}
+              </Text>
+              {!searching && results.length === 0 && (
+                <Text style={{ color: C.textFaint, fontSize: 13, paddingVertical: 10 }}>
+                  No se encontraron usuarios con ese nombre o email
+                </Text>
+              )}
+              {results.map(u => <UserRow key={u.id} u={u} alreadyIn={existingIds.includes(u.id)} />)}
+            </View>
+          ) : (
+            <View style={{ paddingHorizontal: 20, paddingTop: 8 }}>
+              <Text style={{ fontSize: 13, color: C.textFaint }}>
+                Escribe al menos 2 caracteres para buscar usuarios en alubum
+              </Text>
+            </View>
+          )}
+        </>
       )}
 
-      {/* Hint cuando no se está buscando */}
-      {search.trim().length < 2 && search.length === 0 && (
-        <View style={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 4 }}>
-          <Text style={{ fontSize: 13, color: 'rgba(0,0,0,0.35)' }}>
-            Escribe al menos 2 caracteres para buscar usuarios registrados en alubum
-          </Text>
+      {/* ── Pestaña Contactos ── */}
+      {activeTab === 'contacts' && (
+        <View style={{ paddingHorizontal: 20 }}>
+          {contactsLoading && (
+            <View style={{ alignItems: 'center', paddingVertical: 32 }}>
+              <Text style={{ color: C.textFaint, fontSize: 14 }}>Cargando contactos...</Text>
+            </View>
+          )}
+          {!contactsLoading && contactsLoaded && (
+            <>
+              {/* Contactos en alubum */}
+              {contactsOnApp.length > 0 && (
+                <>
+                  <Text style={[styles.newAlbumLabel, { marginTop: 4 }]}>
+                    En alubum ({contactsOnApp.length})
+                  </Text>
+                  {contactsOnApp.map(u => <UserRow key={u.id} u={u} alreadyIn={existingIds.includes(u.id)} />)}
+                </>
+              )}
+
+              {/* Contactos sin la app */}
+              {contactsOff.length > 0 && (
+                <>
+                  <Text style={[styles.newAlbumLabel, { marginTop: 16 }]}>
+                    Invitar a unirse ({contactsOff.length})
+                  </Text>
+                  {contactsOff.map((c, i) => (
+                    <View key={i} style={[styles.inviteContact]}>
+                      <View style={styles.inviteAvatar}>
+                        <Text style={styles.inviteAvatarText}>{getInitials(c.name, c.email)}</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.searchResultName}>{c.name}</Text>
+                        <Text style={styles.searchResultMeta}>{c.email}</Text>
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => inviteByWhatsApp(c)}
+                        style={{ backgroundColor: '#25D366', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 6 }}>
+                        <Text style={{ color: 'white', fontSize: 12, fontFamily: F.medium }}>WhatsApp</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ))}
+                </>
+              )}
+
+              {contactsOnApp.length === 0 && contactsOff.length === 0 && (
+                <Text style={{ color: C.textFaint, fontSize: 13, paddingVertical: 16 }}>
+                  No se encontraron contactos con email registrado
+                </Text>
+              )}
+            </>
+          )}
+          {!contactsLoading && !contactsLoaded && (
+            <TouchableOpacity
+              style={[styles.btnPrimary, { marginTop: 8 }]}
+              onPress={loadContacts}>
+              <Text style={styles.btnText}>Permitir acceso a contactos</Text>
+            </TouchableOpacity>
+          )}
         </View>
       )}
 
@@ -2796,14 +2940,14 @@ function InviteScreen({ route, navigation }) {
         <Text style={styles.newAlbumLabel}>O invita por link</Text>
         <View style={styles.inviteLinkBox}>
           <Text style={[styles.inviteLinkText, { flex: 1 }]} numberOfLines={1}>
-            {album?.invite_link || 'alubum.app/join/' + (album?.id?.slice(0, 8) || '---')}
+            {album?.invite_link || 'alubum://join/' + (album?.id?.slice(0, 8) || '---')}
           </Text>
           <TouchableOpacity style={styles.inviteLinkCopy} onPress={handleCopyLink}>
             <Text style={styles.inviteLinkCopyText}>{linkCopied ? '✓ Listo' : 'Compartir'}</Text>
           </TouchableOpacity>
         </View>
-        <Text style={{ fontSize: 12, color: 'rgba(0,0,0,0.35)', marginTop: 6, paddingHorizontal: 2 }}>
-          Cualquier persona con este link podrá unirse al album
+        <Text style={{ fontSize: 12, color: C.textFaint, marginTop: 6 }}>
+          Solo funciona si el destinatario tiene alubum instalado
         </Text>
       </View>
 
@@ -2814,9 +2958,7 @@ function InviteScreen({ route, navigation }) {
           onPress={handleSendInvites}
           disabled={sending}>
           <Text style={styles.btnText}>
-            {sending
-              ? 'Agregando...'
-              : 'Agregar ' + selected.length + ' colaborador' + (selected.length !== 1 ? 'es' : '')}
+            {sending ? 'Agregando...' : 'Agregar ' + selected.length + ' colaborador' + (selected.length !== 1 ? 'es' : '')}
           </Text>
         </TouchableOpacity>
       )}
