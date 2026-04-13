@@ -3864,6 +3864,12 @@ class ErrorBoundary extends React.Component {
 }
 
 function App() {
+  return (
+    <View style={{flex:1, backgroundColor:'red', alignItems:'center', justifyContent:'center'}}>
+      <Text style={{color:'white', fontSize:40, fontWeight:'bold'}}>HOLA</Text>
+    </View>
+  );
+  // ── Todos los hooks PRIMERO, sin ningún return antes de ellos ────────────────
   const [crashError, setCrashError] = React.useState(global.__lastCrashError || null);
   const [dark, setDark] = React.useState(false);
   const [authChecked, setAuthChecked] = React.useState(false);
@@ -3871,30 +3877,23 @@ function App() {
   const navigationRef = React.useRef(null);
   const theme = {dark, toggle: () => setDark(d => !d)};
 
-  React.useEffect(() => {
-    _globalErrorSetter = (msg) => setCrashError(msg);
-    return () => { _globalErrorSetter = null; };
-  }, []);
-
-  if (crashError) {
-    return (
-      <View style={{flex:1, backgroundColor:'#fff', padding:20, paddingTop:60}}>
-        <Text style={{fontSize:16, fontWeight:'bold', color:'red', marginBottom:10}}>💥 Error capturado:</Text>
-        <Text style={{fontSize:13, color:'#333'}}>{crashError}</Text>
-      </View>
-    );
-  }
-
+  // useFonts DEBE estar antes de cualquier return condicional
   const [fontsLoaded, fontError] = useFonts({
     DMSans_400Regular,
     DMSans_500Medium,
     DMSans_600SemiBold,
     DMSans_700Bold,
   });
-  // Si las fuentes fallan, continuar igual (usar fuente del sistema)
   const fontsReady = fontsLoaded || !!fontError;
 
+  // Capturador global de errores (async/useEffect)
   React.useEffect(() => {
+    _globalErrorSetter = (msg) => setCrashError(msg);
+    return () => { _globalErrorSetter = null; };
+  }, []);
+
+  React.useEffect(() => {
+    try {
     // Verificar si hay sesión activa al arrancar
     // Timeout de 4s por si getSession cuelga (ej: AsyncStorage lento)
     const sessionTimeout = setTimeout(() => {
@@ -4011,7 +4010,20 @@ function App() {
       Notifications.removeNotificationSubscription(responseListener);
       mediaListener.remove();
     };
+    } catch (e) {
+      setCrashError('useEffect error: ' + String(e?.message || e));
+    }
   }, []);
+
+  // Mostrar error si se capturó alguno
+  if (crashError) {
+    return (
+      <View style={{flex:1, backgroundColor:'#fff', padding:20, paddingTop:60}}>
+        <Text style={{fontSize:16, fontWeight:'bold', color:'red', marginBottom:10}}>💥 Error:</Text>
+        <Text style={{fontSize:13, color:'#333'}}>{crashError}</Text>
+      </View>
+    );
+  }
 
   // Splash mientras cargan fuentes o se verifica la sesión
   if (!authChecked || !fontsReady) {
