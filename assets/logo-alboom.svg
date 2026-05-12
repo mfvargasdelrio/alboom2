@@ -1,0 +1,218 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Fondo -->
+    <radialGradient id="bgGrad" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#2D1B2E"/>
+      <stop offset="100%" stop-color="#1A0F1A"/>
+    </radialGradient>
+    <!-- Lente degradado -->
+    <radialGradient id="lensGrad" cx="40%" cy="35%" r="60%">
+      <stop offset="0%"   stop-color="#7B3FA0"/>
+      <stop offset="50%"  stop-color="#C94B75"/>
+      <stop offset="100%" stop-color="#FF6B9D"/>
+    </radialGradient>
+    <radialGradient id="lensShine" cx="35%" cy="30%" r="50%">
+      <stop offset="0%"   stop-color="white" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="white" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Texto -->
+    <linearGradient id="textGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%"   stop-color="#FF9DC0"/>
+      <stop offset="50%"  stop-color="#FFD700"/>
+      <stop offset="100%" stop-color="#FF6B9D"/>
+    </linearGradient>
+    <!-- Filtros -->
+    <filter id="softGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="textGlow" x="-8%" y="-40%" width="116%" height="180%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="boomGlow" x="-15%" y="-15%" width="130%" height="130%">
+      <feGaussianBlur stdDeviation="10" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <style><![CDATA[
+    @import url('https://fonts.googleapis.com/css2?family=Comfortaa:wght@700&display=swap');
+  ]]></style>
+
+  <!-- ── Fondo circular ── -->
+  <circle cx="512" cy="512" r="512" fill="url(#bgGrad)"/>
+
+  <!-- ══════════════════════════════════════════════════
+       EXPLOSIÓN CARTOON — DETRÁS DE LA CÁMARA
+       Orden: tronco → base cloud → top mushroom cap
+       ══════════════════════════════════════════════════ -->
+
+  <!-- TRONCO / STEM (queda oculto detrás del cuerpo de la cámara) -->
+  <path d="M 478,645 C 474,570 478,500 484,420 L 540,420 C 546,500 550,570 546,645 Z"
+        fill="#E8643A" stroke="#7B1535" stroke-width="4"/>
+  <!-- Líneas de movimiento en el tronco -->
+  <line x1="499" y1="428" x2="496" y2="638" stroke="#FFAA60" stroke-width="2.5" opacity="0.55"/>
+  <line x1="512" y1="424" x2="512" y2="640" stroke="#FFAA60" stroke-width="2.5" opacity="0.55"/>
+  <line x1="525" y1="428" x2="528" y2="638" stroke="#FFAA60" stroke-width="2.5" opacity="0.55"/>
+
+  <!-- BASE CLOUD — nubes bajas, asoman debajo de la cámara -->
+  <!-- Capa posterior oscura -->
+  <circle cx="290"  cy="762" r="50"  fill="#BB3A1A" stroke="#7B1535" stroke-width="5"/>
+  <circle cx="388"  cy="778" r="65"  fill="#BB3A1A" stroke="#7B1535" stroke-width="5"/>
+  <circle cx="512"  cy="785" r="78"  fill="#BB3A1A" stroke="#7B1535" stroke-width="5"/>
+  <circle cx="636"  cy="778" r="65"  fill="#BB3A1A" stroke="#7B1535" stroke-width="5"/>
+  <circle cx="734"  cy="762" r="50"  fill="#BB3A1A" stroke="#7B1535" stroke-width="5"/>
+  <!-- Capa media naranja -->
+  <circle cx="308"  cy="753" r="44"  fill="#E8643A" stroke="#7B1535" stroke-width="4"/>
+  <circle cx="400"  cy="766" r="58"  fill="#E8643A" stroke="#7B1535" stroke-width="4"/>
+  <circle cx="512"  cy="773" r="70"  fill="#E8643A" stroke="#7B1535" stroke-width="4"/>
+  <circle cx="624"  cy="766" r="58"  fill="#E8643A" stroke="#7B1535" stroke-width="4"/>
+  <circle cx="716"  cy="753" r="44"  fill="#E8643A" stroke="#7B1535" stroke-width="4"/>
+  <!-- Capa frontal más clara -->
+  <circle cx="340"  cy="744" r="38"  fill="#FF8C42" stroke="#7B1535" stroke-width="3"/>
+  <circle cx="432"  cy="754" r="50"  fill="#FF8C42" stroke="#7B1535" stroke-width="3"/>
+  <circle cx="512"  cy="759" r="60"  fill="#FF8C42" stroke="#7B1535" stroke-width="3"/>
+  <circle cx="592"  cy="754" r="50"  fill="#FF8C42" stroke="#7B1535" stroke-width="3"/>
+  <circle cx="684"  cy="744" r="38"  fill="#FF8C42" stroke="#7B1535" stroke-width="3"/>
+  <!-- Brillos amarillos en la base -->
+  <circle cx="432"  cy="744" r="24"  fill="#FFD060"/>
+  <circle cx="512"  cy="748" r="34"  fill="#FFD060"/>
+  <circle cx="592"  cy="744" r="24"  fill="#FFD060"/>
+  <circle cx="512"  cy="740" r="18"  fill="#FFE566"/>
+  <circle cx="452"  cy="738" r="10"  fill="#FFE566"/>
+  <circle cx="572"  cy="738" r="10"  fill="#FFE566"/>
+
+  <!-- ══ TOP MUSHROOM CAP — hongo arriba, visible sobre la cámara ══ -->
+
+  <!-- Capa 1: más externa y oscura (rojo profundo) -->
+  <circle cx="512"  cy="248" r="192" fill="#CC3322" stroke="#7B1535" stroke-width="6" filter="url(#boomGlow)"/>
+  <circle cx="330"  cy="335" r="148" fill="#CC3322" stroke="#7B1535" stroke-width="6"/>
+  <circle cx="694"  cy="335" r="148" fill="#CC3322" stroke="#7B1535" stroke-width="6"/>
+  <circle cx="408"  cy="190" r="128" fill="#CC3322" stroke="#7B1535" stroke-width="5"/>
+  <circle cx="616"  cy="190" r="128" fill="#CC3322" stroke="#7B1535" stroke-width="5"/>
+
+  <!-- Capa 2: naranja oscuro -->
+  <circle cx="512"  cy="232" r="174" fill="#DD5228" stroke="#7B1535" stroke-width="5"/>
+  <circle cx="346"  cy="313" r="132" fill="#DD5228" stroke="#7B1535" stroke-width="5"/>
+  <circle cx="678"  cy="313" r="132" fill="#DD5228" stroke="#7B1535" stroke-width="5"/>
+  <circle cx="418"  cy="178" r="112" fill="#DD5228" stroke="#7B1535" stroke-width="4"/>
+  <circle cx="606"  cy="178" r="112" fill="#DD5228" stroke="#7B1535" stroke-width="4"/>
+  <circle cx="512"  cy="152" r="100" fill="#DD5228" stroke="#7B1535" stroke-width="4"/>
+
+  <!-- Capa 3: naranja medio -->
+  <circle cx="512"  cy="218" r="155" fill="#E8643A"/>
+  <circle cx="362"  cy="295" r="116" fill="#E8643A"/>
+  <circle cx="662"  cy="295" r="116" fill="#E8643A"/>
+  <circle cx="428"  cy="167" r="98"  fill="#E8643A"/>
+  <circle cx="596"  cy="167" r="98"  fill="#E8643A"/>
+  <circle cx="512"  cy="143" r="88"  fill="#E8643A"/>
+
+  <!-- Capa 4: naranja brillante -->
+  <circle cx="512"  cy="207" r="134" fill="#FF8C42"/>
+  <circle cx="378"  cy="277" r="100" fill="#FF8C42"/>
+  <circle cx="646"  cy="277" r="100" fill="#FF8C42"/>
+  <circle cx="440"  cy="158" r="84"  fill="#FF8C42"/>
+  <circle cx="584"  cy="158" r="84"  fill="#FF8C42"/>
+  <circle cx="512"  cy="135" r="74"  fill="#FF8C42"/>
+
+  <!-- Capa 5: amarillo-naranja cálido -->
+  <circle cx="512"  cy="196" r="110" fill="#FFA842"/>
+  <circle cx="394"  cy="258" r="80"  fill="#FFA842"/>
+  <circle cx="630"  cy="258" r="80"  fill="#FFA842"/>
+  <circle cx="454"  cy="150" r="66"  fill="#FFA842"/>
+  <circle cx="570"  cy="150" r="66"  fill="#FFA842"/>
+  <circle cx="512"  cy="128" r="60"  fill="#FFA842"/>
+
+  <!-- Capa 6: amarillo dorado -->
+  <circle cx="512"  cy="186" r="86"  fill="#FFD060"/>
+  <circle cx="410"  cy="240" r="58"  fill="#FFD060"/>
+  <circle cx="614"  cy="240" r="58"  fill="#FFD060"/>
+  <circle cx="468"  cy="144" r="48"  fill="#FFD060"/>
+  <circle cx="556"  cy="144" r="48"  fill="#FFD060"/>
+  <circle cx="512"  cy="122" r="46"  fill="#FFD060"/>
+
+  <!-- Capa 7: núcleo amarillo brillante -->
+  <circle cx="512"  cy="177" r="60"  fill="#FFE566"/>
+  <circle cx="430"  cy="225" r="36"  fill="#FFE566"/>
+  <circle cx="594"  cy="225" r="36"  fill="#FFE566"/>
+  <circle cx="480"  cy="140" r="30"  fill="#FFE566"/>
+  <circle cx="544"  cy="140" r="30"  fill="#FFE566"/>
+  <circle cx="512"  cy="115" r="34"  fill="#FFE566"/>
+
+  <!-- Especulares blancos (brillos finales) -->
+  <circle cx="490"  cy="165" r="22"  fill="white" opacity="0.45"/>
+  <circle cx="534"  cy="152" r="14"  fill="white" opacity="0.38"/>
+  <circle cx="420"  cy="212" r="14"  fill="white" opacity="0.35"/>
+  <circle cx="604"  cy="212" r="14"  fill="white" opacity="0.35"/>
+  <circle cx="512"  cy="108" r="16"  fill="white" opacity="0.40"/>
+
+  <!-- ══════════════════════════════════════════════════
+       CÁMARA FOTOGRÁFICA — encima de la explosión
+       ══════════════════════════════════════════════════ -->
+
+  <!-- Sombra/halo suave de la cámara -->
+  <rect x="255" y="368" width="504" height="300" rx="56" ry="56"
+        fill="#C94B75" opacity="0.12" filter="url(#boomGlow)"/>
+
+  <!-- Cuerpo principal -->
+  <rect x="268" y="375" width="488" height="290" rx="52" ry="52"
+        fill="#2A1428" stroke="#C94B75" stroke-width="7"/>
+
+  <!-- Joroba superior -->
+  <rect x="368" y="327" width="178" height="68" rx="22" ry="22"
+        fill="#2A1428" stroke="#C94B75" stroke-width="7"/>
+
+  <!-- Flash -->
+  <rect x="616" y="336" width="84" height="15" rx="7"
+        fill="#C94B75" opacity="0.85"/>
+
+  <!-- ── Lente ── -->
+  <circle cx="512" cy="524" r="116" fill="#1A0F1A" stroke="#C94B75" stroke-width="9"/>
+  <circle cx="512" cy="524" r="98"  fill="#1A0F1A" stroke="#7B3FA0" stroke-width="5"/>
+  <circle cx="512" cy="524" r="85"  fill="url(#lensGrad)"/>
+  <circle cx="512" cy="524" r="85"  fill="url(#lensShine)"/>
+  <circle cx="474" cy="492" r="19"  fill="white" opacity="0.22"/>
+  <circle cx="492" cy="482" r="8"   fill="white" opacity="0.32"/>
+
+  <!-- Botón disparador -->
+  <circle cx="376" cy="354" r="22"  fill="#C94B75"/>
+  <circle cx="376" cy="354" r="14"  fill="#FF6B9D"/>
+  <!-- Visor -->
+  <rect x="426" y="393" width="52" height="37" rx="8"
+        fill="#1A0F1A" stroke="#C94B75" stroke-width="3" opacity="0.9"/>
+  <!-- LED -->
+  <circle cx="694" cy="401" r="8"   fill="#FFD700" opacity="0.9"/>
+
+  <!-- Estrellas/chispas sobre la cámara -->
+  <g transform="translate(210, 342) rotate(-18)">
+    <polygon points="0,-13 3,-3 13,0 3,3 0,13 -3,3 -13,0 -3,-3"
+             fill="#FFD700" opacity="0.92" filter="url(#softGlow)"/>
+  </g>
+  <g transform="translate(814, 340) rotate(22)">
+    <polygon points="0,-13 3,-3 13,0 3,3 0,13 -3,3 -13,0 -3,-3"
+             fill="#FF8C42" opacity="0.92" filter="url(#softGlow)"/>
+  </g>
+  <g transform="translate(174, 480) rotate(8)">
+    <polygon points="0,-9 2,-2 9,0 2,2 0,9 -2,2 -9,0 -2,-2"
+             fill="#FFD700" opacity="0.80" filter="url(#softGlow)"/>
+  </g>
+  <g transform="translate(850, 480) rotate(-8)">
+    <polygon points="0,-9 2,-2 9,0 2,2 0,9 -2,2 -9,0 -2,-2"
+             fill="#FF8C42" opacity="0.80" filter="url(#softGlow)"/>
+  </g>
+
+  <!-- ══ TEXTO "alboom" — debajo de la nube base, color blanco ══ -->
+  <!-- Glow capa (sombra rosada) -->
+  <text x="512" y="950"
+        font-family="'Comfortaa', 'Arial Rounded MT Bold', sans-serif"
+        font-size="90" font-weight="700"
+        text-anchor="middle" letter-spacing="6"
+        fill="#FF6B9D" opacity="0.5" filter="url(#textGlow)">alboom</text>
+  <!-- Principal blanco -->
+  <text x="512" y="946"
+        font-family="'Comfortaa', 'Arial Rounded MT Bold', sans-serif"
+        font-size="90" font-weight="700"
+        text-anchor="middle" letter-spacing="6"
+        fill="white" opacity="0.97">alboom</text>
+</svg>

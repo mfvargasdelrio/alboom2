@@ -1,68 +1,54 @@
-// alubum v1.2.0
+// alboom v1.2.0
 import { supabase } from './supabase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import * as MediaLibrary from 'expo-media-library';
 import * as ImageManipulator from 'expo-image-manipulator';
 import * as Notifications from 'expo-notifications';
-import * as Device from 'expo-device';
 import * as TaskManager from 'expo-task-manager';
 // expo-background-fetch desactivado temporalmente
-import * as Contacts from 'expo-contacts'; // npx expo install expo-contacts
+import * as Contacts from 'expo-contacts';
+import * as ImagePicker from 'expo-image-picker';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
 import React from 'react';
-import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, KeyboardAvoidingView, Dimensions } from 'react-native';
 import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { useColorScheme } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useFonts, DMSans_400Regular, DMSans_500Medium, DMSans_600SemiBold, DMSans_700Bold } from '@expo-google-fonts/dm-sans';
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
-
-// ─── Design System ────────────────────────────────────────────────────────────
-const C = {
-  // Colores base
-  bg:         '#F7F5F2',
-  surface:    '#FFFFFF',
-  surface2:   '#F0EDE8',
-  brand:      '#C94B75',
-  brandLight: '#FBEAF0',
-  brandDark:  '#A33A5E',
-  text:       '#1C1917',
-  textSoft:   '#78716C',
-  textFaint:  '#A8A29E',
-  border:     '#E8E3DC',
-  success:    '#16A34A',
-  successBg:  '#DCFCE7',
-  warn:       '#92400E',
-  warnBg:     '#FEF3C7',
-  // Sombra universal
-  shadow: {
-    shadowColor: '#1C1917',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.07,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-  shadowSm: {
-    shadowColor: '#1C1917',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-};
-
-// Fuentes DM Sans — se usan vía fontFamily en los estilos
-const F = {
-  regular:   'DMSans_400Regular',
-  medium:    'DMSans_500Medium',
-  semibold:  'DMSans_600SemiBold',
-  bold:      'DMSans_700Bold',
-};
-// ─────────────────────────────────────────────────────────────────────────────
+import { Video, ResizeMode } from 'expo-av';
+import * as FileSystem from 'expo-file-system';
+import { STORE_LINKS, buildInviteMessage } from './src/config/links';
+import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE } from './src/theme';
+import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtRelative, formatBytes } from './src/utils/format';
+import { albumHasZone, isInZone } from './src/utils/geo';
+import { albumDateStart, albumDateEnd, passesDateFilter as assetPassesDateFilter } from './src/utils/dateFilters';
+import { sanitizeText, isValidUUID, validateImageBuffer, validateDeepLinkId } from './src/utils/security';
+import { compressImage } from './src/services/imageCompression';
+import {
+  setupPushNotificationHandler,
+  registerForPushNotifications,
+  savePushToken,
+  sendPushToUsers,
+  sendPushToUser,
+  sendPushBatch,
+  notifyAlbumCollaborators,
+} from './src/services/pushNotifications';
+import {
+  enqueuePendingUploads,
+  claimPendingUploads,
+  getPendingUploadItems,
+  getPendingUploadSummary,
+  markPendingUploadFailed,
+  markPendingUploadSkipped,
+  markPendingUploadSucceeded,
+  getAssetMediaType,
+} from './src/services/uploadQueue';
 
 const LOCATION_TASK = 'background-location-task';
 
@@ -75,128 +61,74 @@ TaskManager.defineTask(LOCATION_TASK, async ({ data, error }) => {
 });
 
 // ─── Push Notifications ───────────────────────────────────────────────────────
+setupPushNotificationHandler();
 
-// Comportamiento cuando llega una notificación con la app ABIERTA
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: true,
-  }),
-});
+// ─── Shared UI components ─────────────────────────────────────────────────────
 
-// Registra el dispositivo, pide permisos y devuelve el Expo Push Token
-const registerForPushNotifications = async () => {
-  if (!Device.isDevice) {
-    console.log('Push notifications solo funcionan en dispositivo físico');
-    return null;
-  }
-
-  // Canal de Android (obligatorio en Android 8+)
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('default', {
-      name: 'alubum',
-      importance: Notifications.AndroidImportance.MAX,
-      vibrationPattern: [0, 250, 250, 250],
-      lightColor: '#d4537e',
-      sound: 'default',
-    });
-  }
-
-  const { status: existing } = await Notifications.getPermissionsAsync();
-  let finalStatus = existing;
-  if (existing !== 'granted') {
-    const { status } = await Notifications.requestPermissionsAsync();
-    finalStatus = status;
-  }
-  if (finalStatus !== 'granted') {
-    console.log('Permisos de notificación denegados');
-    return null;
-  }
-
-  try {
-    const { data: token } = await Notifications.getExpoPushTokenAsync({
-      projectId: '44353b6b-68c5-4521-8e82-5f0a760ceaa5',
-    });
-    return token;
-  } catch (e) {
-    console.log('Error obteniendo push token:', e.message);
-    return null;
-  }
-};
-
-// Guarda el token en la tabla push_tokens de Supabase (upsert por user_id)
-const savePushToken = async (token) => {
-  if (!token) return;
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) return;
-  await supabase.from('push_tokens').upsert({
-    user_id: user.id,
-    token,
-    platform: Platform.OS,
-    updated_at: new Date().toISOString(),
-  }, { onConflict: 'user_id' });
-};
-
-// Envía una push notification a un usuario específico (por su user_id)
-// Busca su token en push_tokens y llama a la API de Expo
-const sendPushToUser = async (userId, title, body, data = {}) => {
-  if (!userId) return;
-  try {
-    const { data: row } = await supabase
-      .from('push_tokens')
-      .select('token')
-      .eq('user_id', userId)
-      .single();
-    if (!row?.token) return;
-
-    await fetch('https://exp.host/--/api/v2/push/send', {
-      method: 'POST',
-      headers: {
-        'Accept': 'application/json',
-        'Accept-Encoding': 'gzip, deflate',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        to: row.token,
-        title,
-        body,
-        data,
-        sound: 'default',
-        channelId: 'default',
-        priority: 'high',
-      }),
-    });
-  } catch (e) {
-    console.log('sendPushToUser error:', e.message);
-  }
-};
-
-// Envía push a todos los colaboradores de un álbum (excepto el usuario actual)
-const notifyAlbumCollaborators = async (albumId, senderId, title, body, data = {}) => {
-  if (!albumId) return;
-  const { data: collabs } = await supabase
-    .from('album_collaborators')
-    .select('user_id')
-    .eq('album_id', albumId)
-    .neq('user_id', senderId);
-  if (!collabs || collabs.length === 0) return;
-  for (const c of collabs) {
-    await sendPushToUser(c.user_id, title, body, data);
-  }
-};
-
+/**
+ * Toggle switch reutilizable.
+ * Props: value (bool), onPress (fn), accessibilityLabel (string)
+ */
+function AppToggle({ value, onPress, accessibilityLabel }) {
+  const C = useC();
+  const styles = useStyles();
+  return (
+    <TouchableOpacity
+      onPress={onPress}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityRole="switch"
+      accessibilityState={{ checked: value }}
+      style={{
+        width: 48, height: 28, borderRadius: 14,
+        backgroundColor: value ? C.brand : C.border,
+        justifyContent: 'center', padding: 2,
+      }}>
+      <View style={{
+        width: 24, height: 24, borderRadius: 12,
+        backgroundColor: 'white',
+        alignSelf: value ? 'flex-end' : 'flex-start',
+        shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 2,
+        shadowOffset: {width: 0, height: 1}, elevation: 2,
+      }} />
+    </TouchableOpacity>
+  );
+}
 // ─────────────────────────────────────────────────────────────────────────────
 
-const ThemeContext = React.createContext({dark: false, toggle: () => {}});
-
-function useTheme() {
-  return React.useContext(ThemeContext);
+/**
+ * Avatar de usuario reutilizable.
+ * Muestra la foto de perfil si existe; de lo contrario, iniciales sobre fondo brand.
+ * Props: url (string|null), name (string), email (string), size (number, default 48)
+ */
+function UserAvatar({ url, name, email, size = 48 }) {
+  const C = useC();
+  const initials = getInitials(name, email);
+  if (url) {
+    return (
+      <Image
+        source={{ uri: url }}
+        style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: C.surface2 }}
+      />
+    );
+  }
+  return (
+    <View style={{
+      width: size, height: size, borderRadius: size / 2,
+      backgroundColor: C.brandLight, alignItems: 'center', justifyContent: 'center',
+    }}>
+      <Text style={{ fontSize: Math.round(size * 0.35), fontFamily: F.semibold, color: C.brand }}>
+        {initials}
+      </Text>
+    </View>
+  );
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
 
 const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
 const HomeStackNav = createNativeStackNavigator();
+const ProfileStackNav = createNativeStackNavigator();
 
 // Convierte una fila de Supabase al formato interno del app
 const dbToAlbum = (row) => {
@@ -216,114 +148,52 @@ const dbToAlbum = (row) => {
     radiusKm: row.radius_km ?? 10,
     zone_type: row.zone_type || 'circle',   // 'circle' | 'polygon'
     polygonPoints,                           // [{latitude, longitude}] | null
-    startDate: row.start_date ? new Date(row.start_date) : null,
-    endDate: row.end_date ? new Date(row.end_date) : null,
+    startDate: row.start_date || null,
+    endDate: row.end_date || null,
     dateFilter: row.date_filter !== false,
+    zones: row.zones
+      ? (typeof row.zones === 'string' ? JSON.parse(row.zones) : row.zones)
+      : null,
     autoUpload: row.auto_upload !== false,
+    maxPhotosPerUser: row.max_photos_per_user ?? null,
+    uploadQuality: row.upload_quality || 'media',
+    allowCollabInvites: row.allow_collab_invites === true,
+    ownerId: row.owner_id || null,
+    isActive: row.is_active !== false,
     privacy: row.privacy || 'privado',
     invite_link: row.invite_link || '',
     created_at: row.created_at,
   };
 };
 
-// ─── Funciones de geolocalización (módulo global) ────────────────────────────
-
-// Distancia en km entre dos coordenadas GPS (fórmula de Haversine)
-const getDistance = (lat1, lon1, lat2, lon2) => {
-  const R = 6371;
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a = Math.sin(dLat / 2) ** 2 +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-};
-
-// Pre-filtro rápido: ¿está el punto dentro del bounding box del polígono?
-const pointInBoundingBox = (lat, lon, pts) => {
-  let minLat = Infinity, maxLat = -Infinity, minLon = Infinity, maxLon = -Infinity;
-  for (const p of pts) {
-    if (p.latitude < minLat) minLat = p.latitude;
-    if (p.latitude > maxLat) maxLat = p.latitude;
-    if (p.longitude < minLon) minLon = p.longitude;
-    if (p.longitude > maxLon) maxLon = p.longitude;
-  }
-  return lat >= minLat && lat <= maxLat && lon >= minLon && lon <= maxLon;
-};
-
-// Ray Casting: ¿está el punto (lat, lon) dentro del polígono?
-// Se lanza un rayo horizontal hacia la derecha y se cuentan los cruces con los lados.
-// Impar = dentro, Par = fuera.
-const isPointInPolygon = (lat, lon, pts) => {
-  let inside = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    const yi = pts[i].latitude,  xi = pts[i].longitude;
-    const yj = pts[j].latitude,  xj = pts[j].longitude;
-    // El rayo cruza este lado del polígono?
-    const crosses = (yi > lat) !== (yj > lat) &&
-      lon < ((xj - xi) * (lat - yi)) / (yj - yi) + xi;
-    if (crosses) inside = !inside;
-  }
-  return inside;
-};
-
-// Función unificada: decide si usar Haversine (círculo) o Ray Casting (polígono)
-const isInZone = (coords, album) => {
-  if (!coords || coords.latitude == null || coords.longitude == null) return false;
-
-  if (album.zone_type === 'polygon' &&
-      Array.isArray(album.polygonPoints) &&
-      album.polygonPoints.length >= 3) {
-    // 1. Pre-filtro barato con bounding box
-    if (!pointInBoundingBox(coords.latitude, coords.longitude, album.polygonPoints)) return false;
-    // 2. Ray Casting completo sólo si pasó el bounding box
-    return isPointInPolygon(coords.latitude, coords.longitude, album.polygonPoints);
-  }
-
-  // Zona circular: Haversine
-  if (album.lat == null || album.lon == null) return false;
-  return getDistance(coords.latitude, coords.longitude, album.lat, album.lon) <= (album.radiusKm ?? 10);
-};
-
-// ─── Compresión de imágenes antes de subir ────────────────────────────────────
-// Presets: alta (mejor calidad), media (balance), baja (mínimo peso)
-const COMPRESS_PRESETS = {
-  alta:  { compress: 0.85, maxWidth: 1920 },
-  media: { compress: 0.72, maxWidth: 1280 },
-  baja:  { compress: 0.50, maxWidth:  800 },
-};
-
-// Devuelve la URI comprimida. Si falla, devuelve la original sin romper el flujo.
-const compressImage = async (uri, originalWidth, preset = 'media') => {
-  const { compress, maxWidth } = COMPRESS_PRESETS[preset] || COMPRESS_PRESETS.media;
-  const actions = [];
-  // Solo redimensionar si la imagen es más ancha que el límite del preset
-  if (originalWidth && originalWidth > maxWidth) {
-    actions.push({ resize: { width: maxWidth } });
-  }
-  try {
-    const result = await ImageManipulator.manipulateAsync(
-      uri,
-      actions,
-      { compress, format: ImageManipulator.SaveFormat.JPEG }
-    );
-    return result.uri;
-  } catch (e) {
-    console.log('compressImage error:', e.message);
-    return uri; // fallback: sube el original
-  }
-};
-
-// Formatea bytes a string legible (KB / MB)
-const formatBytes = (bytes) => {
-  if (!bytes || bytes === 0) return '0 KB';
-  if (bytes < 1024 * 1024) return Math.round(bytes / 1024) + ' KB';
-  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-};
-
 // ─── Auto-upload en background ────────────────────────────────────────────────
-const AUTO_UPLOAD_TASK       = 'alubum-auto-upload';
-const LAST_CHECK_KEY         = 'lastAutoUploadCheck';
+const AUTO_UPLOAD_TASK        = 'alubum-auto-upload';
+const LAST_CHECK_KEY          = 'lastAutoUploadCheck';
+const LAST_NOTIFY_KEY         = 'lastNotifyTime';
 const AUTO_UPLOAD_ENABLED_KEY = 'autoUploadEnabled'; // global on/off
+const DISMISSED_PHOTOS_KEY    = 'alboom_dismissed_photos'; // IDs de fotos que el usuario descartó
+const UPLOADED_ASSETS_KEY     = 'alboom_uploaded_assets'; // IDs de fotos ya subidas (cache local)
+
+// ── Fotos ya subidas localmente ─────────────────────────────────────────────
+// Capa local que complementa el chequeo en BD para ser 100% robustos:
+// aunque por algún motivo `wasUploaded` (basado en timestamp) falle, este set
+// garantiza que una foto ya subida no vuelve a aparecer en la lista de candidatos.
+const loadUploadedAssetIds = async () => {
+  try {
+    const raw = await AsyncStorage.getItem(UPLOADED_ASSETS_KEY);
+    return new Set(raw ? JSON.parse(raw) : []);
+  } catch (_) { return new Set(); }
+};
+const addUploadedAssetIds = async (assetIds) => {
+  if (!Array.isArray(assetIds) || assetIds.length === 0) return;
+  try {
+    const set = await loadUploadedAssetIds();
+    for (const id of assetIds) if (id) set.add(String(id));
+    // Limitar a 5000 IDs (FIFO) para no crecer indefinidamente
+    const arr = Array.from(set).slice(-5000);
+    await AsyncStorage.setItem(UPLOADED_ASSETS_KEY, JSON.stringify(arr));
+  } catch (_) {}
+};
 
 // Núcleo del auto-upload: busca fotos nuevas y las sube a los álbumes que correspondan
 const autoUploadCheck = async () => {
@@ -390,58 +260,40 @@ const autoUploadCheck = async () => {
       if (!isInZone(coords, album)) return false;
       if (!album.dateFilter) return true; // sin límite de tiempo
       if (!album.startDate || !album.endDate) return true;
-      return nowDate >= album.startDate && nowDate <= album.endDate;
+      const sd = new Date(album.startDate); sd.setHours(0,0,0,0);
+      const ed = new Date(album.endDate); ed.setHours(23,59,59,999);
+      return nowDate >= sd && nowDate <= ed;
     });
     if (matchingAlbums.length === 0) return 0;
 
-    // 6. Subir cada foto a cada álbum que coincide
-    let uploadedCount = 0;
-    for (const asset of assets) {
-      try {
-        const info = await MediaLibrary.getAssetInfoAsync(asset);
-        const uri = info.localUri || asset.uri;
-        if (!uri) continue;
+    // 6. Encolar cada foto y dejar que la pantalla de subida procese reintentos.
+    const candidates = assets.map(asset => ({
+      id: asset.id,
+      asset,
+      targetAlbums: matchingAlbums,
+      selected: true,
+      gpsCoords: coords,
+    }));
+    const { requested = 0, inserted = 0, requeued = 0 } = await enqueuePendingUploads({
+      userId: user.id,
+      candidates,
+      source: 'background',
+    });
 
-        const compressedUri = await compressImage(uri, asset.width, 'media');
-        const response = await fetch(compressedUri);
-        const blob = await response.blob();
-
-        for (const album of matchingAlbums) {
-          const filename = `${user.id}/${album.id}/${Date.now()}_${asset.id}.jpg`;
-          const { error: upErr } = await supabase.storage
-            .from('photos')
-            .upload(filename, blob, { contentType: 'image/jpeg', upsert: false });
-
-          if (!upErr) {
-            const { data: { publicUrl } } = supabase.storage.from('photos').getPublicUrl(filename);
-            await supabase.from('photos').insert({
-              album_id: album.id,
-              url: publicUrl,
-              uploaded_by: user.id,
-              created_at: new Date(asset.creationTime).toISOString(),
-            });
-            uploadedCount++;
-          }
-        }
-      } catch (photoErr) {
-        console.log('auto-upload foto error:', photoErr.message);
-      }
-    }
-
-    // 7. Notificar al usuario cuántas fotos se subieron
-    if (uploadedCount > 0) {
+    // 7. Notificar al usuario cuántas fotos quedaron en cola
+    if (requested > 0) {
       const albumNames = matchingAlbums.map(a => a.name).join(', ');
       await Notifications.scheduleNotificationAsync({
         content: {
-          title: '📸 Subida automática',
-          body: `${uploadedCount} foto${uploadedCount !== 1 ? 's' : ''} añadida${uploadedCount !== 1 ? 's' : ''} a: ${albumNames}`,
+          title: '📸 Subida automática en cola',
+          body: `${requested} foto${requested !== 1 ? 's' : ''} preparada${requested !== 1 ? 's' : ''} (${inserted} nueva${inserted !== 1 ? 's' : ''}, ${requeued} reintento${requeued !== 1 ? 's' : ''}) para: ${albumNames}`,
           data: {},
         },
         trigger: null,
       });
     }
 
-    return uploadedCount;
+    return requested;
   } catch (e) {
     console.log('autoUploadCheck error:', e.message);
     return 0;
@@ -454,6 +306,8 @@ const autoUploadCheck = async () => {
 // ─────────────────────────────────────────────────────────────────────────────
 
 function NewAlbumScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
   const [step, setStep] = React.useState(1);
   const [name, setName] = React.useState('');
   const [preset, setPreset] = React.useState('');
@@ -469,18 +323,26 @@ function NewAlbumScreen({ navigation }) {
   const [showShareModal, setShowShareModal] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   // Zona geográfica
-  const [dateFilter, setDateFilter] = React.useState(true); // false = sin límite de tiempo
-  const [zoneType, setZoneType] = React.useState('circle'); // 'circle' | 'polygon'
+  const [dateFilter, setDateFilter] = React.useState(true);
+  const [maxPhotosPerUser, setMaxPhotosPerUser] = React.useState(null); // null = ilimitado
+  const [albumQuality, setAlbumQuality] = React.useState('media');
+  const [allowCollabInvites, setAllowCollabInvites] = React.useState(false);
+  const [zoneType, setZoneType] = React.useState('circle');
   const [radiusKm, setRadiusKm] = React.useState(0.5);
   const [circleCenter, setCircleCenter] = React.useState(null);
+  const [locationSearch, setLocationSearch] = React.useState('');
+  const [locationSearching, setLocationSearching] = React.useState(false);
+  const [zones, setZones] = React.useState([]);    // zonas confirmadas
+  const [zoneName, setZoneName] = React.useState('');
   const [userLocation, setUserLocation] = React.useState(null);
   const [mapRegion, setMapRegion] = React.useState({
     latitude: -33.4489, longitude: -70.6693,
     latitudeDelta: 0.05, longitudeDelta: 0.05,
   });
 
-  const inviteLink = 'alubum.app/join/' + (name.toLowerCase().replace(/ /g, '-') || 'mi-album') + '-x7k2';
-  const albumLink = 'https://alubum.app/join/' + (name.toLowerCase().replace(/ /g, '-') || 'mi-album') + '-x7k2';
+  // El link real se genera con el UUID del álbum al crear; aquí sólo mostramos un preview
+  const inviteLinkPreview = 'alubum://join/' + (name.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').slice(0, 24) || 'mi-album') + '-••••';
+  const albumLink = 'https://alboom.app/join/' + (name.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').slice(0, 24) || 'mi-album');
 
   // Al llegar al paso 3, centrar el mapa en la ubicación real del usuario
   React.useEffect(() => {
@@ -516,26 +378,42 @@ function NewAlbumScreen({ navigation }) {
     longitude: points.reduce((s, p) => s + p.longitude, 0) / points.length,
   });
 
+  const searchLocation = async () => {
+    if (!locationSearch.trim()) return;
+    setLocationSearching(true);
+    try {
+      const results = await Location.geocodeAsync(locationSearch.trim());
+      if (results && results.length > 0) {
+        const { latitude, longitude } = results[0];
+        const newCoords = { latitude, longitude };
+        setCircleCenter(newCoords);
+        setMapRegion({ latitude, longitude, latitudeDelta: 0.05, longitudeDelta: 0.05 });
+        setPolygon([]);
+      } else {
+        Alert.alert('Ubicación no encontrada', 'Prueba con otro nombre (ej: "Roma, Italia")');
+      }
+    } catch (e) {
+      Alert.alert('Error', 'No se pudo buscar la ubicación. Verifica tu conexión.');
+    }
+    setLocationSearching(false);
+  };
+
   const saveAlbumToSupabase = async () => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return null;
 
-      // Determinar lat/lon y radio según tipo de zona
-      let lat, lon, radius_km, polygonData;
-      if (zoneType === 'circle') {
-        const center = circleCenter || { latitude: -33.4489, longitude: -70.6693 };
-        lat = center.latitude;
-        lon = center.longitude;
-        radius_km = radiusKm;
-        polygonData = null;
-      } else {
-        const center = polygonCentroid(polygon);
-        lat = center.latitude;
-        lon = center.longitude;
-        radius_km = null;
-        polygonData = JSON.stringify(polygon);
-      }
+      // Sanitizar inputs antes de guardar
+      const safeName = sanitizeText(name, 'name');
+      if (!safeName) { Alert.alert('Error', 'El nombre del álbum no es válido.'); return null; }
+
+      // Usar la primera zona como referencia para lat/lon/radio (compatibilidad)
+      const firstZone = zones[0];
+      const lat = firstZone.lat;
+      const lon = firstZone.lon;
+      const radius_km = firstZone.type === 'circle' ? firstZone.radius_km : null;
+      const polygonData = firstZone.type === 'polygon' ? JSON.stringify(firstZone.points) : null;
+      const zoneTypePrimary = firstZone.type;
 
       // Link de invitación único — usa el ID real del álbum (se obtiene después del insert)
       // El link provisional usa slug+code; se actualiza con el ID real tras crear
@@ -544,20 +422,24 @@ function NewAlbumScreen({ navigation }) {
       const link = `alubum://join/${slug}-${code}`;
 
       const { data, error } = await supabase.from('albums').insert([{
-        name,
+        name: safeName,
         emoji: presets.find(p => p.id === preset)?.emoji || '📸',
         owner_id: user.id,
         lat,
         lon,
         radius_km,
         polygon: polygonData,
-        zone_type: zoneType,
+        zone_type: zoneTypePrimary,
+        zones: JSON.stringify(zones),
         start_date: dateFilter ? startDate.toISOString() : null,
         end_date: dateFilter ? endDate.toISOString() : null,
         date_filter: dateFilter,
         privacy,
         invite_link: link,
         plan: 'Free',
+        max_photos_per_user: maxPhotosPerUser,
+        upload_quality: albumQuality,
+        allow_collab_invites: allowCollabInvites,
       }]).select().single();
 
       if (error) {
@@ -582,26 +464,56 @@ function NewAlbumScreen({ navigation }) {
   };
 
   const shareWhatsApp = () => {
-    const msg = encodeURIComponent('Te invito a ' + name + '! Sube tus fotos aqui: ' + albumLink);
+    const msg = encodeURIComponent(buildInviteMessage(name, albumLink));
     Linking.openURL('whatsapp://send?text=' + msg);
   };
 
   const shareEmail = () => {
-    const subject = encodeURIComponent('Invitacion al album ' + name);
-    const body = encodeURIComponent('Hola! Te invito a participar en el album ' + name + '.\n\nSube tus fotos aqui: ' + albumLink);
+    const subject = encodeURIComponent('Te invito al álbum ' + name + ' en alboom');
+    const body = encodeURIComponent(buildInviteMessage(name, albumLink));
     Linking.openURL('mailto:?subject=' + subject + '&body=' + body);
   };
 
   const shareSMS = () => {
-    const msg = encodeURIComponent('Te invito al album ' + name + ': ' + albumLink);
+    const msg = encodeURIComponent(buildInviteMessage(name, albumLink));
     Linking.openURL('sms:?body=' + msg);
   };
 
   const shareNative = () => {
-    Share.share({message: 'Te invito al album ' + name + ': ' + albumLink});
+    Share.share({message: buildInviteMessage(name, albumLink)});
   };
 
-  const canCreate = zoneType === 'circle' ? !!circleCenter : polygon.length >= 3;
+  const canAddZone = zoneType === 'circle' ? !!circleCenter : polygon.length >= 3;
+  const canCreate = zones.length > 0;
+
+  const addZone = () => {
+    if (!canAddZone) return;
+    const label = zoneName.trim() || 'Zona ' + (zones.length + 1);
+    let zone;
+    if (zoneType === 'circle') {
+      zone = {
+        id: Date.now().toString(),
+        name: label,
+        type: 'circle',
+        lat: circleCenter.latitude,
+        lon: circleCenter.longitude,
+        radius_km: radiusKm,
+      };
+    } else {
+      const center = polygonCentroid(polygon);
+      zone = {
+        id: Date.now().toString(),
+        name: label,
+        type: 'polygon',
+        lat: center.latitude,
+        lon: center.longitude,
+        points: polygon,
+      };
+    }
+    setZones(prev => [...prev, zone]);
+    setZoneName('');
+    setPolygon([]);
+  };
 
   const radiusLabel = radiusKm >= 1
     ? radiusKm.toFixed(1) + ' km'
@@ -611,87 +523,66 @@ function NewAlbumScreen({ navigation }) {
     return (
       <View style={{flex: 1, backgroundColor: C.bg}}>
 
-        {/* Header */}
-        <View style={{paddingTop: 56, paddingHorizontal: 20, paddingBottom: 10}}>
+        {/* Header compacto */}
+        <View style={{paddingTop: 52, paddingHorizontal: 20, paddingBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 12}}>
           <TouchableOpacity onPress={() => setStep(2)} style={styles.backBtn}>
             <Text style={styles.backText}>← Atrás</Text>
           </TouchableOpacity>
-          <Text style={styles.detailTitle}>Zona geografica</Text>
-          <Text style={styles.detailMeta}>Paso 3 de 3 — Define dónde se capturan las fotos</Text>
+          <View style={{flex: 1}}>
+            <Text style={{fontSize: 17, fontFamily: F.semibold, color: C.text}}>Zona geográfica</Text>
+          </View>
         </View>
 
-        {/* Selector de tipo de zona */}
-        <View style={{flexDirection: 'row', marginHorizontal: 20, marginBottom: 8, gap: 8}}>
+        {/* Indicador de pasos — paso 3 */}
+        <View style={{flexDirection:'row', alignItems:'flex-start', paddingHorizontal:28, paddingTop:0, paddingBottom:10}}>
+          {[{n:1,label:'Básico'},{n:2,label:'Detalles'},{n:3,label:'Zona'}].map(({n,label},i) => (
+            <React.Fragment key={n}>
+              {i > 0 && (
+                <View style={{flex:1, height:2, marginTop:13, marginHorizontal:4,
+                  backgroundColor: n <= 3 ? C.brand : C.surface2}} />
+              )}
+              <View style={{alignItems:'center', gap:5}}>
+                <View style={{
+                  width:28, height:28, borderRadius:14,
+                  backgroundColor: n < 3 ? C.brand : C.brand,
+                  alignItems:'center', justifyContent:'center',
+                }}>
+                  {n < 3
+                    ? <Text style={{color:'white', fontSize:13, fontFamily:F.bold}}>✓</Text>
+                    : <Text style={{color:'white', fontSize:13, fontFamily:F.bold}}>{n}</Text>
+                  }
+                </View>
+                <Text style={{fontSize:10, fontFamily: n===3 ? F.semibold : F.regular,
+                  color: n===3 ? C.brand : C.textFaint}}>
+                  {label}
+                </Text>
+              </View>
+            </React.Fragment>
+          ))}
+        </View>
+
+        {/* Buscador de ubicación */}
+        <View style={{flexDirection: 'row', marginHorizontal: 16, marginBottom: 8, gap: 8}}>
+          <TextInput
+            style={[styles.input, {flex: 1, marginBottom: 0, height: 40, fontSize: 13, paddingVertical: 0, paddingHorizontal: 14}]}
+            placeholder="Buscar ciudad o lugar..."
+            placeholderTextColor={C.textFaint}
+            value={locationSearch}
+            onChangeText={setLocationSearch}
+            onSubmitEditing={searchLocation}
+            returnKeyType="search"
+          />
           <TouchableOpacity
-            style={[styles.mapControlBtn, {flex: 1, justifyContent: 'center'}, zoneType === 'circle' && styles.mapControlBtnOn]}
-            onPress={() => { setZoneType('circle'); setDrawing(false); }}>
-            <Text style={[styles.mapControlBtnText, {textAlign: 'center'}, zoneType === 'circle' && {color: 'white'}]}>
-              📍 Radio circular
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.mapControlBtn, {flex: 1, justifyContent: 'center'}, zoneType === 'polygon' && styles.mapControlBtnOn]}
-            onPress={() => setZoneType('polygon')}>
-            <Text style={[styles.mapControlBtnText, {textAlign: 'center'}, zoneType === 'polygon' && {color: 'white'}]}>
-              ✏️ Polígono libre
-            </Text>
+            style={{backgroundColor: C.brand, borderRadius: 12, width: 40, height: 40, alignItems: 'center', justifyContent: 'center'}}
+            onPress={searchLocation}
+            disabled={locationSearching}
+            accessibilityLabel="Buscar ubicación">
+            <Text style={{fontSize: 16}}>{locationSearching ? '⏳' : '🔍'}</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Controles modo círculo */}
-        {zoneType === 'circle' && (
-          <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginHorizontal: 20, marginBottom: 6, gap: 10}}>
-            <TouchableOpacity
-              style={[styles.mapControlBtn, {paddingHorizontal: 16}]}
-              onPress={() => setRadiusKm(r => +Math.max(0.1, r - 0.5).toFixed(1))}>
-              <Text style={styles.mapControlBtnText}>− 500 m</Text>
-            </TouchableOpacity>
-            <View style={{minWidth: 80, alignItems: 'center', backgroundColor: C.surface2, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 12}}>
-              <Text style={{fontSize: 15, fontFamily: F.semibold, color: C.brand}}>{radiusLabel}</Text>
-            </View>
-            <TouchableOpacity
-              style={[styles.mapControlBtn, {paddingHorizontal: 16}]}
-              onPress={() => setRadiusKm(r => +(r + 0.5).toFixed(1))}>
-              <Text style={styles.mapControlBtnText}>+ 500 m</Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* Controles modo polígono */}
-        {zoneType === 'polygon' && (
-          <View style={styles.mapControls}>
-            <TouchableOpacity
-              style={[styles.mapControlBtn, drawing && styles.mapControlBtnOn]}
-              onPress={() => setDrawing(!drawing)}>
-              <Text style={[styles.mapControlBtnText, drawing && {color: 'white'}]}>
-                {drawing ? '✏️ Tocando mapa...' : '✏️ Dibujar zona'}
-              </Text>
-            </TouchableOpacity>
-            {polygon.length > 1 && (
-              <TouchableOpacity
-                style={styles.mapControlBtn}
-                onPress={() => setPolygon(prev => prev.slice(0, -1))}>
-                <Text style={styles.mapControlBtnText}>↩ Deshacer</Text>
-              </TouchableOpacity>
-            )}
-            {polygon.length > 0 && (
-              <TouchableOpacity style={styles.mapControlBtnClear} onPress={() => setPolygon([])}>
-                <Text style={styles.mapControlBtnClearText}>✕</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        )}
-
-        {/* Hint */}
-        <Text style={{fontSize: 12, color: 'rgba(0,0,0,0.35)', textAlign: 'center', marginBottom: 4, paddingHorizontal: 20}}>
-          {zoneType === 'circle'
-            ? 'Toca el mapa para mover el centro · Ajusta el radio con los botones'
-            : drawing
-              ? `Toca el mapa para agregar puntos (${polygon.length} punto${polygon.length !== 1 ? 's' : ''})`
-              : 'Activa "Dibujar zona" y toca el mapa para trazar el área'}
-        </Text>
-
-        {/* Mapa */}
+        {/* Mapa — ocupa la mayor parte de la pantalla */}
+        <View style={{flex: 1, position: 'relative'}}>
         <MapView
           style={{flex: 1}}
           region={mapRegion}
@@ -715,7 +606,7 @@ function NewAlbumScreen({ navigation }) {
                 fillColor="rgba(212,83,126,0.15)"
                 strokeWidth={2}
               />
-              <Marker coordinate={circleCenter} pinColor="#d4537e" />
+              <Marker coordinate={circleCenter} pinColor={C.brand} />
             </>
           )}
 
@@ -734,10 +625,45 @@ function NewAlbumScreen({ navigation }) {
                 width: i === 0 ? 14 : 10,
                 height: i === 0 ? 14 : 10,
                 borderRadius: i === 0 ? 7 : 5,
-                backgroundColor: i === 0 ? '#d4537e' : '#e8829f',
+                backgroundColor: i === 0 ? C.brand : C.brandLight,
                 borderWidth: 2, borderColor: 'white'
               }} />
             </Marker>
+          ))}
+
+          {/* Zonas ya confirmadas (en verde) */}
+          {zones.map(z => z.type === 'circle' ? (
+            <React.Fragment key={z.id}>
+              <Circle
+                center={{ latitude: z.lat, longitude: z.lon }}
+                radius={z.radius_km * 1000}
+                strokeColor="rgba(59,109,17,0.8)"
+                fillColor="rgba(59,109,17,0.12)"
+                strokeWidth={2}
+              />
+              <Marker coordinate={{ latitude: z.lat, longitude: z.lon }} anchor={{x: 0.5, y: 1}}>
+                <View style={{alignItems: 'center'}}>
+                  <View style={{backgroundColor: C.successDark, borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2, marginBottom: 2}}>
+                    <Text style={{fontSize: 10, color: 'white', fontFamily: F.medium}}>{z.name}</Text>
+                  </View>
+                  <View style={{width: 10, height: 10, borderRadius: 5, backgroundColor: C.successDark, borderWidth: 2, borderColor: 'white'}} />
+                </View>
+              </Marker>
+            </React.Fragment>
+          ) : (
+            <React.Fragment key={z.id}>
+              <Polygon
+                coordinates={z.points}
+                strokeColor="rgba(59,109,17,0.8)"
+                fillColor="rgba(59,109,17,0.12)"
+                strokeWidth={2}
+              />
+              <Marker coordinate={{ latitude: z.lat, longitude: z.lon }} anchor={{x: 0.5, y: 1}}>
+                <View style={{backgroundColor: C.successDark, borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2}}>
+                  <Text style={{fontSize: 10, color: 'white', fontFamily: F.medium}}>{z.name}</Text>
+                </View>
+              </Marker>
+            </React.Fragment>
           ))}
 
           {/* Punto azul = ubicación actual del usuario */}
@@ -748,25 +674,199 @@ function NewAlbumScreen({ navigation }) {
           )}
         </MapView>
 
-        {/* Barra inferior */}
-        <View style={{padding: 16, backgroundColor: C.bg}}>
-          {zoneType === 'polygon' && polygon.length > 0 && polygon.length < 3 && (
-            <Text style={{fontSize: 12, color: C.brand, textAlign: 'center', marginBottom: 8}}>
-              {polygon.length}/3 puntos — necesitas al menos 3 para cerrar la zona
+        {/* ── Overlay: centrar en mi ubicación (esquina superior izquierda) ── */}
+        <TouchableOpacity
+          accessibilityLabel="Centrar en mi ubicación"
+          style={{
+            position: 'absolute', top: 10, left: 10,
+            backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 20,
+            paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm,
+            flexDirection: 'row', alignItems: 'center', gap: 6,
+          }}
+          onPress={async () => {
+            try {
+              const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+              const coords = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
+              setUserLocation(coords);
+              setCircleCenter(coords);
+              setMapRegion({ ...coords, latitudeDelta: 0.02, longitudeDelta: 0.02 });
+            } catch (e) { Alert.alert('Error', 'No se pudo obtener la ubicación.'); }
+          }}>
+          <Text style={{fontSize: 14}}>📍</Text>
+          <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>Mi ubicación</Text>
+        </TouchableOpacity>
+
+        {/* ── Overlay: tipo de zona (esquina superior derecha del mapa) ── */}
+        <View style={{
+          position: 'absolute', top: 10, right: 10,
+          gap: 6,
+        }}>
+          <TouchableOpacity
+            style={{
+              backgroundColor: zoneType === 'circle' ? C.brand : 'rgba(255,255,255,0.95)',
+              borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7,
+              ...C.shadowSm,
+            }}
+            onPress={() => { setZoneType('circle'); setDrawing(false); }}>
+            <Text style={{fontSize: 12, fontFamily: F.semibold, color: zoneType === 'circle' ? 'white' : C.text}}>
+              📍 Radio
             </Text>
-          )}
-          <View style={styles.actionRow}>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={{
+              backgroundColor: zoneType === 'polygon' ? C.brand : 'rgba(255,255,255,0.95)',
+              borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7,
+              ...C.shadowSm,
+            }}
+            onPress={() => setZoneType('polygon')}>
+            <Text style={{fontSize: 12, fontFamily: F.semibold, color: zoneType === 'polygon' ? 'white' : C.text}}>
+              ✏️ Polígono
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* ── Overlay: controles de radio (modo círculo) ── */}
+        {zoneType === 'circle' && (
+          <View style={{
+            position: 'absolute', bottom: 10, left: 10,
+            flexDirection: 'row', alignItems: 'center', gap: 6,
+          }}>
             <TouchableOpacity
-              style={[styles.btnGhost, {flex: 1, marginHorizontal: 0, marginRight: 8, marginTop: 0}]}
+              style={{backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm}}
+              onPress={() => setRadiusKm(r => +Math.max(0.1, r - 0.5).toFixed(1))}>
+              <Text style={{fontSize: 13, fontFamily: F.semibold, color: C.text}}>−</Text>
+            </TouchableOpacity>
+            <View style={{backgroundColor: C.brand, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm}}>
+              <Text style={{fontSize: 12, fontFamily: F.bold, color: 'white'}}>{radiusLabel}</Text>
+            </View>
+            <TouchableOpacity
+              style={{backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm}}
+              onPress={() => setRadiusKm(r => +(r + 0.5).toFixed(1))}>
+              <Text style={{fontSize: 13, fontFamily: F.semibold, color: C.text}}>+</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* ── Overlay: controles de polígono ── */}
+        {zoneType === 'polygon' && (
+          <View style={{
+            position: 'absolute', bottom: 10, left: 10,
+            flexDirection: 'row', gap: 6, alignItems: 'center',
+          }}>
+            <TouchableOpacity
+              style={{
+                backgroundColor: drawing ? C.brand : 'rgba(255,255,255,0.95)',
+                borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm,
+              }}
+              onPress={() => setDrawing(!drawing)}>
+              <Text style={{fontSize: 12, fontFamily: F.semibold, color: drawing ? 'white' : C.text}}>
+                {drawing ? `✏️ ${polygon.length} pts` : '✏️ Dibujar'}
+              </Text>
+            </TouchableOpacity>
+            {polygon.length > 1 && (
+              <TouchableOpacity
+                style={{backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm}}
+                onPress={() => setPolygon(prev => prev.slice(0, -1))}>
+                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>↩</Text>
+              </TouchableOpacity>
+            )}
+            {polygon.length > 0 && (
+              <TouchableOpacity
+                style={{backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 20, paddingHorizontal: 10, paddingVertical: 7, ...C.shadowSm}}
+                onPress={() => setPolygon([])}>
+                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.error}}>✕</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+
+        {/* ── Instrucción contextual (solo hasta que el usuario agrega la 1.ª zona) ── */}
+        {zones.length === 0 && (
+          <View style={{
+            position:'absolute', bottom: 56, left: 16, right: 16,
+            alignItems:'center', pointerEvents:'none',
+          }}>
+            <View style={{
+              backgroundColor:'rgba(20,5,20,0.80)', borderRadius:16,
+              paddingHorizontal:16, paddingVertical:10,
+              borderWidth:1, borderColor:'rgba(201,75,117,0.45)',
+            }}>
+              <Text style={{color:'white', fontSize:12, fontFamily:F.medium, textAlign:'center', lineHeight:18}}>
+                {zoneType === 'circle'
+                  ? '📍 Toca el mapa para mover la zona\nluego ajusta el radio con  −  y  +'
+                  : drawing
+                    ? `✏️ Toca el mapa para agregar puntos · ${polygon.length} de 3 mínimo`
+                    : '✏️ Pulsa "Dibujar" y luego toca el mapa\npara trazar el área'}
+              </Text>
+            </View>
+          </View>
+        )}
+
+        </View>{/* fin wrapper mapa */}
+
+        {/* ── Panel inferior ── */}
+        <View style={{backgroundColor: C.bg, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16}}>
+
+          {/* Zonas confirmadas */}
+          {zones.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{marginBottom: 10}}>
+              <View style={{flexDirection: 'row', gap: 6}}>
+                {zones.map((z, i) => (
+                  <View key={z.id} style={{
+                    flexDirection: 'row', alignItems: 'center', gap: 6,
+                    backgroundColor: C.successBg, borderRadius: 20,
+                    paddingHorizontal: 10, paddingVertical: 5,
+                    borderWidth: 1, borderColor: C.successDark,
+                  }}>
+                    <Text style={{fontSize: 12, color: C.success, fontFamily: F.medium}}>
+                      {z.type === 'circle' ? '📍' : '✏️'} {z.name}
+                      {' · '}{z.type === 'circle' ? z.radius_km + ' km' : 'polígono'}
+                    </Text>
+                    <TouchableOpacity onPress={() => setZones(prev => prev.filter((_, j) => j !== i))}>
+                      <Text style={{fontSize: 13, color: C.error}}>✕</Text>
+                    </TouchableOpacity>
+                  </View>
+                ))}
+              </View>
+            </ScrollView>
+          )}
+
+          {/* Nombre + agregar */}
+          <View style={{flexDirection: 'row', gap: 8, marginBottom: 10}}>
+            <TextInput
+              style={[styles.input, {flex: 1, marginBottom: 0, height: 42, fontSize: 13, paddingVertical: 0, paddingHorizontal: 14}]}
+              placeholder="Nombre de la zona (ej: Roma)"
+              placeholderTextColor={C.textFaint}
+              value={zoneName}
+              onChangeText={setZoneName}
+            />
+            <TouchableOpacity
+              style={{
+                backgroundColor: canAddZone ? C.brand : C.surface2,
+                borderRadius: 12, paddingHorizontal: 14, height: 42,
+                alignItems: 'center', justifyContent: 'center',
+              }}
+              onPress={addZone}
+              disabled={!canAddZone}>
+              <Text style={{fontSize: 13, fontFamily: F.semibold, color: canAddZone ? 'white' : C.textFaint}}>
+                + Agregar
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Botones principales */}
+          <View style={{flexDirection: 'row', gap: 10}}>
+            <TouchableOpacity
+              style={[styles.btnGhost, {flex: 1, marginHorizontal: 0, marginTop: 0, marginBottom: 0}]}
               onPress={() => setStep(2)}>
               <Text style={styles.btnGhostText}>← Atrás</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginTop: 0, marginBottom: 0,
+              style={[styles.btnPrimary, {flex: 2, marginHorizontal: 0, marginTop: 0, marginBottom: 0,
                 opacity: (!canCreate || saving) ? 0.5 : 1}]}
               disabled={!canCreate || saving}
               onPress={handleCreateAlbum}>
-              <Text style={styles.btnText}>{saving ? 'Creando...' : 'Crear album ✓'}</Text>
+              <Text style={styles.btnText}>{saving ? 'Creando...' : 'Crear álbum ✓'}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -776,28 +876,28 @@ function NewAlbumScreen({ navigation }) {
           <View style={{flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end'}}>
             <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 28, paddingBottom: 48}}>
               <Text style={{fontSize: 20, fontFamily: F.medium, color: C.text, marginBottom: 6}}>Album creado 🎉</Text>
-              <Text style={{fontSize: 14, color: 'rgba(0,0,0,0.4)', marginBottom: 24}}>Comparte el link con tus colaboradores</Text>
+              <Text style={{fontSize: 14, color: C.textFaint, marginBottom: 24}}>Comparte el link con tus colaboradores</Text>
               <View style={{backgroundColor: C.surface2, borderRadius: 12, padding: 14, marginBottom: 20}}>
-                <Text style={{fontSize: 12, color: 'rgba(0,0,0,0.5)'}}>{albumLink}</Text>
+                <Text style={{fontSize: 12, color: C.textSoft}}>{albumLink}</Text>
               </View>
               <TouchableOpacity onPress={shareWhatsApp} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: '#25D366', borderRadius: 14, padding: 16, marginBottom: 10}}>
                 <Text style={{fontSize: 22}}>💬</Text>
                 <Text style={{fontSize: 15, fontFamily: F.medium, color: 'white'}}>Compartir por WhatsApp</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={shareEmail} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, borderRadius: 14, padding: 16, marginBottom: 10, borderWidth: 0.5, borderColor: 'rgba(0,0,0,0.1)'}}>
+              <TouchableOpacity onPress={shareEmail} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, borderRadius: 14, padding: 16, marginBottom: 10, borderWidth: 0.5, borderColor: C.border}}>
                 <Text style={{fontSize: 22}}>📧</Text>
                 <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text}}>Enviar por Email</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={shareSMS} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, borderRadius: 14, padding: 16, marginBottom: 10, borderWidth: 0.5, borderColor: 'rgba(0,0,0,0.1)'}}>
+              <TouchableOpacity onPress={shareSMS} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, borderRadius: 14, padding: 16, marginBottom: 10, borderWidth: 0.5, borderColor: C.border}}>
                 <Text style={{fontSize: 22}}>📱</Text>
                 <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text}}>Enviar por SMS</Text>
               </TouchableOpacity>
-              <TouchableOpacity onPress={shareNative} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, borderRadius: 14, padding: 16, marginBottom: 20, borderWidth: 0.5, borderColor: 'rgba(0,0,0,0.1)'}}>
+              <TouchableOpacity onPress={shareNative} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, borderRadius: 14, padding: 16, marginBottom: 20, borderWidth: 0.5, borderColor: C.border}}>
                 <Text style={{fontSize: 22}}>↗️</Text>
                 <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text}}>Mas opciones</Text>
               </TouchableOpacity>
               <TouchableOpacity onPress={() => { setShowShareModal(false); navigation.goBack(); }} style={{alignItems: 'center', padding: 14}}>
-                <Text style={{fontSize: 14, color: 'rgba(0,0,0,0.4)'}}>Saltar por ahora</Text>
+                <Text style={{fontSize: 14, color: C.textFaint}}>Saltar por ahora</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -813,11 +913,33 @@ function NewAlbumScreen({ navigation }) {
           <Text style={styles.backText}>Volver</Text>
         </TouchableOpacity>
         <Text style={styles.detailTitle}>Nuevo album</Text>
-        <Text style={styles.detailMeta}>Paso {step} de 3</Text>
       </View>
-      <View style={styles.stepIndicator}>
-        {[1,2,3].map(s => (
-          <View key={s} style={[styles.stepDot, s === step && styles.stepDotActive, s < step && styles.stepDotDone]} />
+
+      {/* ── Indicador de pasos numerado ── */}
+      <View style={{flexDirection:'row', alignItems:'flex-start', paddingHorizontal:28, paddingTop:4, paddingBottom:18}}>
+        {[{n:1,label:'Básico'},{n:2,label:'Detalles'},{n:3,label:'Zona'}].map(({n,label},i) => (
+          <React.Fragment key={n}>
+            {i > 0 && (
+              <View style={{flex:1, height:2, marginTop:13, marginHorizontal:4,
+                backgroundColor: n <= step ? C.brand : C.surface2}} />
+            )}
+            <View style={{alignItems:'center', gap:5}}>
+              <View style={{
+                width:28, height:28, borderRadius:14,
+                backgroundColor: n < step ? C.brand : n===step ? C.brand : C.surface2,
+                alignItems:'center', justifyContent:'center',
+              }}>
+                {n < step
+                  ? <Text style={{color:'white', fontSize:13, fontFamily:F.bold}}>✓</Text>
+                  : <Text style={{color: n===step ? 'white' : C.textFaint, fontSize:13, fontFamily:F.bold}}>{n}</Text>
+                }
+              </View>
+              <Text style={{fontSize:10, fontFamily: n===step ? F.semibold : F.regular,
+                color: n===step ? C.brand : C.textFaint}}>
+                {label}
+              </Text>
+            </View>
+          </React.Fragment>
         ))}
       </View>
 
@@ -828,7 +950,7 @@ function NewAlbumScreen({ navigation }) {
             <TextInput
               style={styles.textInput}
               placeholder="Ej: Cumpleanos de Sofia"
-              placeholderTextColor="rgba(0,0,0,0.3)"
+              placeholderTextColor={C.textFaint}
               value={name}
               onChangeText={setName}
               autoCapitalize="words"
@@ -859,12 +981,78 @@ function NewAlbumScreen({ navigation }) {
           <View style={styles.newAlbumSection}>
             <Text style={styles.newAlbumLabel}>Link de invitacion</Text>
             <View style={styles.inviteLinkBox}>
-              <Text style={styles.inviteLinkText}>{inviteLink}</Text>
-              <TouchableOpacity style={styles.inviteLinkCopy}>
+              <Text style={[styles.inviteLinkText, {flex: 1, color: C.textFaint}]} numberOfLines={1}>{inviteLinkPreview}</Text>
+              <TouchableOpacity
+                style={styles.inviteLinkCopy}
+                onPress={() => Alert.alert('Link disponible al crear', 'El link único de invitación se genera cuando termines de crear el álbum.')}>
                 <Text style={styles.inviteLinkCopyText}>Copiar</Text>
               </TouchableOpacity>
             </View>
+            <Text style={{fontSize: 11, color: C.textFaint, marginTop: 5, fontFamily: F.regular}}>
+              El link real se genera al finalizar la creación del álbum.
+            </Text>
           </View>
+          {/* Permisos de colaboradores */}
+          <View style={styles.newAlbumSection}>
+            <Text style={styles.newAlbumLabel}>Permisos de colaboradores</Text>
+            <View style={styles.configBlock}>
+
+              {/* Fotos por colaborador */}
+              <View style={[styles.configRow, {flexDirection: 'column', alignItems: 'flex-start', gap: 10}]}>
+                <Text style={styles.configLabel}>Fotos por colaborador</Text>
+                <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 8}}>
+                  {[1, 5, 10, 20, 50, null].map(v => (
+                    <TouchableOpacity
+                      key={String(v)}
+                      onPress={() => setMaxPhotosPerUser(v)}
+                      style={{
+                        paddingHorizontal: 14, paddingVertical: 7, borderRadius: 20,
+                        backgroundColor: maxPhotosPerUser === v ? C.brand : C.surface2,
+                        borderWidth: 1, borderColor: maxPhotosPerUser === v ? C.brand : C.border,
+                      }}>
+                      <Text style={{fontSize: 13, fontFamily: F.medium, color: maxPhotosPerUser === v ? 'white' : C.text}}>
+                        {v === null ? '∞ Ilimitadas' : v}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              {/* Calidad de subida */}
+              <View style={[styles.configRow, {flexDirection: 'column', alignItems: 'flex-start', gap: 10}]}>
+                <Text style={styles.configLabel}>Calidad máxima de fotos</Text>
+                <View style={{flexDirection: 'row', gap: 8}}>
+                  {[['baja', 'Baja'], ['media', 'Media'], ['alta', 'Alta']].map(([val, label]) => (
+                    <TouchableOpacity
+                      key={val}
+                      onPress={() => setAlbumQuality(val)}
+                      style={{
+                        paddingHorizontal: 18, paddingVertical: 7, borderRadius: 20,
+                        backgroundColor: albumQuality === val ? C.brand : C.surface2,
+                        borderWidth: 1, borderColor: albumQuality === val ? C.brand : C.border,
+                      }}>
+                      <Text style={{fontSize: 13, fontFamily: F.medium, color: albumQuality === val ? 'white' : C.text}}>
+                        {label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              {/* Colaboradores pueden invitar */}
+              <View style={[styles.configRow, {borderBottomWidth: 0}]}>
+                <View style={{flex: 1}}>
+                  <Text style={styles.configLabel}>Colaboradores pueden invitar</Text>
+                  <Text style={{fontSize: 11, color: C.textFaint, fontFamily: F.regular, marginTop: 2}}>
+                    {allowCollabInvites ? 'Cualquier colaborador puede agregar más personas' : 'Solo el anfitrión puede invitar'}
+                  </Text>
+                </View>
+                <AppToggle value={allowCollabInvites} onPress={() => setAllowCollabInvites(v => !v)} accessibilityLabel="Permitir que colaboradores inviten" />
+              </View>
+
+            </View>
+          </View>
+
           <TouchableOpacity
             style={[styles.btnPrimary, {marginBottom: 20, opacity: name.length < 2 ? 0.5 : 1}]}
             onPress={() => name.length >= 2 && setStep(2)}>
@@ -885,9 +1073,7 @@ function NewAlbumScreen({ navigation }) {
                     {dateFilter ? 'Las fotos solo se suben durante el período definido' : 'Sin límite de tiempo — solo filtra por lugar'}
                   </Text>
                 </View>
-                <TouchableOpacity onPress={() => setDateFilter(v => !v)} style={[styles.toggle, dateFilter && styles.toggleOn]}>
-                  <View style={[styles.toggleThumb, dateFilter && styles.toggleThumbOn]} />
-                </TouchableOpacity>
+                <AppToggle value={dateFilter} onPress={() => setDateFilter(v => !v)} accessibilityLabel="Filtrar por fecha" />
               </View>
             </View>
           </View>
@@ -958,20 +1144,22 @@ function NewAlbumScreen({ navigation }) {
   );
 }
 
+// ─── Skeleton: una sola animación compartida entre todas las instancias ───────
+const _skeletonAnim = new Animated.Value(0.3);
+(function startSkeletonLoop() {
+  Animated.loop(
+    Animated.sequence([
+      Animated.timing(_skeletonAnim, {toValue: 1, duration: 800, easing: Easing.ease, useNativeDriver: true}),
+      Animated.timing(_skeletonAnim, {toValue: 0.3, duration: 800, easing: Easing.ease, useNativeDriver: true}),
+    ])
+  ).start();
+})();
 function SkeletonPulse({ style }) {
-  const anim = React.useRef(new Animated.Value(0.3)).current;
-  React.useEffect(() => {
-    Animated.loop(
-      Animated.sequence([
-        Animated.timing(anim, {toValue: 1, duration: 800, easing: Easing.ease, useNativeDriver: true}),
-        Animated.timing(anim, {toValue: 0.3, duration: 800, easing: Easing.ease, useNativeDriver: true}),
-      ])
-    ).start();
-  }, []);
-  return <Animated.View style={[style, {opacity: anim, backgroundColor: '#e8e4de', borderRadius: 8}]} />;
+  return <Animated.View style={[style, {opacity: _skeletonAnim, backgroundColor: '#e8e4de', borderRadius: 8}]} />;
 }
 
 function HomeScreenSkeleton() {
+  const styles = useStyles();
   return (
     <ScrollView style={styles.container}>
       <View style={styles.header}>
@@ -1005,6 +1193,8 @@ function HomeScreenSkeleton() {
 }
 
 function AlbumCardAnimated({ album, navigation }) {
+  const C = useC();
+  const styles = useStyles();
   const scaleAnim = React.useRef(new Animated.Value(1)).current;
 
   const onPressIn = () => {
@@ -1014,29 +1204,121 @@ function AlbumCardAnimated({ album, navigation }) {
     Animated.spring(scaleAnim, {toValue: 1, useNativeDriver: true}).start();
   };
 
+  const formatDateRange = () => {
+    const opts = { day: 'numeric', month: 'short' };
+    if (!album.dateFilter || !album.startDate || !album.endDate) return 'Sin límite de fecha';
+    const from = new Date(album.startDate).toLocaleDateString('es-CL', opts);
+    const to = new Date(album.endDate).toLocaleDateString('es-CL', opts);
+    return from === to ? from : `${from} — ${to}`;
+  };
+
+  const isActive = () => {
+    if (!album.dateFilter || !album.startDate || !album.endDate) return true;
+    const now = new Date();
+    return now >= new Date(album.startDate) && now <= new Date(album.endDate);
+  };
+
+  // Nombre legible de la zona geográfica
+  const zoneName = (() => {
+    if (Array.isArray(album.zones) && album.zones.length > 0) {
+      const first = album.zones[0]?.name;
+      if (first) return album.zones.length > 1 ? `${first} +${album.zones.length - 1}` : first;
+    }
+    if (album.lat != null && album.lon != null) {
+      return `${Number(album.lat).toFixed(2)}, ${Number(album.lon).toFixed(2)}`;
+    }
+    return 'Sin zona';
+  })();
+
+  const photosLabel = album.photos === 0
+    ? 'Esperando primera foto'
+    : `${album.photos} foto${album.photos !== 1 ? 's' : ''}`;
+
+  const dateLabel = formatDateRange();
+  const active = isActive();
+
   return (
     <TouchableOpacity
-      activeOpacity={1}
+      activeOpacity={0.92}
       onPressIn={onPressIn}
       onPressOut={onPressOut}
       onPress={() => navigation.navigate('AlbumDetail', {album})}>
-      <Animated.View style={[styles.albumCard, {transform: [{scale: scaleAnim}]}]}>
-        <Text style={styles.albumEmoji}>{album.emoji}</Text>
-        <View style={{flex: 1}}>
-          <Text style={styles.albumName}>{album.name}</Text>
-          <Text style={styles.albumMeta}>{album.photos} fotos - {album.plan}</Text>
+      <Animated.View style={[styles.travelCard, {transform: [{scale: scaleAnim}]}]}>
+        {/* COVER 16:9 */}
+        <View style={styles.travelCover}>
+          {album.cover_url ? (
+            <Image
+              source={{ uri: album.cover_url }}
+              style={{ width: '100%', height: '100%' }}
+              resizeMode="cover"
+            />
+          ) : (
+            <View style={[styles.travelCoverEmpty, { backgroundColor: C.brandLight }]}>
+              <View style={[styles.travelCoverGlow, { backgroundColor: C.brand, opacity: 0.08 }]} />
+              <Text style={{ fontSize: 56, opacity: 0.85 }}>{album.emoji}</Text>
+            </View>
+          )}
+
+          {/* Chip geo (top-left) */}
+          <View style={styles.travelChipGeo}>
+            <Text style={{ fontSize: 11 }}>📍</Text>
+            <Text style={[T.micro, { color: '#FFFFFF', fontFamily: F.semibold }]} numberOfLines={1}>
+              {zoneName}
+            </Text>
+          </View>
+
+          {/* Chip colaboradores (top-right) */}
+          {album.collaborators?.length > 0 && (
+            <View style={styles.travelChipPeople}>
+              <Text style={{ fontSize: 11 }}>👥</Text>
+              <Text style={[T.micro, { color: '#FFFFFF', fontFamily: F.semibold }]}>
+                {album.collaborators.length}
+              </Text>
+            </View>
+          )}
+
+          {/* Badge ACTIVO (bottom-left, sobre cover) */}
+          {active && (
+            <View style={styles.travelBadgeActive}>
+              <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: C.success }} />
+              <Text style={[T.micro, { color: '#FFFFFF', fontFamily: F.bold, letterSpacing: 0.4 }]}>
+                ACTIVO
+              </Text>
+            </View>
+          )}
         </View>
-        <Text style={{color: C.brand, fontSize: 18}}>›</Text>
+
+        {/* BODY */}
+        <View style={styles.travelBody}>
+          <Text style={[T.h3, { color: C.text }]} numberOfLines={1}>
+            {album.name}
+          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: SP.sm, marginTop: 2, flexWrap: 'wrap' }}>
+            {dateLabel !== 'Sin límite de fecha' && (
+              <Text style={[T.caption, { color: C.textSoft }]}>{dateLabel}</Text>
+            )}
+            {dateLabel !== 'Sin límite de fecha' && (
+              <Text style={[T.caption, { color: C.textFaint }]}>·</Text>
+            )}
+            <Text style={[T.caption, { color: album.photos === 0 ? C.textFaint : C.textSoft, fontFamily: album.photos === 0 ? F.regular : F.medium }]}>
+              {photosLabel}
+            </Text>
+          </View>
+        </View>
       </Animated.View>
     </TouchableOpacity>
   );
 }
 
 function HomeScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
   const [albums, setAlbums] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
   const [totalPhotos, setTotalPhotos] = React.useState(0);
+  const [usedBytes, setUsedBytes] = React.useState(0);
+  const HOME_MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB plan Free
   const fadeAnim = React.useRef(new Animated.Value(0)).current;
   const slideAnim = React.useRef(new Animated.Value(30)).current;
 
@@ -1053,15 +1335,44 @@ function HomeScreen({ navigation }) {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
-      const { data, error } = await supabase
+      // Álbumes propios
+      const { data: owned } = await supabase
         .from('albums')
         .select('*')
         .eq('owner_id', user.id)
         .order('created_at', { ascending: false });
-      if (!error && data) {
-        const normalized = data.map(dbToAlbum);
-        setAlbums(normalized);
-        setTotalPhotos(normalized.reduce((sum, a) => sum + (a.photos || 0), 0));
+      // Álbumes donde el usuario es colaborador (no dueño)
+      // ⚠️ Nota: NO usar .neq('albums.owner_id', ...) — PostgREST interpreta
+      //    ese string como nombre de columna en album_collaborators → devuelve null.
+      //    Hacemos dos queries separadas y deduplicamos en JS.
+      const { data: collabRows } = await supabase
+        .from('album_collaborators')
+        .select('album_id')
+        .eq('user_id', user.id);
+      let collabAlbums = [];
+      if (collabRows && collabRows.length > 0) {
+        const ownedIds = new Set((owned || []).map(a => a.id));
+        const collabIds = collabRows
+          .map(r => r.album_id)
+          .filter(id => !ownedIds.has(id));
+        if (collabIds.length > 0) {
+          const { data: albumData } = await supabase
+            .from('albums')
+            .select('*')
+            .in('id', collabIds);
+          collabAlbums = albumData || [];
+        }
+      }
+      const all = [...(owned || []), ...collabAlbums]
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      const normalized = all.map(dbToAlbum);
+      setAlbums(normalized);
+      setTotalPhotos(normalized.reduce((sum, a) => sum + (a.photos || 0), 0));
+      // Calcular espacio usado
+      const { data: photoSizes } = await supabase
+        .from('photos').select('file_size').eq('uploaded_by', user.id);
+      if (photoSizes) {
+        setUsedBytes(photoSizes.reduce((sum, p) => sum + (p.file_size || 0), 0));
       }
     } catch (e) {
       console.log('Error cargando albumes:', e);
@@ -1092,22 +1403,13 @@ function HomeScreen({ navigation }) {
 
   if (loading) return <HomeScreenSkeleton />;
 
-  return (
-    <ScrollView
-      style={styles.container}
-      refreshControl={
-        <RefreshControl
-          refreshing={refreshing}
-          onRefresh={onRefresh}
-          tintColor="#d4537e"
-          colors={['#d4537e']}
-        />
-      }>
-      <Animated.View style={[styles.header, {opacity: fadeAnim, transform: [{translateY: slideAnim}]}]}>
-        <Text style={styles.logo}>alubum</Text>
+  const HomeHeader = () => (
+    <Animated.View style={{opacity: fadeAnim, transform: [{translateY: slideAnim}]}}>
+      <View style={styles.header}>
+        <Text style={styles.logo}>alboom</Text>
         <Text style={styles.tagline}>Albums compartidos inteligentes</Text>
-      </Animated.View>
-      <Animated.View style={[styles.statsRow, {opacity: fadeAnim}]}>
+      </View>
+      <View style={styles.statsRow}>
         <View style={styles.statCard}>
           <Text style={styles.statLabel}>Mis albumes</Text>
           <Text style={styles.statVal}>{albums.length}</Text>
@@ -1116,45 +1418,646 @@ function HomeScreen({ navigation }) {
           <Text style={styles.statLabel}>Fotos subidas</Text>
           <Text style={styles.statVal}>{totalPhotos}</Text>
         </View>
-      </Animated.View>
-      <Animated.View style={{opacity: fadeAnim, transform: [{translateY: slideAnim}]}}>
-        <Text style={styles.sectionTitle}>Albumes recientes</Text>
-        {albums.length === 0 ? (
-          <View style={{marginHorizontal: 20, backgroundColor: C.surface2, borderRadius: 14, padding: 32, alignItems: 'center'}}>
-            <Text style={{fontSize: 32, marginBottom: 10}}>📸</Text>
-            <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text, marginBottom: 6}}>Aun no tienes albums</Text>
-            <Text style={{fontSize: 13, color: 'rgba(0,0,0,0.4)', textAlign: 'center'}}>Crea tu primer album y empieza a capturar momentos automaticamente</Text>
-          </View>
-        ) : (
-          albums.map(album => (
-            <AlbumCardAnimated key={album.id} album={album} navigation={navigation} />
-          ))
-        )}
-      </Animated.View>
-      <TouchableOpacity style={styles.btnPrimary} onPress={() => navigation.navigate('NewAlbum')}>
-        <Text style={styles.btnText}>+ Crear nuevo album</Text>
-      </TouchableOpacity>
-    </ScrollView>
+      </View>
+      {/* Barra compacta de almacenamiento */}
+      <View style={{ marginHorizontal: 20, marginBottom: 4 }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 }}>
+          <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }}>Almacenamiento</Text>
+          <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.medium }}>
+            {formatBytes(usedBytes)} / 5 GB
+          </Text>
+        </View>
+        <View style={{ height: 5, borderRadius: 3, backgroundColor: C.border, overflow: 'hidden' }}>
+          <View style={{
+            height: 5, borderRadius: 3,
+            width: Math.min((usedBytes / HOME_MAX_BYTES) * 100, 100) + '%',
+            backgroundColor: usedBytes / HOME_MAX_BYTES > 0.85 ? C.error : C.brand,
+          }} />
+        </View>
+      </View>
+      <Text style={styles.sectionTitle}>Albumes recientes</Text>
+    </Animated.View>
+  );
+
+  return (
+    <FlatList
+      style={styles.container}
+      data={albums}
+      keyExtractor={(a) => a.id}
+      renderItem={({ item }) => <AlbumCardAnimated album={item} navigation={navigation} />}
+      ListHeaderComponent={HomeHeader}
+      ListEmptyComponent={() => (
+        <Animated.View style={{opacity: fadeAnim, marginHorizontal: 20, backgroundColor: C.surface2, borderRadius: 14, padding: 32, alignItems: 'center'}}>
+          <Text style={{fontSize: 32, marginBottom: 10}}>📸</Text>
+          <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text, marginBottom: 6}}>Aun no tienes albums</Text>
+          <Text style={{fontSize: 13, color: C.textFaint, textAlign: 'center'}}>Crea tu primer album y empieza a capturar momentos automaticamente</Text>
+        </Animated.View>
+      )}
+      ListFooterComponent={() => (
+        <TouchableOpacity style={styles.btnPrimary} onPress={() => navigation.navigate('NewAlbum')}>
+          <Text style={styles.btnText}>+ Crear nuevo album</Text>
+        </TouchableOpacity>
+      )}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          tintColor={C.brand}
+          colors={[C.brand]}
+        />
+      }
+      windowSize={5}
+      maxToRenderPerBatch={10}
+      initialNumToRender={10}
+      removeClippedSubviews={true}
+    />
   );
 }
 
+// ─── Slideshow Modal ──────────────────────────────────────────────────────────
+function SlideshowModal({ photos, visible, onClose, initialIndex = 0 }) {
+  const C = useC();
+  const styles = useStyles();
+  const [idx, setIdx] = React.useState(initialIndex);
+  const [paused, setPaused] = React.useState(false);
+  const { width, height } = require('react-native').Dimensions.get('window');
+  const INTERVAL = 3500;
+
+  React.useEffect(() => {
+    if (visible) { setIdx(initialIndex); setPaused(false); }
+  }, [visible]);
+
+  React.useEffect(() => {
+    if (paused || !visible || photos.length <= 1) return;
+    const timer = setTimeout(() => setIdx(i => (i + 1) % photos.length), INTERVAL);
+    return () => clearTimeout(timer);
+  }, [idx, paused, visible]);
+
+  if (!visible || photos.length === 0) return null;
+
+  const photo = photos[idx];
+  const dots = photos.length <= 30 ? photos : photos.slice(0, 30);
+
+  return (
+    <Modal visible={visible} animationType="fade" statusBarTranslucent onRequestClose={onClose}>
+      <View style={{ flex: 1, backgroundColor: '#000' }}>
+        {/* Barra superior */}
+        <View style={{ position: 'absolute', top: 52, left: 0, right: 0, zIndex: 10, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20 }}>
+          <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 14, fontFamily: F.medium, flex: 1 }}>
+            {idx + 1} / {photos.length}
+          </Text>
+          <TouchableOpacity onPress={onClose}
+            style={{ backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 20, paddingHorizontal: 14, paddingVertical: 6 }}>
+            <Text style={{ color: 'white', fontSize: 14, fontFamily: F.medium }}>✕ Salir</Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* Barra de progreso */}
+        <View style={{ position: 'absolute', top: 44, left: 0, right: 0, zIndex: 10, flexDirection: 'row', gap: 3, paddingHorizontal: 20 }}>
+          {dots.map((_, i) => (
+            <View key={i} style={{ flex: 1, height: 2.5, borderRadius: 2, backgroundColor: i < idx ? 'white' : i === idx ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.3)' }} />
+          ))}
+        </View>
+
+        {/* Foto */}
+        <TouchableOpacity activeOpacity={1} onPress={() => setPaused(p => !p)}
+          style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+          <Image source={{ uri: photo?.public_url }} style={{ width, height }} resizeMode="contain" />
+        </TouchableOpacity>
+
+        {/* Controles inferiores */}
+        <View style={{ position: 'absolute', bottom: 48, left: 0, right: 0, zIndex: 10, alignItems: 'center', gap: 12 }}>
+          {paused && (
+            <View style={{ backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: 20, paddingHorizontal: 18, paddingVertical: 8 }}>
+              <Text style={{ color: 'white', fontSize: 13, fontFamily: F.medium }}>⏸ Pausado — toca para continuar</Text>
+            </View>
+          )}
+          <View style={{ flexDirection: 'row', gap: 16 }}>
+            <TouchableOpacity
+              onPress={() => setIdx(i => (i - 1 + photos.length) % photos.length)}
+              style={{ backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 22, paddingHorizontal: 20, paddingVertical: 10 }}>
+              <Text style={{ color: 'white', fontSize: 16 }}>‹ Anterior</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setPaused(p => !p)}
+              style={{ backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 22, paddingHorizontal: 20, paddingVertical: 10 }}>
+              <Text style={{ color: 'white', fontSize: 16 }}>{paused ? '▶ Play' : '⏸ Pausa'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setIdx(i => (i + 1) % photos.length)}
+              style={{ backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 22, paddingHorizontal: 20, paddingVertical: 10 }}>
+              <Text style={{ color: 'white', fontSize: 16 }}>Siguiente ›</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+// ─── PhotoCell: memoizado para evitar re-renders de toda la grilla ────────────
+const PhotoCell = React.memo(function PhotoCell({
+  photo, index, selectionMode, isSelected, C,
+  onPress, onLongPress,
+}) {
+  const { width } = require('react-native').Dimensions.get('window');
+  const cellSize = (width - 40 - 6) / 3; // 20px padding cada lado, 3px gap × 2
+  return (
+    <TouchableOpacity
+      style={[{
+        width: cellSize, height: cellSize,
+        backgroundColor: C.surface2, borderRadius: 10,
+        overflow: 'hidden', alignItems: 'center', justifyContent: 'center',
+      }, isSelected && { borderWidth: 3, borderColor: C.brand }]}
+      activeOpacity={0.85}
+      onPress={onPress}
+      onLongPress={onLongPress}
+      delayLongPress={350}>
+      <Image
+        source={{ uri: photo.public_url }}
+        style={{ width: '100%', height: '100%', borderRadius: 8, opacity: selectionMode && !isSelected ? 0.5 : 1 }}
+        resizeMode="cover"
+      />
+      {/* Overlay video */}
+      {(photo.media_type === 'video' || isVideoFile(photo.public_url)) && !selectionMode && (
+        <View style={{position:'absolute', top:0, left:0, right:0, bottom:0, alignItems:'center', justifyContent:'center', borderRadius:8}}>
+          <View style={{backgroundColor:'rgba(0,0,0,0.5)', borderRadius:18, width:34, height:34, alignItems:'center', justifyContent:'center'}}>
+            <Text style={{fontSize:14, color:'white'}}>▶</Text>
+          </View>
+        </View>
+      )}
+      {/* Checkmark cuando está seleccionada */}
+      {selectionMode && (
+        <View style={{
+          position: 'absolute', top: 6, right: 6,
+          width: 22, height: 22, borderRadius: 11,
+          backgroundColor: isSelected ? C.brand : 'rgba(255,255,255,0.85)',
+          borderWidth: isSelected ? 0 : 1.5, borderColor: C.brand,
+          alignItems: 'center', justifyContent: 'center',
+        }}>
+          {isSelected && <Text style={{color: 'white', fontSize: 12, fontFamily: F.bold}}>✓</Text>}
+        </View>
+      )}
+      {/* Overlay con fecha */}
+      {photo.taken_at && !selectionMode && (
+        <View style={{
+          position: 'absolute', bottom: 0, left: 0, right: 0,
+          backgroundColor: 'rgba(0,0,0,0.45)',
+          paddingHorizontal: 5, paddingVertical: 3,
+          borderBottomLeftRadius: 8, borderBottomRightRadius: 8,
+        }}>
+          <Text style={{ color: 'white', fontSize: 9, fontFamily: F.bold }}>
+            {new Date(photo.taken_at).toLocaleDateString('es-CL', { day: 'numeric', month: 'short' })}
+            {' '}
+            {new Date(photo.taken_at).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}
+          </Text>
+        </View>
+      )}
+    </TouchableOpacity>
+  );
+});
+
 function AlbumDetailScreen({ route, navigation }) {
+  const C = useC();
+  const styles = useStyles();
+  const insets = useSafeAreaInsets();
   const { album } = route.params;
   const collaborators = album.collaborators || [];
   const [photos, setPhotos] = React.useState([]);
   const [loadingPhotos, setLoadingPhotos] = React.useState(true);
   const [photoCount, setPhotoCount] = React.useState(album.photos ?? 0);
   const [autoUpload, setAutoUpload] = React.useState(album.auto_upload !== false);
+  const [isActive, setIsActive] = React.useState(album.isActive !== false);
+  const [uploadPaused, setUploadPaused] = React.useState(false);
+  const [currentUserId, setCurrentUserId] = React.useState(null);
+  const [deleting, setDeleting] = React.useState(false);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState('');
+  const [uploaderMap, setUploaderMap] = React.useState({});
+  // Ref siempre actualizada para evitar stale closure en callbacks de Supabase Realtime
+  const uploaderMapRef = React.useRef({});
+  const [showSlideshow, setShowSlideshow] = React.useState(false);
+  const [page, setPage] = React.useState(0);
+  const [loadingMore, setLoadingMore] = React.useState(false);
+  const [hasMore, setHasMore] = React.useState(false);
+  const PAGE_SIZE = 30;
+  // ── Selección múltiple ────────────────────────────────────────────────────────
+  const [selectedPhotos, setSelectedPhotos] = React.useState(new Set());
+  const [selectionMode, setSelectionMode] = React.useState(false);
+  const [batchDeleting, setBatchDeleting] = React.useState(false);
+  const [batchDownloading, setBatchDownloading] = React.useState(false);
+  // ── Vista timeline / cuadrícula ───────────────────────────────────────────────
+  const [viewMode, setViewMode] = React.useState('grid'); // 'grid' | 'timeline'
+  // ── Descargar todo el álbum ───────────────────────────────────────────────────
+  const [downloadingAll, setDownloadingAll] = React.useState(false);
+  // ── Tomar foto con la cámara ──────────────────────────────────────────────────
+  const [takingPhoto, setTakingPhoto] = React.useState(false);
+  // ── Real-time: "alguien está subiendo" ────────────────────────────────────────
+  const [rtBanner, setRtBanner] = React.useState(null); // {name, count}
+  const rtBannerTimer = React.useRef(null);
+
+  // Cuenta regresiva del álbum
+  const daysRemaining = React.useMemo(() => {
+    if (!album.endDate) return null;
+    const end = new Date(album.endDate);
+    end.setHours(23, 59, 59, 999);
+    const diff = Math.ceil((end - new Date()) / (1000 * 60 * 60 * 24));
+    return diff;
+  }, [album.endDate]);
+  const isAlbumClosed = daysRemaining !== null && daysRemaining < 0;
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    setPage(0);
+    setHasMore(false);
+    await loadPhotos();
+    setRefreshing(false);
+  };
 
   const toggleAutoUpload = async (val) => {
     setAutoUpload(val);
     await supabase.from('albums').update({ auto_upload: val }).eq('id', album.id);
   };
 
+  const toggleAlbumActive = async (val) => {
+    setIsActive(val);
+    await supabase.from('albums').update({ is_active: val }).eq('id', album.id);
+  };
+
+  const toggleMyUploadPaused = async (val) => {
+    setUploadPaused(val);
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    await supabase.from('album_collaborators')
+      .update({ upload_paused: val })
+      .eq('album_id', album.id)
+      .eq('user_id', user.id);
+  };
+
+  // ── Mover fotos entre álbumes ──────────────────────────────────────────────
+  const [showMoveModal, setShowMoveModal] = React.useState(false);
+  const [moveAlbums, setMoveAlbums] = React.useState([]);
+  const [loadingMoveAlbums, setLoadingMoveAlbums] = React.useState(false);
+  const [batchMoving, setBatchMoving] = React.useState(false);
+
+  const openMoveModal = async () => {
+    setLoadingMoveAlbums(true);
+    setShowMoveModal(true);
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { setLoadingMoveAlbums(false); return; }
+    // Álbumes donde el usuario es miembro, excepto el actual
+    const { data } = await supabase
+      .from('album_collaborators')
+      .select('album_id, albums(id, name, emoji)')
+      .eq('user_id', user.id)
+      .neq('album_id', album.id);
+    const list = (data || [])
+      .map(r => r.albums)
+      .filter(Boolean)
+      .filter((a, i, arr) => arr.findIndex(x => x.id === a.id) === i); // dedup
+    setMoveAlbums(list);
+    setLoadingMoveAlbums(false);
+  };
+
+  const batchMovePhotos = async (targetAlbum) => {
+    if (selectedPhotos.size === 0) return;
+    if (!currentUserId) return;
+    setBatchMoving(true);
+    const ids = [...selectedPhotos];
+    // .eq('uploaded_by', currentUserId) garantiza que solo el autor de cada foto
+    // puede moverla — la RLS es la última línea de defensa, pero este filtro
+    // evita que un colaborador mueva fotos ajenas incluso si RLS fallara.
+    const { error, count } = await supabase.from('photos')
+      .update({ album_id: targetAlbum.id })
+      .in('id', ids)
+      .eq('uploaded_by', currentUserId)
+      .select('id', { count: 'exact', head: true });
+    if (!error) {
+      setPhotos(prev => prev.filter(p => !selectedPhotos.has(p.id)));
+      setPhotoCount(prev => Math.max(0, prev - ids.length));
+    }
+    setBatchMoving(false);
+    setShowMoveModal(false);
+    exitSelectionMode();
+    Alert.alert('✅ Movidas', `${ids.length} foto${ids.length !== 1 ? 's' : ''} movida${ids.length !== 1 ? 's' : ''} a "${targetAlbum.name}".`);
+  };
+
+  // ── Selección múltiple: helpers ────────────────────────────────────────────
+  const toggleSelectPhoto = (photoId) => {
+    setSelectedPhotos(prev => {
+      const next = new Set(prev);
+      if (next.has(photoId)) next.delete(photoId); else next.add(photoId);
+      return next;
+    });
+  };
+
+  const enterSelectionMode = (photoId) => {
+    setSelectionMode(true);
+    setSelectedPhotos(new Set([photoId]));
+  };
+
+  const exitSelectionMode = () => {
+    setSelectionMode(false);
+    setSelectedPhotos(new Set());
+  };
+
+  const batchDeletePhotos = async () => {
+    if (selectedPhotos.size === 0) return;
+    Alert.alert(
+      `Eliminar ${selectedPhotos.size} foto${selectedPhotos.size !== 1 ? 's' : ''}`,
+      'Esta acción no se puede deshacer.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Eliminar', style: 'destructive', onPress: async () => {
+          setBatchDeleting(true);
+          const ids = [...selectedPhotos];
+          // Eliminar filas de la tabla
+          await supabase.from('photos').delete().in('id', ids);
+          // Eliminar del storage (best-effort)
+          for (const id of ids) {
+            const photo = photos.find(p => p.id === id);
+            if (photo?.storage_path) {
+              supabase.storage.from('photos').remove([photo.storage_path]).catch(() => {});
+            }
+          }
+          setPhotos(prev => prev.filter(p => !selectedPhotos.has(p.id)));
+          setPhotoCount(prev => Math.max(0, prev - ids.length));
+          setBatchDeleting(false);
+          exitSelectionMode();
+        }},
+      ]
+    );
+  };
+
+  const batchDownloadPhotos = async () => {
+    if (selectedPhotos.size === 0) return;
+    setBatchDownloading(true);
+    const { status: perm } = await MediaLibrary.requestPermissionsAsync();
+    if (perm !== 'granted') {
+      Alert.alert('Permiso denegado', 'Activa el acceso a la galería en Configuración.');
+      setBatchDownloading(false);
+      return;
+    }
+    let saved = 0;
+    for (const id of selectedPhotos) {
+      const photo = photos.find(p => p.id === id);
+      if (!photo?.public_url) continue;
+      try {
+        if (isVideoFile(photo.public_url)) {
+          // Videos: FileSystem.downloadAsync con verificación de status HTTP
+          const ext = photo.public_url.split('?')[0].split('.').pop() || 'mp4';
+          const cacheUri = FileSystem.cacheDirectory + `alboom_${photo.id}.${ext}`;
+          const dl = await FileSystem.downloadAsync(photo.public_url, cacheUri);
+          if (dl.status === 200) {
+            await MediaLibrary.saveToLibraryAsync(dl.uri);
+            saved++;
+          }
+          FileSystem.deleteAsync(cacheUri, { idempotent: true }).catch(() => {});
+        } else {
+          // Imágenes: ImageManipulator maneja redirects CDN correctamente
+          // (mismo patrón que saveToGallery en PhotoDetailScreen, que funciona)
+          const result = await ImageManipulator.manipulateAsync(
+            photo.public_url, [], { format: ImageManipulator.SaveFormat.JPEG }
+          );
+          await MediaLibrary.saveToLibraryAsync(result.uri);
+          saved++;
+        }
+      } catch (e) {
+        console.log('Error descargando foto:', e);
+      }
+    }
+    setBatchDownloading(false);
+    exitSelectionMode();
+    Alert.alert('✅ Descargadas', `${saved} foto${saved !== 1 ? 's' : ''} guardada${saved !== 1 ? 's' : ''} en tu galería.`);
+  };
+
+  // ── Descargar todo el álbum ────────────────────────────────────────────────
+  const downloadAllPhotos = async () => {
+    const { status } = await MediaLibrary.requestPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permiso denegado', 'Activa el acceso a la galería en Configuración.');
+      return;
+    }
+    setDownloadingAll(true);
+    const { data: allPhotos } = await supabase
+      .from('photos').select('id, public_url').eq('album_id', album.id);
+    if (!allPhotos?.length) {
+      setDownloadingAll(false);
+      Alert.alert('Sin fotos', 'No hay fotos en este álbum todavía.');
+      return;
+    }
+    let saved = 0;
+    for (const photo of allPhotos) {
+      if (!photo.public_url) continue;
+      try {
+        if (isVideoFile(photo.public_url)) {
+          const ext = photo.public_url.split('?')[0].split('.').pop() || 'mp4';
+          const cacheUri = FileSystem.cacheDirectory + `alboom_${photo.id}.${ext}`;
+          const dl = await FileSystem.downloadAsync(photo.public_url, cacheUri);
+          if (dl.status === 200) {
+            await MediaLibrary.saveToLibraryAsync(dl.uri);
+            saved++;
+          }
+          FileSystem.deleteAsync(cacheUri, { idempotent: true }).catch(() => {});
+        } else {
+          const result = await ImageManipulator.manipulateAsync(
+            photo.public_url, [], { format: ImageManipulator.SaveFormat.JPEG }
+          );
+          await MediaLibrary.saveToLibraryAsync(result.uri);
+          saved++;
+        }
+      } catch (e) {
+        console.log('Error descargando foto:', e);
+      }
+    }
+    setDownloadingAll(false);
+    Alert.alert('✅ Descargadas', `${saved} de ${allPhotos.length} foto${allPhotos.length !== 1 ? 's' : ''} guardadas en tu galería.`);
+  };
+
+  // ── Tomar foto con la cámara y subirla al álbum ────────────────────────────
+  const takePhotoAndUpload = async () => {
+    if (isAlbumClosed) {
+      Alert.alert('Álbum cerrado', 'Este álbum ya no acepta fotos nuevas.');
+      return;
+    }
+    const { status } = await ImagePicker.requestCameraPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permiso denegado', 'Activa el acceso a la cámara en Configuración.');
+      return;
+    }
+    const result = await ImagePicker.launchCameraAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.85,
+      allowsEditing: false,
+    });
+    if (result.canceled) return;
+    setTakingPhoto(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error('Sin sesión');
+      const asset = result.assets[0];
+      const uri = asset.uri;
+      const fileName = `${Date.now()}_cam.jpg`;
+      const path = `${album.id}/${user.id}/${fileName}`;
+      // Comprimir si es muy grande
+      const manipResult = await ImageManipulator.manipulateAsync(
+        uri, [], { compress: 0.82, format: ImageManipulator.SaveFormat.JPEG }
+      );
+      const arrayBuffer = await fetch(manipResult.uri).then(r => r.arrayBuffer());
+      const { error: uploadError } = await supabase.storage
+        .from('alubum-photos')
+        .upload(path, arrayBuffer, { contentType: 'image/jpeg', upsert: false });
+      if (uploadError) throw uploadError;
+      const { data: { publicUrl } } = supabase.storage.from('alubum-photos').getPublicUrl(path);
+      const fileSize = Math.round(arrayBuffer.byteLength);
+      const { error: insertError } = await supabase.from('photos').insert({
+        album_id: album.id,
+        uploaded_by: user.id,
+        storage_path: path,
+        public_url: publicUrl,
+        file_size: fileSize,
+        taken_at: new Date().toISOString(),
+      });
+      if (insertError) throw insertError;
+      // Notificar colaboradores
+      notifyAlbumCollaborators(
+        album.id, user.id,
+        `📸 ${album.emoji} ${album.name}`,
+        `Nueva foto tomada desde la cámara`,
+        { albumId: album.id }
+      ).catch(() => {});
+      // Recargar fotos
+      await loadPhotos();
+      Alert.alert('✅ Foto subida', 'Tu foto se guardó en el álbum correctamente.');
+    } catch (e) {
+      Alert.alert('Error', 'No se pudo subir la foto: ' + e.message);
+    }
+    setTakingPhoto(false);
+  };
+
+  const deleteAlbum = () => {
+    Alert.alert(
+      'Eliminar álbum',
+      '¿Estás seguro? Se eliminarán todas las fotos permanentemente y no se puede deshacer.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Eliminar',
+          style: 'destructive',
+          onPress: async () => {
+            setDeleting(true);
+            try {
+              // 1. Eliminar archivos de Storage (carpetas por user_id dentro del album)
+              const { data: folders } = await supabase.storage
+                .from('alubum-photos')
+                .list(album.id);
+              if (folders && folders.length > 0) {
+                for (const folder of folders) {
+                  const { data: files } = await supabase.storage
+                    .from('alubum-photos')
+                    .list(album.id + '/' + folder.name);
+                  if (files && files.length > 0) {
+                    const paths = files.map(f => album.id + '/' + folder.name + '/' + f.name);
+                    await supabase.storage.from('alubum-photos').remove(paths);
+                  }
+                }
+              }
+              // 2. Eliminar registros de fotos
+              await supabase.from('photos').delete().eq('album_id', album.id);
+              // 3. Eliminar colaboradores
+              await supabase.from('album_collaborators').delete().eq('album_id', album.id);
+              // 4. Eliminar notificaciones del álbum
+              await supabase.from('notifications').delete().eq('album_id', album.id);
+              // 5. Eliminar el álbum
+              const { error } = await supabase.from('albums').delete().eq('id', album.id);
+              if (error) throw error;
+              navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
+            } catch (e) {
+              console.log('Error eliminando álbum:', e);
+              Alert.alert('Error', 'No se pudo eliminar el álbum. Intenta de nuevo.');
+              setDeleting(false);
+            }
+          },
+        },
+      ]
+    );
+  };
+
   React.useEffect(() => {
     loadPhotos();
+    let myUserId = null;
+    // Función async extraída para evitar mezcla de .then() con async/await
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      myUserId = user.id;
+      setCurrentUserId(user.id);
+      const { data: collab } = await supabase
+        .from('album_collaborators')
+        .select('upload_paused')
+        .eq('album_id', album.id)
+        .eq('user_id', user.id)
+        .single();
+      if (collab) setUploadPaused(collab.upload_paused === true);
+    })();
+
+    // ── Real-time: detectar fotos nuevas de otros colaboradores ──────────────
+    const channel = supabase
+      .channel('album-rt-' + album.id)
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'photos',
+        filter: `album_id=eq.${album.id}`,
+      }, async (payload) => {
+        const newPhoto = payload.new;
+        // Si la foto la subió otro usuario, mostrar banner y agregar a la lista
+        if (newPhoto.uploaded_by && newPhoto.uploaded_by !== myUserId) {
+          // Obtener nombre del uploader
+          const { data: prof } = await supabase.from('profiles')
+            .select('full_name, email').eq('id', newPhoto.uploaded_by).single();
+          const uploaderName = prof?.full_name || prof?.email?.split('@')[0] || 'Un colaborador';
+          setRtBanner(prev => ({
+            name: uploaderName,
+            count: (prev?.name === uploaderName ? (prev.count ?? 1) + 1 : 1),
+          }));
+          clearTimeout(rtBannerTimer.current);
+          rtBannerTimer.current = setTimeout(() => setRtBanner(null), 5000);
+          // Agregar foto al principio de la lista local
+          setPhotos(prev => [newPhoto, ...prev]);
+          setPhotoCount(prev => prev + 1);
+          await mergeUploaderProfiles([newPhoto]);
+        }
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+      clearTimeout(rtBannerTimer.current);
+    };
   }, []);
 
+  // Carga perfiles de uploaders y los fusiona en el mapa existente
+  // Usa uploaderMapRef para el check de "ya cargado" y evitar stale closure
+  const mergeUploaderProfiles = async (newPhotos) => {
+    const newIds = newPhotos.map(p => p.uploaded_by).filter(Boolean);
+    // Usar el ref (siempre fresco) para filtrar IDs ya cargados
+    const missingIds = [...new Set(newIds)].filter(id => !uploaderMapRef.current[id]);
+    if (missingIds.length === 0) return;
+    const { data: profiles } = await supabase
+      .from('profiles').select('id, full_name, email').in('id', missingIds);
+    if (profiles) {
+      setUploaderMap(prev => {
+        const updated = { ...prev };
+        for (const p of profiles) updated[p.id] = p.full_name || p.email?.split('@')[0] || 'Colaborador';
+        // Mantener el ref sincronizado
+        uploaderMapRef.current = updated;
+        return updated;
+      });
+    }
+  };
+
+  // Carga inicial (page 0) — resetea todo
   const loadPhotos = async () => {
     setLoadingPhotos(true);
     try {
@@ -1163,10 +2066,13 @@ function AlbumDetailScreen({ route, navigation }) {
         .select('*', { count: 'exact' })
         .eq('album_id', album.id)
         .order('taken_at', { ascending: false })
-        .limit(60);
+        .range(0, PAGE_SIZE - 1);
       if (!error && data) {
         setPhotos(data);
         setPhotoCount(count ?? data.length);
+        setPage(1);
+        setHasMore(data.length === PAGE_SIZE);
+        await mergeUploaderProfiles(data);
       }
     } catch (e) {
       console.log('Error cargando fotos del album:', e);
@@ -1174,17 +2080,70 @@ function AlbumDetailScreen({ route, navigation }) {
     setLoadingPhotos(false);
   };
 
+  // Carga siguiente página y la agrega al array existente
+  const loadMorePhotos = async () => {
+    if (loadingMore || !hasMore || loadingPhotos) return;
+    setLoadingMore(true);
+    try {
+      const from = page * PAGE_SIZE;
+      const { data, error } = await supabase
+        .from('photos')
+        .select('*')
+        .eq('album_id', album.id)
+        .order('taken_at', { ascending: false })
+        .range(from, from + PAGE_SIZE - 1);
+      if (!error && data) {
+        setPhotos(prev => [...prev, ...data]);
+        setPage(prev => prev + 1);
+        setHasMore(data.length === PAGE_SIZE);
+        await mergeUploaderProfiles(data);
+      }
+    } catch (e) {
+      console.log('Error cargando más fotos:', e);
+    }
+    setLoadingMore(false);
+  };
+
+  const filteredPhotos = React.useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return photos;
+    return photos.filter(p => {
+      const name = (uploaderMap[p.uploaded_by] || '').toLowerCase();
+      const dateStr = p.taken_at ? new Date(p.taken_at).toLocaleDateString('es-CL') : '';
+      return name.includes(q) || dateStr.includes(q);
+    });
+  }, [photos, searchQuery, uploaderMap]);
+
+  // Datos enriquecidos para la vista timeline: intercala separadores de fecha
+  const timelineData = React.useMemo(() => {
+    if (viewMode !== 'timeline') return filteredPhotos;
+    const sorted = [...filteredPhotos].sort((a, b) =>
+      new Date(b.taken_at || b.created_at) - new Date(a.taken_at || a.created_at)
+    );
+    const result = [];
+    let lastDay = null;
+    for (const photo of sorted) {
+      const day = (photo.taken_at || photo.created_at || '').slice(0, 10);
+      if (day !== lastDay) {
+        result.push({ type: 'date_header', id: 'h_' + day, date: day });
+        lastDay = day;
+      }
+      result.push({ ...photo, type: 'photo' });
+    }
+    return result;
+  }, [filteredPhotos, viewMode]);
+
   const formatDateRange = () => {
     if (!album.startDate || !album.endDate) return '';
     const opts = { day: 'numeric', month: 'short' };
-    const from = album.startDate.toLocaleDateString('es-CL', opts);
-    const to = album.endDate.toLocaleDateString('es-CL', opts);
+    const from = new Date(album.startDate).toLocaleDateString('es-CL', opts);
+    const to = new Date(album.endDate).toLocaleDateString('es-CL', opts);
     return from === to ? from : `${from} — ${to}`;
   };
 
-  const isActive = () => {
+  const isInDateRange = () => {
     const now = new Date();
-    return album.startDate && album.endDate && now >= album.startDate && now <= album.endDate;
+    return album.startDate && album.endDate && now >= new Date(album.startDate) && now <= new Date(album.endDate);
   };
 
   const formatPhotoDate = (iso) => {
@@ -1192,16 +2151,87 @@ function AlbumDetailScreen({ route, navigation }) {
     return new Date(iso).toLocaleDateString('es-CL', { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
-  return (
-    <ScrollView style={styles.container}>
-      {/* Header */}
+  // Renderiza cada ítem de la grilla o del timeline
+  const renderPhotoItem = React.useCallback(({ item, index }) => {
+    if (item.type === 'date_header') {
+      const dateLabel = item.date
+        ? new Date(item.date).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+        : '';
+      return (
+        <View style={{ paddingHorizontal: 20, paddingTop: 18, paddingBottom: 8 }}>
+          <Text style={{ fontSize: 13, fontFamily: F.semibold, color: C.textSoft, textTransform: 'capitalize' }}>
+            {dateLabel}
+          </Text>
+          <View style={{ height: 1, backgroundColor: C.border, marginTop: 6 }} />
+        </View>
+      );
+    }
+    if (viewMode === 'timeline') {
+      // findIndex por id (evita -1: el spread en timelineData crea objetos nuevos)
+      const photoIndex = filteredPhotos.findIndex(d => d.id === item.id);
+      return (
+        <TouchableOpacity
+          style={{ marginHorizontal: 20, marginBottom: 12, borderRadius: 14, overflow: 'hidden', ...C.shadowSm }}
+          activeOpacity={0.92}
+          onPress={() => {
+            if (selectionMode) { toggleSelectPhoto(item.id); }
+            else { navigation.navigate('PhotoDetail', { photo: item, photos: filteredPhotos, initialIndex: photoIndex >= 0 ? photoIndex : 0 }); }
+          }}
+          onLongPress={() => enterSelectionMode(item.id)}
+        >
+          <Image
+            source={{ uri: item.public_url }}
+            style={{ width: '100%', aspectRatio: 4 / 3, backgroundColor: C.surface2 }}
+            resizeMode="cover"
+          />
+          {selectionMode && (
+            <View style={{
+              position: 'absolute', top: 8, right: 8,
+              width: 24, height: 24, borderRadius: 12,
+              backgroundColor: selectedPhotos.has(item.id) ? C.brand : 'rgba(255,255,255,0.7)',
+              borderWidth: 2, borderColor: selectedPhotos.has(item.id) ? C.brand : 'white',
+              alignItems: 'center', justifyContent: 'center',
+            }}>
+              {selectedPhotos.has(item.id) && <Text style={{ color: 'white', fontSize: 13, fontFamily: F.bold }}>✓</Text>}
+            </View>
+          )}
+          {item.taken_at && (
+            <View style={{ paddingHorizontal: 12, paddingVertical: 8, backgroundColor: C.surface }}>
+              <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }}>
+                {new Date(item.taken_at).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}
+                {uploaderMap[item.uploaded_by] ? '  ·  ' + uploaderMap[item.uploaded_by] : ''}
+              </Text>
+            </View>
+          )}
+        </TouchableOpacity>
+      );
+    }
+    return (
+      <PhotoCell
+        photo={item}
+        index={index}
+        selectionMode={selectionMode}
+        isSelected={selectedPhotos.has(item.id)}
+        C={C}
+        onPress={() => {
+          if (selectionMode) { toggleSelectPhoto(item.id); }
+          else { navigation.navigate('PhotoDetail', { photo: item, photos: filteredPhotos, initialIndex: index }); }
+        }}
+        onLongPress={() => enterSelectionMode(item.id)}
+      />
+    );
+  }, [selectionMode, selectedPhotos, filteredPhotos, viewMode, C, uploaderMap]);  // eslint-disable-line
+
+  const AlbumHeader = React.useMemo(() => (
+    <View>
+      {/* Header principal */}
       <View style={styles.detailHeader}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
           <Text style={styles.backText}>Volver</Text>
         </TouchableOpacity>
         <View style={{flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap'}}>
           <Text style={styles.detailTitle}>{album.emoji} {album.name}</Text>
-          {isActive() && (
+          {isInDateRange() && (
             <View style={{backgroundColor: C.successBg, borderRadius: 20, paddingHorizontal: 8, paddingVertical: 3}}>
               <Text style={{fontSize: 11, color: C.success, fontFamily: F.medium}}>Activo</Text>
             </View>
@@ -1211,41 +2241,168 @@ function AlbumDetailScreen({ route, navigation }) {
           {photoCount} foto{photoCount !== 1 ? 's' : ''} · {collaborators.length} colaborador{collaborators.length !== 1 ? 'es' : ''}
           {formatDateRange() ? ` · ${formatDateRange()}` : ''}
         </Text>
-        <TouchableOpacity onPress={() => navigation.navigate('AlbumStats', {album})} style={styles.statsLink}>
-          <Text style={styles.statsLinkText}>Ver estadisticas →</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
+          <TouchableOpacity onPress={() => navigation.navigate('AlbumStats', {album})} style={styles.statsLink}>
+            <Text style={styles.statsLinkText}>Ver estadísticas →</Text>
+          </TouchableOpacity>
+          {photos.length > 0 && (
+            <TouchableOpacity
+              onPress={() => setShowSlideshow(true)}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: C.brandLight, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 }}>
+              <Text style={{ fontSize: 12 }}>▶</Text>
+              <Text style={{ fontSize: 12, color: C.brand, fontFamily: F.medium }}>Slideshow</Text>
+            </TouchableOpacity>
+          )}
+          {photos.length > 0 && (
+            <TouchableOpacity
+              onPress={() => setViewMode(v => v === 'grid' ? 'timeline' : 'grid')}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: viewMode === 'timeline' ? C.brand : C.surface2, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 }}>
+              <Text style={{ fontSize: 12 }}>{viewMode === 'timeline' ? '⊞' : '≡'}</Text>
+              <Text style={{ fontSize: 12, color: viewMode === 'timeline' ? 'white' : C.textSoft, fontFamily: F.medium }}>
+                {viewMode === 'timeline' ? 'Cuadrícula' : 'Timeline'}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
-      {/* Grilla de fotos */}
-      {loadingPhotos ? (
+      {/* Banner álbum cerrado */}
+      {isAlbumClosed && (
+        <View style={{ marginHorizontal: 20, marginBottom: 12, backgroundColor: C.neutral, borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: C.neutralBorder }}>
+          <Text style={{ fontSize: 22 }}>🔒</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 14, fontFamily: F.semibold, color: '#374151' }}>Álbum cerrado</Text>
+            <Text style={{ fontSize: 12, color: '#6B7280', fontFamily: F.regular, marginTop: 2 }}>
+              Cerró el {new Date(album.endDate).toLocaleDateString('es-CL', { day: 'numeric', month: 'long', year: 'numeric' })}. Las fotos siguen disponibles.
+            </Text>
+          </View>
+        </View>
+      )}
+      {!isAlbumClosed && daysRemaining !== null && daysRemaining <= 7 && daysRemaining >= 0 && (
+        <View style={{ marginHorizontal: 20, marginBottom: 12, backgroundColor: daysRemaining <= 1 ? '#FEF2F2' : '#FFFBEB', borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: daysRemaining <= 1 ? '#FCA5A5' : '#FDE68A' }}>
+          <Text style={{ fontSize: 22 }}>{daysRemaining <= 1 ? '🚨' : '⏳'}</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 14, fontFamily: F.semibold, color: daysRemaining <= 1 ? '#DC2626' : '#92400E' }}>
+              {daysRemaining === 0 ? '¡Último día!' : daysRemaining === 1 ? 'Cierra mañana' : `Cierra en ${daysRemaining} días`}
+            </Text>
+            <Text style={{ fontSize: 12, color: daysRemaining <= 1 ? '#B91C1C' : '#78350F', fontFamily: F.regular, marginTop: 2 }}>
+              Fecha de cierre: {new Date(album.endDate).toLocaleDateString('es-CL', { day: 'numeric', month: 'long' })}
+            </Text>
+          </View>
+        </View>
+      )}
+
+      {/* Barra de búsqueda */}
+      {photos.length > 0 && (
+        <View style={{ marginHorizontal: 20, marginBottom: 12, flexDirection: 'row', alignItems: 'center', backgroundColor: C.surface, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8, gap: 8, ...C.shadowSm }}>
+          <Text style={{ fontSize: 15, color: C.textFaint }}>🔍</Text>
+          <TextInput
+            style={{ flex: 1, fontSize: 14, fontFamily: F.regular, color: C.text }}
+            placeholder="Buscar por colaborador o fecha..."
+            placeholderTextColor={C.textFaint}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            clearButtonMode="while-editing"
+          />
+          {searchQuery.length > 0 && (
+            <TouchableOpacity onPress={() => setSearchQuery('')}>
+              <Text style={{ color: C.textFaint, fontSize: 16 }}>✕</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
+
+      {/* Banner real-time: alguien está subiendo */}
+      {rtBanner && (
+        <View style={{ marginHorizontal: 20, marginBottom: 10, borderRadius: 14, backgroundColor: C.brandLight, borderWidth: 1, borderColor: C.brand, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10 }}>
+          <Text style={{fontSize: 20}}>📤</Text>
+          <View style={{flex: 1}}>
+            <Text style={{fontSize: 13, fontFamily: F.semibold, color: C.brand}}>{rtBanner.name} está subiendo fotos</Text>
+            {rtBanner.count > 1 && <Text style={{fontSize: 11, color: C.brand, fontFamily: F.regular}}>{rtBanner.count} fotos nuevas en este álbum</Text>}
+          </View>
+          <TouchableOpacity onPress={() => setRtBanner(null)} accessibilityLabel="Cerrar aviso">
+            <Text style={{fontSize: 16, color: C.brand}}>✕</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* Barra de selección múltiple */}
+      {selectionMode && (
+        <View style={{ marginHorizontal: 20, marginBottom: 6, borderRadius: 14, backgroundColor: C.surface, borderWidth: 1.5, borderColor: C.brand, ...C.shadowSm }}>
+          {/* Fila superior: contador + cancelar */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingTop: 10, paddingBottom: 8, gap: 8 }}>
+            <TouchableOpacity onPress={exitSelectionMode} accessibilityLabel="Cancelar selección" style={{paddingRight: 4}}>
+              <Text style={{fontSize: 18, color: C.brand}}>✕</Text>
+            </TouchableOpacity>
+            <Text style={{flex: 1, fontSize: 14, fontFamily: F.semibold, color: C.text}}>
+              {selectedPhotos.size} seleccionada{selectedPhotos.size !== 1 ? 's' : ''}
+            </Text>
+            {/* Seleccionar todo / ninguno */}
+            <TouchableOpacity
+              onPress={() => {
+                if (selectedPhotos.size === filteredPhotos.length) {
+                  exitSelectionMode();
+                } else {
+                  setSelectionMode(true);
+                  setSelectedPhotos(new Set(filteredPhotos.map(p => p.id)));
+                }
+              }}
+              accessibilityLabel="Seleccionar todas las fotos"
+              style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: C.brandLight }}>
+              <Text style={{ fontSize: 12, fontFamily: F.semibold, color: C.brand }}>
+                {selectedPhotos.size === filteredPhotos.length ? 'Ninguna' : 'Todas'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+          {/* Fila inferior: acciones */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
+            <TouchableOpacity onPress={batchDownloadPhotos} disabled={batchDownloading || selectedPhotos.size === 0} accessibilityLabel="Descargar fotos seleccionadas" style={{flex: 1, backgroundColor: C.brandLight, borderRadius: 10, paddingVertical: 7, alignItems: 'center'}}>
+              <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.brand}}>{batchDownloading ? '⏳' : '⬇ Descargar'}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={openMoveModal} disabled={batchMoving || selectedPhotos.size === 0} accessibilityLabel="Mover fotos a otro álbum" style={{flex: 1, backgroundColor: C.surface2, borderRadius: 10, paddingVertical: 7, alignItems: 'center'}}>
+              <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>{batchMoving ? '⏳' : '📂 Mover'}</Text>
+            </TouchableOpacity>
+            {currentUserId === album.ownerId && (
+              <TouchableOpacity onPress={batchDeletePhotos} disabled={batchDeleting || selectedPhotos.size === 0} accessibilityLabel="Eliminar fotos seleccionadas" style={{flex: 1, backgroundColor: '#FDECEA', borderRadius: 10, paddingVertical: 7, alignItems: 'center'}}>
+                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.error}}>{batchDeleting ? '⏳' : '🗑 Eliminar'}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
+
+      {/* Skeleton mientras cargan las fotos */}
+      {loadingPhotos && (
         <View style={[styles.photoGrid, {paddingHorizontal: 20}]}>
           {[...Array(9)].map((_, i) => (
             <SkeletonPulse key={i} style={{width: '31%', aspectRatio: 1, borderRadius: 8}} />
           ))}
         </View>
-      ) : photos.length === 0 ? (
-        <View style={{marginHorizontal: 20, backgroundColor: C.surface2, borderRadius: 14, padding: 32, alignItems: 'center', marginBottom: 20}}>
-          <Text style={{fontSize: 32, marginBottom: 10}}>📷</Text>
-          <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text, marginBottom: 6}}>Sin fotos aun</Text>
-          <Text style={{fontSize: 13, color: 'rgba(0,0,0,0.4)', textAlign: 'center'}}>
-            Las fotos se suben automaticamente cuando estes dentro de la zona del album
-          </Text>
+      )}
+    </View>
+  ), [album, photoCount, collaborators, C, isAlbumClosed, daysRemaining, photos.length, loadingPhotos,
+      isInDateRange, formatDateRange, searchQuery, rtBanner, selectionMode, selectedPhotos.size,
+      batchDownloading, batchDeleting, batchMoving, currentUserId, uploadPaused, autoUpload,
+      viewMode, setViewMode]); // eslint-disable-line
+
+  const AlbumFooter = (
+    <View>
+      {/* Footer de paginación */}
+      {loadingMore && (
+        <View style={{ paddingVertical: 20, alignItems: 'center', gap: 6 }}>
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {[0, 1, 2].map(i => <View key={i} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: C.brand, opacity: 0.3 + i * 0.3 }} />)}
+          </View>
+          <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }}>Cargando más fotos...</Text>
         </View>
-      ) : (
-        <View style={styles.photoGrid}>
-          {photos.map((photo) => (
-            <TouchableOpacity
-              key={photo.id}
-              style={styles.photoCell}
-              activeOpacity={0.85}
-              onPress={() => navigation.navigate('PhotoDetail', { photo })}>
-              <Image
-                source={{ uri: photo.public_url }}
-                style={{ width: '100%', height: '100%', borderRadius: 8 }}
-                resizeMode="cover"
-              />
-            </TouchableOpacity>
-          ))}
+      )}
+      {!loadingMore && !hasMore && photos.length > 0 && (
+        <View style={{ paddingVertical: 16, alignItems: 'center' }}>
+          <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }}>
+            {photos.length === photoCount
+              ? `✓ ${photoCount} foto${photoCount !== 1 ? 's' : ''} en total`
+              : `${photos.length} de ${photoCount} foto${photoCount !== 1 ? 's' : ''}`}
+          </Text>
         </View>
       )}
 
@@ -1253,44 +2410,186 @@ function AlbumDetailScreen({ route, navigation }) {
       <Text style={styles.sectionTitle}>Colaboradores</Text>
       <View style={styles.collaboratorsRow}>
         {collaborators.map((initials, i) => (
-          <View key={i} style={styles.avatar}>
-            <Text style={styles.avatarText}>{initials}</Text>
-          </View>
+          <View key={i} style={styles.avatar}><Text style={styles.avatarText}>{initials}</Text></View>
         ))}
-        <TouchableOpacity style={[styles.avatar, styles.avatarAdd]} onPress={() => navigation.navigate('Invite', { album })}>
-          <Text style={styles.avatarAddText}>+</Text>
-        </TouchableOpacity>
+        {(album.allowCollabInvites || currentUserId === album.ownerId) && (
+          <TouchableOpacity style={[styles.avatar, styles.avatarAdd]} onPress={() => navigation.navigate('Invite', { album })}>
+            <Text style={styles.avatarAddText}>+</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
-      {/* Toggle subida automática */}
+      {/* Controles del álbum */}
       <View style={[styles.configBlock, {marginHorizontal: 20, marginBottom: 12}]}>
+        {currentUserId === album.ownerId && (
+          <View style={styles.configRow}>
+            <View style={{flex:1}}>
+              <Text style={[styles.configLabel, {fontSize: 14}]}>Álbum activo</Text>
+              <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
+                {isActive ? 'Aceptando fotos de todos' : 'Pausado — nadie puede subir fotos'}
+              </Text>
+            </View>
+            <AppToggle value={isActive} onPress={() => toggleAlbumActive(!isActive)} accessibilityLabel="Activar álbum" />
+          </View>
+        )}
+        {currentUserId && currentUserId !== album.ownerId && (
+          <View style={styles.configRow}>
+            <View style={{flex:1}}>
+              <Text style={[styles.configLabel, {fontSize: 14}]}>Mis subidas</Text>
+              <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
+                {uploadPaused ? 'Pausadas — no subirás fotos a este álbum' : 'Activas'}
+              </Text>
+            </View>
+            <AppToggle value={!uploadPaused} onPress={() => toggleMyUploadPaused(!uploadPaused)} accessibilityLabel="Activar subida de fotos" />
+          </View>
+        )}
         <View style={[styles.configRow, {borderBottomWidth: 0}]}>
           <View style={{flex:1}}>
             <Text style={[styles.configLabel, {fontSize: 14}]}>Subida automática</Text>
             <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
-              {autoUpload ? 'Las fotos se suben solas al estar en la zona' : 'Desactivado para este álbum'}
+              {autoUpload ? 'Las fotos se suben solas al estar en la zona' : 'Desactivado — usa subida manual'}
             </Text>
           </View>
-          <TouchableOpacity onPress={() => toggleAutoUpload(!autoUpload)} style={[styles.toggle, autoUpload && styles.toggleOn]}>
-            <View style={[styles.toggleThumb, autoUpload && styles.toggleThumbOn]} />
-          </TouchableOpacity>
+          <AppToggle value={autoUpload} onPress={() => toggleAutoUpload(!autoUpload)} accessibilityLabel="Activar subida automática" />
         </View>
       </View>
 
-      {/* Acciones */}
+      {/* Subida manual */}
+      {!autoUpload && !isAlbumClosed && (
+        <TouchableOpacity style={[styles.btnPrimary, {marginHorizontal: 20, marginBottom: 12}]} onPress={() => navigation.navigate('Subir', { albumId: album.id })}>
+          <Text style={styles.btnText}>📤 Subir fotos manualmente</Text>
+        </TouchableOpacity>
+      )}
+
+      {/* Acciones principales */}
       <View style={styles.actionRow}>
         <TouchableOpacity style={styles.btnGhost} onPress={() => navigation.navigate('ShareAlbum', {album})}>
           <Text style={styles.btnGhostText}>Compartir link</Text>
         </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginLeft: 8}]}
-          onPress={() => navigation.navigate('Subir')}>
-          <Text style={styles.btnText}>⬆ Subir fotos</Text>
-        </TouchableOpacity>
+        {!isAlbumClosed ? (
+          <TouchableOpacity style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginLeft: 8}]} onPress={() => navigation.navigate('Subir', { albumId: album.id })}>
+            <Text style={styles.btnText}>⬆ Subir fotos</Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginLeft: 8, backgroundColor: C.neutralBorder, opacity: 0.7}]}>
+            <Text style={styles.btnText}>🔒 Álbum cerrado</Text>
+          </View>
+        )}
       </View>
-    </ScrollView>
+
+      {/* Acciones secundarias: cámara + descarga completa */}
+      <View style={[styles.actionRow, { marginTop: 0, marginBottom: 12 }]}>
+        {!isAlbumClosed && (
+          <TouchableOpacity
+            style={[styles.btnGhost, { flex: 1, marginHorizontal: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }]}
+            onPress={takePhotoAndUpload}
+            disabled={takingPhoto}
+            accessibilityLabel="Tomar foto con cámara">
+            <Text style={styles.btnGhostText}>{takingPhoto ? '⏳' : '📷 Cámara'}</Text>
+          </TouchableOpacity>
+        )}
+        {photos.length > 0 && (
+          <TouchableOpacity
+            style={[styles.btnGhost, { flex: 1, marginHorizontal: 0, marginLeft: isAlbumClosed ? 0 : 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }]}
+            onPress={downloadAllPhotos}
+            disabled={downloadingAll}
+            accessibilityLabel="Descargar todas las fotos">
+            <Text style={styles.btnGhostText}>{downloadingAll ? '⏳ Descargando...' : '⬇ Descargar todo'}</Text>
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* Eliminar álbum */}
+      {currentUserId === album.ownerId && (
+        <TouchableOpacity style={[styles.btnGhost, {marginHorizontal: 20, marginBottom: 32, borderColor: C.error}]} onPress={deleteAlbum} disabled={deleting} accessibilityLabel="Eliminar álbum">
+          <Text style={[styles.btnGhostText, {color: C.error}]}>{deleting ? 'Eliminando...' : '🗑 Eliminar álbum'}</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+
+  return (
+    <>
+      {/* Slideshow Modal (fuera del FlatList para no re-renderizar la grilla) */}
+      <SlideshowModal photos={photos} visible={showSlideshow} onClose={() => setShowSlideshow(false)} />
+
+      {/* FlatList virtualizado: cuadrícula 3-columnas o timeline */}
+      <FlatList
+        key={viewMode}
+        style={styles.container}
+        contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
+        data={loadingPhotos ? [] : timelineData}
+        numColumns={viewMode === 'grid' ? 3 : 1}
+        keyExtractor={(item) => item.id || item.id}
+        renderItem={renderPhotoItem}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.brand} colors={[C.brand]} />}
+        onEndReached={viewMode === 'grid' ? loadMorePhotos : undefined}
+        onEndReachedThreshold={0.4}
+        windowSize={10}
+        maxToRenderPerBatch={viewMode === 'grid' ? 12 : 8}
+        initialNumToRender={viewMode === 'grid' ? 24 : 12}
+        removeClippedSubviews={true}
+        columnWrapperStyle={viewMode === 'grid' ? {paddingHorizontal: 20, gap: 3, marginBottom: 3} : undefined}
+        ListHeaderComponent={AlbumHeader}
+        ListFooterComponent={AlbumFooter}
+        ListEmptyComponent={
+          loadingPhotos ? null :
+          photos.length === 0 ? (
+            <View style={{marginHorizontal: 20, backgroundColor: C.surface2, borderRadius: 14, padding: 32, alignItems: 'center', marginBottom: 20}}>
+              <Text style={{fontSize: 32, marginBottom: 10}}>📷</Text>
+              <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text, marginBottom: 6}}>Sin fotos aun</Text>
+              <Text style={{fontSize: 13, color: C.textFaint, textAlign: 'center'}}>Las fotos se suben automaticamente cuando estes dentro de la zona del album</Text>
+            </View>
+          ) : filteredPhotos.length === 0 && searchQuery.trim() ? (
+            <View style={{ marginHorizontal: 20, backgroundColor: C.surface2, borderRadius: 14, padding: 24, alignItems: 'center', marginBottom: 20 }}>
+              <Text style={{ fontSize: 24, marginBottom: 8 }}>🔍</Text>
+              <Text style={{ fontSize: 14, fontFamily: F.medium, color: C.textSoft }}>Sin resultados para "{searchQuery}"</Text>
+            </View>
+          ) : null
+        }
+      />
+
+      {/* Modal: mover fotos a otro álbum */}
+      <Modal visible={showMoveModal} transparent animationType="slide">
+        <View style={{flex:1, backgroundColor:'rgba(0,0,0,0.45)', justifyContent:'flex-end'}}>
+          <View style={{backgroundColor:C.bg, borderTopLeftRadius:24, borderTopRightRadius:24, paddingTop:20, paddingBottom:40, maxHeight:'70%'}}>
+            <View style={{flexDirection:'row', alignItems:'center', paddingHorizontal:20, marginBottom:16}}>
+              <Text style={{flex:1, fontSize:17, fontFamily:F.semibold, color:C.text}}>
+                Mover {selectedPhotos.size} foto{selectedPhotos.size!==1?'s':''} a…
+              </Text>
+              <TouchableOpacity onPress={() => setShowMoveModal(false)} accessibilityLabel="Cerrar">
+                <Text style={{fontSize:18, color:C.textFaint}}>✕</Text>
+              </TouchableOpacity>
+            </View>
+            {loadingMoveAlbums ? (
+              <View style={{padding:24, alignItems:'center'}}>
+                <Text style={{color:C.textFaint, fontFamily:F.regular}}>Cargando álbumes…</Text>
+              </View>
+            ) : moveAlbums.length === 0 ? (
+              <View style={{padding:24, alignItems:'center'}}>
+                <Text style={{fontSize:14, color:C.textFaint, fontFamily:F.regular, textAlign:'center'}}>
+                  No tienes otros álbumes disponibles.{'\n'}Crea otro álbum primero.
+                </Text>
+              </View>
+            ) : (
+              <ScrollView>
+                {moveAlbums.map(a => (
+                  <TouchableOpacity key={a.id} onPress={() => batchMovePhotos(a)} disabled={batchMoving}
+                    style={{flexDirection:'row', alignItems:'center', gap:14, paddingHorizontal:20, paddingVertical:14, borderBottomWidth:1, borderBottomColor:C.border}}>
+                    <Text style={{fontSize:26}}>{a.emoji || '📸'}</Text>
+                    <Text style={{flex:1, fontSize:15, fontFamily:F.medium, color:C.text}}>{a.name}</Text>
+                    <Text style={{fontSize:14, color:C.brand, fontFamily:F.semibold}}>{batchMoving ? '⏳' : 'Mover →'}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+            )}
+          </View>
+        </View>
+      </Modal>
+    </>
   );
 }
+
 
 function HomeStack() {
   return (
@@ -1304,49 +2603,199 @@ function HomeStack() {
       <HomeStackNav.Screen name="EditProfile" component={EditProfileScreen} />
       <HomeStackNav.Screen name="ShareAlbum" component={ShareAlbumScreen} />
       <HomeStackNav.Screen name="AlbumStats" component={AlbumStatsScreen} />
+      <HomeStackNav.Screen name="Planes" component={PlansScreen} />
+      <HomeStackNav.Screen name="Privacidad" component={PrivacyScreen} />
+      <HomeStackNav.Screen name="Ayuda" component={HelpScreen} />
     </HomeStackNav.Navigator>
   );
 }
 
-function MapScreen() {
-  const [activeFilter, setActiveFilter] = React.useState('Radio 5 km');
-  const filters = ['Radio 5 km', 'Poligono', '30 dias'];
+// Stack propio del tab Perfil — cada pantalla vuelve correctamente al Perfil
+function ProfileStack() {
   return (
-    <ScrollView style={styles.container}>
-      <View style={styles.uploadHeader}>
-        <Text style={styles.uploadTitle}>Mapa geo</Text>
-      </View>
-      <View style={styles.mapArea}>
-        <View style={styles.mapGrid} />
-        <View style={[styles.mapPin, {left: '25%', top: '20%'}]}>
-          <View style={styles.pinBubble}><Text style={styles.pinText}>Cartagena 128</Text></View>
-          <View style={styles.pinDot} />
-        </View>
-        <View style={[styles.mapPin, {left: '55%', top: '45%'}]}>
-          <View style={styles.pinBubble}><Text style={styles.pinText}>Evento Corp 245</Text></View>
-          <View style={styles.pinDot} />
-        </View>
-        <View style={[styles.mapPin, {left: '70%', top: '65%'}]}>
-          <View style={styles.pinBubble}><Text style={styles.pinText}>Ski 64</Text></View>
-          <View style={[styles.pinDot, {backgroundColor: '#c9893a'}]} />
-        </View>
-      </View>
-      <View style={styles.filterRow}>
-        {filters.map(f => (
-          <TouchableOpacity key={f} onPress={() => setActiveFilter(f)} style={[styles.filterChip, activeFilter === f && styles.filterChipOn]}>
-            <Text style={[styles.filterChipText, activeFilter === f && styles.filterChipTextOn]}>{f}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-      <View style={styles.statsRow}>
-        <View style={styles.statCard}><Text style={styles.statLabel}>Fotos geo</Text><Text style={styles.statVal}>437</Text></View>
-        <View style={styles.statCard}><Text style={styles.statLabel}>Lugares</Text><Text style={styles.statVal}>8</Text></View>
-      </View>
-    </ScrollView>
+    <ProfileStackNav.Navigator screenOptions={{headerShown: false, animation: 'slide_from_right'}}>
+      <ProfileStackNav.Screen name="ProfileMain" component={ProfileScreen} />
+      <ProfileStackNav.Screen name="EditProfile"  component={EditProfileScreen} />
+      <ProfileStackNav.Screen name="NotifSettings" component={NotifSettingsScreen} />
+      <ProfileStackNav.Screen name="Planes"       component={PlansScreen} />
+      <ProfileStackNav.Screen name="Privacidad"   component={PrivacyScreen} />
+      <ProfileStackNav.Screen name="Ayuda"        component={HelpScreen} />
+    </ProfileStackNav.Navigator>
   );
 }
 
-function UploadScreen() {
+function MapScreen() {
+  const C = useC();
+  const styles = useStyles();
+  const insets = useSafeAreaInsets();
+  const { width } = require('react-native').Dimensions.get('window');
+  const [albums, setAlbums] = React.useState([]);
+  const [loading, setLoading] = React.useState(true);
+  const [userLocation, setUserLocation] = React.useState(null);
+  const [totalGeoPhotos, setTotalGeoPhotos] = React.useState(0);
+  const [region, setRegion] = React.useState({
+    latitude: -33.4489, longitude: -70.6693,
+    latitudeDelta: 0.5, longitudeDelta: 0.5,
+  });
+
+  React.useEffect(() => {
+    loadData();
+  }, []);
+
+  const loadData = async () => {
+    setLoading(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      // Obtener álbumes del usuario (propios y colaborativos) que tienen zona
+      const { data: owned } = await supabase.from('albums').select('*').eq('owner_id', user.id);
+      // Dos queries separadas (evita bug PostgREST con .neq en foreign table)
+      const { data: collabRows } = await supabase
+        .from('album_collaborators').select('album_id').eq('user_id', user.id);
+      let collabAlbums = [];
+      if (collabRows && collabRows.length > 0) {
+        const ownedIds = new Set((owned || []).map(a => a.id));
+        const collabIds = collabRows.map(r => r.album_id).filter(id => !ownedIds.has(id));
+        if (collabIds.length > 0) {
+          const { data: cd } = await supabase.from('albums').select('*').in('id', collabIds);
+          collabAlbums = cd || [];
+        }
+      }
+      const all = [...(owned || []), ...collabAlbums]
+        .filter((a, i, arr) => arr.findIndex(b => b.id === a.id) === i)
+        .map(dbToAlbum)
+        .filter(a => albumHasZone(a));
+      setAlbums(all);
+      // Contar fotos con coordenadas GPS
+      if (all.length > 0) {
+        const ids = all.map(a => a.id);
+        const { count } = await supabase.from('photos').select('id', { count: 'exact', head: true })
+          .in('album_id', ids).not('latitude', 'is', null);
+        setTotalGeoPhotos(count || 0);
+      }
+      // Ubicación del usuario para centrar el mapa
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status === 'granted') {
+        const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        const coords = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
+        setUserLocation(coords);
+        setRegion({ ...coords, latitudeDelta: 0.3, longitudeDelta: 0.3 });
+      } else if (all.length > 0 && all[0].lat != null && all[0].lon != null) {
+        setRegion({ latitude: all[0].lat, longitude: all[0].lon, latitudeDelta: 0.3, longitudeDelta: 0.3 });
+      }
+    } catch (e) {
+      console.log('Error cargando mapa:', e);
+    }
+    setLoading(false);
+  };
+
+  const MAP_HEIGHT = 340;
+
+  return (
+    <View style={[styles.container, {paddingTop: insets.top}]}>
+      <View style={[styles.uploadHeader, {paddingTop: 12}]}>
+        <Text style={styles.uploadTitle}>Mis zonas</Text>
+      </View>
+      {loading ? (
+        <View style={{height: MAP_HEIGHT, justifyContent: 'center', alignItems: 'center', backgroundColor: C.surface2}}>
+          <Text style={{color: C.textFaint, fontFamily: F.regular}}>Cargando mapa…</Text>
+        </View>
+      ) : (
+        <MapView
+          style={{width, height: MAP_HEIGHT}}
+          region={region}
+          onRegionChangeComplete={setRegion}
+          showsUserLocation={!!userLocation}
+          showsMyLocationButton={true}>
+          {albums.map(album => {
+            // dbToAlbum usa lat/lon para el centro y polygonPoints para el polígono
+            const center = (album.lat != null && album.lon != null)
+              ? { latitude: album.lat, longitude: album.lon }
+              : null;
+            if (!center) return null;
+            if (album.zone_type === 'polygon' && album.polygonPoints?.length > 2) {
+              return (
+                <React.Fragment key={album.id}>
+                  <Polygon
+                    coordinates={album.polygonPoints}
+                    strokeColor={C.brand}
+                    fillColor="rgba(201,75,117,0.18)"
+                    strokeWidth={2}
+                  />
+                  <Marker coordinate={center} title={album.name} description={album.emoji}>
+                    <View style={{backgroundColor: C.brand, borderRadius: 16, paddingHorizontal: 8, paddingVertical: 4, borderWidth: 2, borderColor: 'white'}}>
+                      <Text style={{color: 'white', fontSize: 11, fontFamily: F.semibold}}>{album.emoji} {album.name}</Text>
+                    </View>
+                  </Marker>
+                </React.Fragment>
+              );
+            }
+            const radiusM = (album.radiusKm || 1) * 1000;
+            return (
+              <React.Fragment key={album.id}>
+                <Circle
+                  center={center}
+                  radius={radiusM}
+                  strokeColor={C.brand}
+                  fillColor="rgba(201,75,117,0.15)"
+                  strokeWidth={2}
+                />
+                <Marker coordinate={center} title={album.name} description={album.emoji}>
+                  <View style={{backgroundColor: C.brand, borderRadius: 16, paddingHorizontal: 8, paddingVertical: 4, borderWidth: 2, borderColor: 'white'}}>
+                    <Text style={{color: 'white', fontSize: 11, fontFamily: F.semibold}}>{album.emoji} {album.name}</Text>
+                  </View>
+                </Marker>
+              </React.Fragment>
+            );
+          })}
+        </MapView>
+      )}
+      {/* Stats */}
+      <View style={styles.statsRow}>
+        <View style={styles.statCard}>
+          <Text style={styles.statLabel}>Álbumes con zona</Text>
+          <Text style={styles.statVal}>{albums.length}</Text>
+        </View>
+        <View style={styles.statCard}>
+          <Text style={styles.statLabel}>Fotos geo</Text>
+          <Text style={styles.statVal}>{totalGeoPhotos}</Text>
+        </View>
+      </View>
+      {/* Lista de álbumes */}
+      {albums.length === 0 && !loading && (
+        <View style={{margin: 20, padding: 28, backgroundColor: C.surface2, borderRadius: 14, alignItems: 'center'}}>
+          <Text style={{fontSize: 28, marginBottom: 8}}>🗺️</Text>
+          <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text, marginBottom: 6}}>Sin zonas configuradas</Text>
+          <Text style={{fontSize: 13, color: C.textFaint, textAlign: 'center'}}>Crea un álbum con zona geográfica y aparecerá aquí</Text>
+        </View>
+      )}
+      <FlatList
+        data={albums}
+        keyExtractor={a => a.id}
+        scrollEnabled={false}
+        contentContainerStyle={{paddingHorizontal: 16, paddingBottom: 20}}
+        renderItem={({item}) => (
+          <View style={[{flexDirection: 'row', alignItems: 'center', padding: 12, marginBottom: 8, borderRadius: 12, backgroundColor: C.surface}, C.shadowSm]}>
+            <Text style={{fontSize: 22, marginRight: 10}}>{item.emoji}</Text>
+            <View style={{flex: 1}}>
+              <Text style={{fontFamily: F.semibold, color: C.text, fontSize: 14}}>{item.name}</Text>
+              <Text style={{fontFamily: F.regular, color: C.textFaint, fontSize: 12}}>
+                {item.zone_type === 'polygon' ? 'Polígono' : `Radio ${item.radiusKm || 1} km`}
+              </Text>
+            </View>
+            <Text style={{fontFamily: F.regular, color: C.textSoft, fontSize: 12}}>{item.photos || 0} fotos</Text>
+          </View>
+        )}
+      />
+    </View>
+  );
+}
+
+function UploadScreen({ route }) {
+  const C = useC();
+  const styles = useStyles();
+  const insets = useSafeAreaInsets();
+  const manualAlbumId = route?.params?.albumId || null;
   const [useTime, setUseTime] = React.useState(true);
   const [useGeo, setUseGeo] = React.useState(true);
   const [uploading, setUploading] = React.useState(false);
@@ -1361,14 +2810,30 @@ function UploadScreen() {
   const [uploadStatus, setUploadStatus] = React.useState('');
   const [albums, setAlbums] = React.useState([]);
   const [compressionQuality, setCompressionQuality] = React.useState('media');
-  const [savedBytes, setSavedBytes] = React.useState(null); // bytes ahorrados en la última subida
+  const [savedBytes, setSavedBytes] = React.useState(null);
+  const [showPreview, setShowPreview] = React.useState(false);
+  const [previewCandidates, setPreviewCandidates] = React.useState([]); // [{asset, targetAlbums, selected}]
+  const [preparingPreview, setPreparingPreview] = React.useState(false);
+  const [albumPickerIdx, setAlbumPickerIdx] = React.useState(null); // índice del candidato sin GPS esperando album
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [showAllPhotos, setShowAllPhotos] = React.useState(false); // bypass dismissed + mostrar todas
+  const [diagnosticInfo, setDiagnosticInfo] = React.useState(null); // info última corrida
+  const [mediaAccessLevel, setMediaAccessLevel] = React.useState(null); // 'all' | 'limited' | 'none'
+  const [cameraAlbumName, setCameraAlbumName] = React.useState(undefined); // null = no encontrado, string = encontrado
+  const [queueSummary, setQueueSummary] = React.useState({ queued: 0, processing: 0, retrying: 0, failed: 0, total: 0, lastError: null });
+  const [queueItems, setQueueItems] = React.useState([]);
+  const queueProcessingRef = React.useRef(false);
 
   const findActiveAlbum = (coords, albumList) => {
     const now = new Date();
     const list = albumList || albums;
     for (const album of list) {
-      const inZone = isInZone(coords, album);
-      const inTime = now >= album.startDate && now <= album.endDate;
+      // Si el álbum tiene zona, verificar; si no tiene, se considera "en zona" siempre
+      const inZone = albumHasZone(album) ? isInZone(coords, album) : true;
+      // Si dateFilter está desactivado o no tiene fechas, siempre está "en horario"
+      const inTime = !album.dateFilter || !album.startDate || !album.endDate
+        ? true
+        : (() => { const sd = new Date(album.startDate); sd.setHours(0,0,0,0); const ed = new Date(album.endDate); ed.setHours(23,59,59,999); return now >= sd && now <= ed; })();
       if (inZone && inTime) return { album, inZone, inTime };
       if (inZone) return { album, inZone, inTime: false };
     }
@@ -1398,14 +2863,314 @@ function UploadScreen() {
     }
   };
 
+  // Lee un archivo local como ArrayBuffer (fetch funciona en RN 0.73+)
+  const readFileAsArrayBuffer = async (uri) => {
+    const response = await fetch(uri);
+    if (!response.ok && response.status !== 0) {
+      throw new Error('fetch status ' + response.status);
+    }
+    return response.arrayBuffer();
+  };
+
+  const refreshUploadQueueSummary = async () => {
+    try {
+      const [summary, items] = await Promise.all([
+        getPendingUploadSummary(),
+        getPendingUploadItems(12),
+      ]);
+      setQueueSummary(summary);
+      setQueueItems(items);
+      return summary;
+    } catch (e) {
+      console.log('pending_uploads summary error:', e?.message || e);
+      return null;
+    }
+  };
+
+  const getAlbumForQueueRow = async (row) => {
+    const localAlbum = albums.find(a => a.id === row.album_id) || (activeAlbum?.id === row.album_id ? activeAlbum : null);
+    if (localAlbum) return localAlbum;
+    const { data } = await supabase.from('albums').select('*').eq('id', row.album_id).single();
+    return data ? dbToAlbum(data) : null;
+  };
+
+  const normalizeAssetLocation = (loc) => {
+    const value = loc?.coords || loc;
+    if (value?.latitude == null || value?.longitude == null) return null;
+    return { latitude: Number(value.latitude), longitude: Number(value.longitude) };
+  };
+
+  const resolveQueuedAsset = async (row) => {
+    const previewAsset = previewCandidates.find(c => String(c.asset?.id) === String(row.asset_id))?.asset;
+    const recentAsset = recentPhotos.find(a => String(a.id) === String(row.asset_id));
+    const localAsset = previewAsset || recentAsset || null;
+    let info = null;
+    try {
+      info = await MediaLibrary.getAssetInfoAsync(localAsset || row.asset_id);
+    } catch (e) {
+      info = null;
+    }
+
+    const uri = info?.localUri || info?.uri || localAsset?.uri || row.asset_uri;
+    return {
+      ...(localAsset || {}),
+      ...(info || {}),
+      id: localAsset?.id || row.asset_id,
+      uri,
+      filename: localAsset?.filename || info?.filename || row.file_name || (row.media_type === 'video' ? 'video' : 'photo'),
+      creationTime: localAsset?.creationTime || (row.taken_at ? new Date(row.taken_at).getTime() : Date.now()),
+      width: localAsset?.width || info?.width || row.width,
+      height: localAsset?.height || info?.height || row.height,
+      fileSize: localAsset?.fileSize || info?.fileSize || row.source_file_size || null,
+      mediaType: row.media_type === 'video' ? 'video' : 'photo',
+      _queueLocation: normalizeAssetLocation(
+        row.lat != null && row.lon != null
+          ? { latitude: row.lat, longitude: row.lon }
+          : (localAsset?._exifLocation || info?.location)
+      ),
+    };
+  };
+
+  const isDuplicateStorageError = (error) =>
+    /duplicate|already exists|exists|409/i.test(error?.message || error?.error || String(error || ''));
+
+  const finishUploadedAlbums = async (affectedAlbumIds, uploaded, user) => {
+    const affectedAlbumIdList = [...affectedAlbumIds];
+    if (uploaded <= 0 || affectedAlbumIdList.length === 0) return;
+
+    const uploaderName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Alguien';
+    const mySuccessNotifs = affectedAlbumIdList.map(albumId => ({
+      user_id: user.id,
+      type: 'upload_success',
+      title: uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + ' correctamente',
+      body: albums.find(a => a.id === albumId)?.name || '',
+      album_id: albumId,
+      read: false,
+    }));
+
+    await Promise.all([
+      ...affectedAlbumIdList.map(async albumId => {
+        const { count } = await supabase.from('photos').select('*', { count: 'exact', head: true }).eq('album_id', albumId);
+        await supabase.from('albums').update({ photo_count: count }).eq('id', albumId);
+      }),
+      supabase.from('notifications').insert(mySuccessNotifs),
+    ]);
+
+    const { data: collabs } = await supabase
+      .from('album_collaborators')
+      .select('user_id, album_id')
+      .in('album_id', affectedAlbumIdList)
+      .neq('user_id', user.id);
+
+    if (!collabs?.length) return;
+
+    const pushTitle = uploaderName + ' subio ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '');
+    const collabNotifs = collabs.map(c => {
+      const album = albums.find(a => a.id === c.album_id);
+      return {
+        user_id: c.user_id,
+        type: 'new_photo',
+        title: pushTitle,
+        body: 'Album: ' + (album?.name || ''),
+        album_id: c.album_id,
+        read: false,
+      };
+    });
+    const pushMessages = collabs.map(c => {
+      const album = albums.find(a => a.id === c.album_id);
+      return {
+        userId: c.user_id,
+        title: pushTitle,
+        body: album?.name || '',
+        data: { album_id: c.album_id, album_name: album?.name || '', album_emoji: album?.emoji },
+      };
+    });
+
+    await Promise.all([
+      supabase.from('notifications').insert(collabNotifs),
+      sendPushBatch(pushMessages),
+    ]);
+  };
+
+  const uploadPendingRow = async (row, user) => {
+    const album = await getAlbumForQueueRow(row);
+    if (!album) throw new Error('Album no encontrado para la cola.');
+
+    const asset = await resolveQueuedAsset(row);
+    if (!asset?.uri) throw new Error('No se pudo obtener el archivo local.');
+
+    const assetIsVideo = row.media_type === 'video' || getAssetMediaType(asset) === 'video';
+    const assetLocation = asset._queueLocation || normalizeAssetLocation(location);
+
+    if (!assetIsVideo && row.source === 'auto' && useGeo && albumHasZone(album) && assetLocation && !isInZone(assetLocation, album)) {
+      await markPendingUploadSkipped(row, 'Fuera de zona');
+      return { uploaded: false, skipped: true };
+    }
+
+    let arrayBuffer, fileExt, contentType;
+    let originalBytes = 0, compressedBytes = 0;
+
+    if (assetIsVideo) {
+      fileExt = (asset.filename?.split('.').pop()?.toLowerCase()) || 'mp4';
+      contentType = fileExt === 'mov' ? 'video/quicktime' : 'video/mp4';
+      arrayBuffer = await readFileAsArrayBuffer(asset.uri);
+      originalBytes = asset.fileSize || arrayBuffer.byteLength;
+      compressedBytes = arrayBuffer.byteLength;
+    } else {
+      const effectiveQuality = album.uploadQuality || compressionQuality;
+      const compressedUri = await compressImage(asset.uri, asset.width || row.width, effectiveQuality);
+      arrayBuffer = await readFileAsArrayBuffer(compressedUri);
+      const validationError = validateImageBuffer(arrayBuffer, 'image/jpeg');
+      if (validationError) throw new Error(validationError);
+      fileExt = 'jpg';
+      contentType = 'image/jpeg';
+      originalBytes = asset.fileSize || row.source_file_size || arrayBuffer.byteLength;
+      compressedBytes = arrayBuffer.byteLength;
+    }
+
+    const baseName = (asset.filename || row.file_name || (assetIsVideo ? 'video' : 'photo')).replace(/\.[^.]+$/, '');
+    const storagePath = row.storage_path || row.album_id + '/' + user.id + '/' + row.id + '_' + baseName + '.' + fileExt;
+    const { error: storageErr } = await supabase.storage
+      .from('alubum-photos')
+      .upload(storagePath, arrayBuffer, { contentType, upsert: false });
+
+    if (storageErr && !isDuplicateStorageError(storageErr)) throw storageErr;
+
+    const { data: urlData } = supabase.storage.from('alubum-photos').getPublicUrl(storagePath);
+    const photoPayload = {
+      album_id: row.album_id,
+      uploaded_by: user.id,
+      storage_path: storagePath,
+      public_url: urlData.publicUrl,
+      taken_at: row.taken_at || new Date(asset.creationTime || Date.now()).toISOString(),
+      lat: assetIsVideo ? null : (assetLocation?.latitude ?? null),
+      lon: assetIsVideo ? null : (assetLocation?.longitude ?? null),
+      file_name: baseName + '.' + fileExt,
+      width: asset.width || row.width || null,
+      height: asset.height || row.height || null,
+      file_size: arrayBuffer.byteLength,
+      // media_type omitido — la tabla `photos` no tiene esa columna todavía.
+      // Cuando se agregue en Supabase, descomenta la línea:
+      // media_type: assetIsVideo ? 'video' : 'photo',
+    };
+
+    const { data: photoRow, error: dbErr } = await supabase
+      .from('photos')
+      .insert(photoPayload)
+      .select('id')
+      .single();
+
+    if (dbErr) {
+      const { data: existingPhoto } = await supabase
+        .from('photos')
+        .select('id')
+        .eq('storage_path', storagePath)
+        .maybeSingle();
+      if (!existingPhoto?.id) throw dbErr;
+      await markPendingUploadSucceeded(row.id, { photoId: existingPhoto.id, storagePath });
+      return { uploaded: true, albumId: row.album_id, originalBytes, compressedBytes };
+    }
+
+    await markPendingUploadSucceeded(row.id, { photoId: photoRow?.id, storagePath });
+    return { uploaded: true, albumId: row.album_id, originalBytes, compressedBytes };
+  };
+
+  const processPendingUploadQueue = async ({ silent = false } = {}) => {
+    if (queueProcessingRef.current) return;
+    queueProcessingRef.current = true;
+    setAutoUploadActive(true);
+    setUploading(true);
+    setProgress(0);
+
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      setUploading(false);
+      setAutoUploadActive(false);
+      queueProcessingRef.current = false;
+      return;
+    }
+
+    let uploaded = 0, failed = 0, skipped = 0;
+    let lastError = '';
+    let totalOriginalBytes = 0, totalCompressedBytes = 0;
+    const affectedAlbumIds = new Set();
+
+    try {
+      let rows = await claimPendingUploads(12);
+      if (rows.length === 0) {
+        if (!silent) setUploadStatus('No hay subidas pendientes.');
+        return;
+      }
+
+      let processed = 0;
+      while (rows.length > 0 && processed < 100) {
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
+          setUploadStatus('Procesando cola ' + (processed + 1) + '...');
+          try {
+            const result = await uploadPendingRow(row, user);
+            if (result?.uploaded) {
+              uploaded++;
+              affectedAlbumIds.add(result.albumId);
+              totalOriginalBytes += result.originalBytes || 0;
+              totalCompressedBytes += result.compressedBytes || 0;
+            } else if (result?.skipped) {
+              skipped++;
+            }
+          } catch (e) {
+            lastError = e?.message || String(e);
+            failed++;
+            await markPendingUploadFailed(row, e).catch(err => console.log('pending_uploads fail update error:', err?.message || err));
+          }
+          processed++;
+          setProgress(Math.min(99, Math.round(((i + 1) / rows.length) * 100)));
+        }
+        rows = await claimPendingUploads(12);
+      }
+      setProgress(100);
+
+      if (totalOriginalBytes > 0 && totalCompressedBytes > 0) {
+        setSavedBytes(totalOriginalBytes - totalCompressedBytes);
+      }
+
+      await finishUploadedAlbums(affectedAlbumIds, uploaded, user);
+      await refreshUploadQueueSummary();
+
+      const savingsStr = (totalOriginalBytes > 0 && totalCompressedBytes > 0 && totalOriginalBytes > totalCompressedBytes)
+        ? ' · ahorrado ' + formatBytes(totalOriginalBytes - totalCompressedBytes)
+        : '';
+
+      if (uploaded > 0 && failed === 0) {
+        setUploadStatus('✓ ' + uploaded + ' subida' + (uploaded !== 1 ? 's' : '') + savingsStr + (skipped > 0 ? ' · ' + skipped + ' omitida' + (skipped !== 1 ? 's' : '') : ''));
+      } else if (uploaded > 0) {
+        setUploadStatus('✓ ' + uploaded + ' subida' + (uploaded !== 1 ? 's' : '') + savingsStr + ' · ' + failed + ' en reintento');
+      } else if (skipped > 0 && failed === 0) {
+        setUploadStatus('Ninguna foto pendiente cumple los filtros actuales.');
+      } else {
+        setUploadStatus('No se pudo completar la cola.' + (lastError ? ' (' + lastError + ')' : ''));
+      }
+    } catch (e) {
+      lastError = e?.message || String(e);
+      setUploadStatus('Error en cola de subida: ' + lastError);
+      await refreshUploadQueueSummary();
+    } finally {
+      setUploading(false);
+      setAutoUploadActive(false);
+      queueProcessingRef.current = false;
+    }
+  };
+
   const loadRecentPhotos = async () => {
     try {
-      const assets = await MediaLibrary.getAssetsAsync({
-        mediaType: 'photo',
-        sortBy: 'creationTime',
-        first: 20,
-      });
-      setRecentPhotos(assets.assets);
+      const assets = await getCameraPhotos(200);
+      setRecentPhotos(assets);
+      // Detectar el nivel de acceso de la galería (granted-all vs limited)
+      try {
+        const perm = await MediaLibrary.getPermissionsAsync();
+        // Android 14+ y iOS exponen accessPrivileges: 'all' | 'limited' | 'none'
+        const level = perm?.accessPrivileges || (perm?.granted ? 'all' : 'none');
+        setMediaAccessLevel(level);
+      } catch (_) {}
     } catch (e) {
       console.log('Error cargando fotos:', e);
     }
@@ -1415,16 +3180,40 @@ function UploadScreen() {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return [];
-      const { data, error } = await supabase
+
+      // Álbumes propios
+      const { data: ownData } = await supabase
         .from('albums')
         .select('*')
         .eq('owner_id', user.id)
         .order('created_at', { ascending: false });
-      if (!error && data) {
-        const normalized = data.map(dbToAlbum);
-        setAlbums(normalized);
-        return normalized;
+
+      // Álbumes donde es colaborador
+      const { data: collabRows } = await supabase
+        .from('album_collaborators')
+        .select('album_id')
+        .eq('user_id', user.id);
+
+      let collabData = [];
+      if (collabRows && collabRows.length > 0) {
+        const ids = collabRows.map(r => r.album_id);
+        const { data: cd } = await supabase
+          .from('albums')
+          .select('*')
+          .in('id', ids);
+        if (cd) collabData = cd;
       }
+
+      const seen = new Set();
+      const all = [...(ownData || []), ...collabData].filter(r => {
+        if (seen.has(r.id)) return false;
+        seen.add(r.id);
+        return true;
+      });
+
+      const normalized = all.map(dbToAlbum);
+      setAlbums(normalized);
+      return normalized;
     } catch (e) {
       console.log('Error cargando albumes en Upload:', e);
     }
@@ -1434,17 +3223,524 @@ function UploadScreen() {
   const requestPermissions = async (albumList) => {
     const locPerm = await Location.requestForegroundPermissionsAsync();
     setLocationPermission(locPerm.status);
-    const mediaPerm = await MediaLibrary.requestPermissionsAsync();
+    // Pedir acceso completo a la galería (necesario para GPS de fotos)
+    const mediaPerm = await MediaLibrary.requestPermissionsAsync(false);
     setMediaPermission(mediaPerm.status);
+    // Detectar nivel de acceso (Android 14+ y iOS soportan 'limited')
+    const level = mediaPerm?.accessPrivileges || (mediaPerm.status === 'granted' ? 'all' : 'none');
+    setMediaAccessLevel(level);
     if (locPerm.status === 'granted') getCurrentLocation(albumList);
     if (mediaPerm.status === 'granted') loadRecentPhotos();
   };
 
+  // Detecta el álbum de cámara de forma robusta:
+  //   1) Nombre exacto coincide con "Camera"/"Cámara"/"DCIM" → usar ese
+  //   2) Fallback: inspeccionar la ruta del archivo del primer asset de cada álbum;
+  //      las fotos de cámara siempre viven en /DCIM/ (Android) o cumplen criterios
+  //      de iOS. Screenshots, WhatsApp, descargas se ignoran.
+  const findCameraAlbum = async () => {
+    try {
+      const allAlbums = await MediaLibrary.getAlbumsAsync({ includeSmartAlbums: false });
+      // Paso 1: match por nombre, eligiendo el de más fotos si hay varios
+      const NAME_REGEX = /^(camera|cámara|camara|dcim|samsung camera|fotos cámara)$/i;
+      const nameMatches = allAlbums
+        .filter(a => NAME_REGEX.test((a.title || '').trim()))
+        .sort((a, b) => (b.assetCount || 0) - (a.assetCount || 0));
+      if (nameMatches[0]) return nameMatches[0];
+
+      // Paso 2: identificar por la ruta real del archivo (más confiable que el nombre)
+      // Android: las fotos de cámara están en /DCIM/Camera/... — WhatsApp, screenshots,
+      // descargas viven en otros directorios. Ordenamos por assetCount descendente
+      // para revisar primero los álbumes con más fotos (más probable que sea el de cámara).
+      const sortedBySize = [...allAlbums].sort((a, b) => (b.assetCount || 0) - (a.assetCount || 0));
+      for (const album of sortedBySize) {
+        try {
+          const { assets: sample } = await MediaLibrary.getAssetsAsync({
+            album: album,
+            first: 1,
+          });
+          if (!sample?.[0]) continue;
+          const info = await MediaLibrary.getAssetInfoAsync(sample[0]);
+          const path = String(info?.localUri || info?.uri || sample[0].uri || '').toLowerCase();
+          // Camera = en DCIM, NO en subcarpeta de app social/screenshots
+          const isCameraPath =
+            path.includes('/dcim/') &&
+            !/whatsapp|telegram|messenger|screenshot|signal|wechat|line|facebook/.test(path);
+          if (isCameraPath) return album;
+        } catch (_) {}
+      }
+      return null;
+    } catch (e) {
+      return null;
+    }
+  };
+
+  // Obtiene EXCLUSIVAMENTE fotos tomadas con la cámara del dispositivo.
+  // Filtra por álbum/ruta — no por GPS ni heurísticas de EXIF (más robusto).
+  // Si no detecta álbum de cámara, devuelve [] y `setCameraAlbumName(null)`.
+  const getCameraPhotos = async (count = 500) => {
+    const cameraAlbum = await findCameraAlbum();
+    if (!cameraAlbum) {
+      setCameraAlbumName(null);
+      return [];
+    }
+    setCameraAlbumName(cameraAlbum.title);
+    try {
+      const { assets } = await MediaLibrary.getAssetsAsync({
+        album: cameraAlbum,
+        mediaType: [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video],
+        sortBy: [['creationTime', false]],
+        first: count,
+      });
+      return assets || [];
+    } catch (e) {
+      console.log('getCameraPhotos error:', e?.message || e);
+      return [];
+    }
+  };
+
   // Filtra fotos por rango de fechas del album (sync, no necesita EXIF)
-  const passesDateFilter = (asset, album) => {
-    if (!useTime) return true;
-    const takenAt = new Date(asset.creationTime); // creationTime en ms
-    return takenAt >= album.startDate && takenAt <= album.endDate;
+  const passesDateFilter = (asset, album) => assetPassesDateFilter(asset, album, useTime);
+
+  // ── Feature 3: distribuir fotos por EXIF GPS a múltiples álbumes ──────────────
+  const prepareUploadCandidates = async () => {
+    setPreparingPreview(true);
+    setUploadStatus('Cargando fotos...');
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { setPreparingPreview(false); return; }
+
+    // 1. Cargar SOLO fotos de la cámara del dispositivo (no galería completa ni Google Photos)
+    setUploadStatus('Cargando fotos de la cámara...');
+    let freshPhotos = [];
+    try {
+      // Pedir permiso explícitamente (incluye ACCESS_MEDIA_LOCATION para leer GPS)
+      const mediaPerm = await MediaLibrary.requestPermissionsAsync(false);
+      if (mediaPerm.status !== 'granted') {
+        setUploadStatus('Se necesita permiso de galería para continuar. Ve a Ajustes > Aplicaciones > alboom > Permisos.');
+        setPreparingPreview(false);
+        return;
+      }
+      freshPhotos = await getCameraPhotos(200);
+    } catch (e) {
+      setUploadStatus('Error al leer fotos: ' + e.message);
+      setPreparingPreview(false);
+      return;
+    }
+
+    if (freshPhotos.length === 0) {
+      setUploadStatus('No se encontraron fotos de cámara. Toma fotos con la cámara del teléfono y vuelve a intentar.');
+      setPreparingPreview(false);
+      return;
+    }
+
+    // 2. Obtener GPS actual si no está disponible (fallback para fotos sin EXIF)
+    let currentLocation = location;
+    if (!currentLocation) {
+      try {
+        const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        currentLocation = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
+        setLocation(currentLocation);
+        setGeoStatus('GPS obtenido ✓');
+      } catch (e) { /* sin GPS */ }
+    }
+
+    // Modo manual: todas las fotos recientes → álbum específico
+    if (manualAlbumId && activeAlbum) {
+      const candidates = freshPhotos.map(asset => ({
+        id: asset.id, asset, targetAlbums: [activeAlbum], selected: true,
+      }));
+      setPreviewCandidates(candidates);
+      setShowPreview(true);
+      setPreparingPreview(false);
+      return;
+    }
+
+    // Modo auto: cada foto → álbumes cuya zona coincide con GPS de la foto (EXIF)
+    const { data: collabPaused } = await supabase
+      .from('album_collaborators')
+      .select('album_id, upload_paused')
+      .eq('user_id', user.id);
+    const pausedIds = new Set((collabPaused || []).filter(r => r.upload_paused).map(r => r.album_id));
+
+    const activeAlbums = albums.filter(a => a.isActive !== false && !pausedIds.has(a.id));
+    if (activeAlbums.length === 0) {
+      setUploadStatus('No hay álbumes activos disponibles.');
+      setPreparingPreview(false);
+      return;
+    }
+
+    // NOTA: NO llamar a requestPermissionsAsync(true) aquí — en Android 14+
+    // dispara el "Selector de fotos" del sistema, lo que rompe el flujo automático.
+    // El permiso ACCESS_MEDIA_LOCATION se otorga vía manifest (app.json plugin config).
+
+    // ── Fotos ya subidas por este usuario → excluirlas ────────────────────────
+    const activeAlbumIds = activeAlbums.map(a => a.id);
+    const { data: uploadedPhotos } = await supabase
+      .from('photos')
+      .select('taken_at, album_id, file_size, file_name')
+      .eq('uploaded_by', user.id)
+      .in('album_id', activeAlbumIds);
+
+    // Clave robusta: redondear a segundos (no milisegundos) para tolerar diferencias
+    // de precisión entre creationTime de MediaLibrary y taken_at en la BD
+    const tsKey = (ms) => Math.floor(ms / 1000);
+    const uploadedSet = new Set(
+      (uploadedPhotos || []).map(p => tsKey(new Date(p.taken_at).getTime()) + '|' + p.album_id)
+    );
+    const wasUploaded = (asset, albumId) =>
+      uploadedSet.has(tsKey(new Date(asset.creationTime).getTime()) + '|' + albumId);
+    const isUploadedAnywhere = (asset) =>
+      activeAlbumIds.some(id => wasUploaded(asset, id));
+
+    // Cargar IDs de fotos que el usuario descartó permanentemente
+    // (si showAllPhotos = true, ignorar la lista de descartadas para mostrar absolutamente todo)
+    let dismissedIds = new Set();
+    if (!showAllPhotos) {
+      try {
+        const dismissedStr = await AsyncStorage.getItem(DISMISSED_PHOTOS_KEY);
+        if (dismissedStr) dismissedIds = new Set(JSON.parse(dismissedStr));
+      } catch (_) {}
+    }
+
+    // Cargar IDs de fotos ya subidas localmente (cache redundante con la BD)
+    const uploadedAssetIds = await loadUploadedAssetIds();
+
+    const candidates = [];
+    setUploadStatus('Analizando ' + freshPhotos.length + ' fotos en ' + activeAlbums.length + ' álbumes...');
+    let geoFailCount = 0, timeFailCount = 0, gpsReadCount = 0, noGpsCount = 0, alreadyUploadedCount = 0, dismissedCount = 0;
+    for (const asset of freshPhotos) {
+      // Saltar fotos que el usuario descartó permanentemente
+      if (dismissedIds.has(asset.id)) { dismissedCount++; continue; }
+      // Saltar fotos ya subidas (cache local) — capa adicional de seguridad
+      if (uploadedAssetIds.has(String(asset.id))) { alreadyUploadedCount++; continue; }
+      // Para assets del picker la ubicación viene del EXIF directamente
+      let assetLocation = asset._exifLocation || null;
+      if (!asset._fromPicker && !assetLocation) {
+        try {
+          const info = await MediaLibrary.getAssetInfoAsync(asset, { shouldDownloadFromNetwork: false });
+          // Samsung/Android puede devolver location en distintos formatos
+          let loc = info?.location;
+          if (loc?.coords) loc = loc.coords;
+          if (loc?.latitude != null) {
+            assetLocation = { latitude: Number(loc.latitude), longitude: Number(loc.longitude) };
+          } else if (info?.exif) {
+            // Fallback: leer directamente del EXIF si está disponible
+            const exif = info.exif;
+            const rawLat = exif?.GPSLatitude ?? exif?.['{GPS}']?.Latitude;
+            const rawLon = exif?.GPSLongitude ?? exif?.['{GPS}']?.Longitude;
+            const latRef = exif?.GPSLatitudeRef ?? exif?.['{GPS}']?.LatitudeRef ?? 'N';
+            const lonRef = exif?.GPSLongitudeRef ?? exif?.['{GPS}']?.LongitudeRef ?? 'W';
+            if (rawLat != null && rawLon != null) {
+              assetLocation = {
+                latitude: Number(rawLat) * (latRef === 'S' ? -1 : 1),
+                longitude: Number(rawLon) * (lonRef === 'W' ? -1 : 1),
+              };
+            }
+          }
+        } catch (e) {}
+      }
+
+      const locToCheck = assetLocation;
+      const photoHasGps = locToCheck != null;
+      if (photoHasGps) gpsReadCount++; else noGpsCount++;
+      // Actualizar estado con diagnóstico en tiempo real
+      setUploadStatus('GPS leído: ' + gpsReadCount + ' fotos ✓  |  Sin GPS: ' + noGpsCount + ' fotos');
+
+      // Lógica de matching según combinación de filtros activos
+      // Reglas:
+      //   useGeo + useTime → debe cumplir AMBAS condiciones
+      //   solo useGeo      → solo condición de zona
+      //   solo useTime     → solo condición de fecha
+      //   ninguno          → incluir en todos los álbumes activos
+
+      const matchingAlbums = activeAlbums.filter(album => {
+        // ── Filtro geográfico ──────────────────────────────────────────────
+        if (useGeo && albumHasZone(album)) {
+          if (!photoHasGps) {
+            // Foto sin GPS leído: NO puede verificarse zona → excluir si solo hay geo
+            // Solo incluir si también hay filtro de tiempo y la fecha coincide
+            if (!useTime) { geoFailCount++; return false; }
+            // Si hay tiempo también, dejar que el filtro de tiempo decida
+          } else {
+            if (!isInZone(locToCheck, album)) { geoFailCount++; return false; }
+          }
+        }
+
+        // ── Filtro de fecha ────────────────────────────────────────────────
+        if (useTime) {
+          if (!album.dateFilter || !album.startDate || !album.endDate) return true;
+          const takenAt = new Date(asset.creationTime);
+          if (!(takenAt >= albumDateStart(album.startDate) && takenAt <= albumDateEnd(album.endDate))) {
+            timeFailCount++;
+            return false;
+          }
+        }
+
+        return true;
+      });
+
+      // Filtrar álbumes donde la foto YA fue subida
+      const freshAlbums = matchingAlbums.filter(album => !wasUploaded(asset, album.id));
+
+      if (photoHasGps && freshAlbums.length > 0) {
+        // GPS + coincide con álbum(es) nuevos → asignación automática
+        candidates.push({
+          id: asset.id, asset, targetAlbums: freshAlbums,
+          selected: true, noGps: false, noMatch: false, gpsCoords: locToCheck,
+        });
+      } else if (photoHasGps && matchingAlbums.length > 0 && freshAlbums.length === 0) {
+        // GPS + coincide con álbumes pero ya fue subida a todos ellos → omitir
+        alreadyUploadedCount++;
+      } else if (photoHasGps && matchingAlbums.length === 0) {
+        // GPS + no coincide con ninguna zona → mostrar para asignación manual
+        // (NO descartar silenciosamente — el usuario puede asignarla manualmente)
+        if (!isUploadedAnywhere(asset)) {
+          candidates.push({
+            id: asset.id, asset, targetAlbums: [],
+            selected: false, noGps: false, noMatch: true, gpsCoords: locToCheck,
+          });
+        } else {
+          alreadyUploadedCount++;
+        }
+      } else if (!photoHasGps) {
+        // Sin GPS → mostrar para asignación manual SIN auto-asignar.
+        // Importante: NO inferir el álbum por la ubicación actual del dispositivo.
+        // Inferir desde el GPS actual hace que screenshots, fotos descargadas,
+        // etc. se auto-asignen al álbum donde estás físicamente, lo que es incorrecto.
+        // Si la foto no tiene GPS propio, el USUARIO debe decidir el álbum manualmente.
+        if (!isUploadedAnywhere(asset)) {
+          candidates.push({
+            id: asset.id, asset,
+            targetAlbums: [],          // sin auto-asignar
+            selected: false,           // sin auto-seleccionar
+            noGps: true, noMatch: false,
+            gpsCoords: null,
+            inferred: false,
+          });
+        } else {
+          alreadyUploadedCount++;
+        }
+      }
+    }
+
+    // Guardar info de diagnóstico para mostrar al usuario
+    const diag = {
+      total: freshPhotos.length,
+      withGps: gpsReadCount,
+      withoutGps: noGpsCount,
+      uploaded: alreadyUploadedCount,
+      dismissed: dismissedCount,
+      geoFail: geoFailCount,
+      timeFail: timeFailCount,
+      candidates: candidates.length,
+    };
+    setDiagnosticInfo(diag);
+
+    if (candidates.length === 0) {
+      let reason = 'No hay fotos nuevas para subir.';
+      if (freshPhotos.length === 0) {
+        reason = 'No se detectaron fotos en el teléfono. Verifica permisos en Ajustes.';
+      } else if (dismissedCount === freshPhotos.length) {
+        reason = 'Todas las fotos están descartadas. Toca "Mostrar todas" abajo para verlas.';
+      } else if (alreadyUploadedCount > 0 && alreadyUploadedCount === freshPhotos.length - dismissedCount) {
+        reason = 'Todas tus fotos ya fueron subidas (' + alreadyUploadedCount + ').';
+      } else if (alreadyUploadedCount > 0) {
+        reason = alreadyUploadedCount + ' ya subidas, ' + dismissedCount + ' descartadas. Las demás no coinciden con ningún álbum activo.';
+      } else if (useGeo && geoFailCount > 0 && timeFailCount === 0) {
+        reason = 'Ninguna foto está dentro de la zona de tus álbumes. Prueba desactivar "Validar zona".';
+      } else if (useTime && timeFailCount > 0 && geoFailCount === 0) {
+        reason = 'Ninguna foto está dentro del horario de tus álbumes. Prueba desactivar "Validar horario".';
+      } else if (useGeo && useTime && (geoFailCount > 0 || timeFailCount > 0)) {
+        reason = 'Ninguna foto coincide con la zona y horario. Prueba desactivar los filtros.';
+      } else if (freshPhotos.length > 0) {
+        reason = 'Las ' + freshPhotos.length + ' fotos no coinciden con ningún álbum activo.';
+      }
+      setUploadStatus(reason);
+      setPreparingPreview(false);
+      return;
+    }
+
+    setPreviewCandidates(candidates);
+    setShowPreview(true);
+    setPreparingPreview(false);
+  };
+
+  // ── Modo diagnóstico: mostrar TODAS las fotos sin filtros ──────────────────
+  // Útil cuando el usuario dice "tomé una foto y no aparece"
+  const prepareUploadAllPhotos = async () => {
+    setShowAllPhotos(true);
+    // forzar nueva ejecución después de actualizar el estado
+    setTimeout(() => prepareUploadCandidates().finally(() => setShowAllPhotos(false)), 50);
+  };
+
+  // Limpiar lista de fotos descartadas
+  const clearDismissedPhotos = async () => {
+    Alert.alert(
+      'Restaurar fotos descartadas',
+      '¿Quieres volver a ver todas las fotos que habías descartado con la X?',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Restaurar',
+          onPress: async () => {
+            try { await AsyncStorage.removeItem(DISMISSED_PHOTOS_KEY); } catch (_) {}
+            setUploadStatus('✓ Lista de descartadas borrada. Toca "Ver fotos a subir" de nuevo.');
+            setDiagnosticInfo(null);
+          },
+        },
+      ]
+    );
+  };
+
+  // ── Ejecutar subida desde la preview confirmada ────────────────────────────
+  const executeUpload = async () => {
+    const toUpload = previewCandidates.filter(c => c.selected);
+    if (toUpload.length === 0) return;
+    setShowPreview(false);
+    setAutoUploadActive(true);
+    setUploading(true);
+    setProgress(0);
+
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) { setUploading(false); setAutoUploadActive(false); return; }
+
+    // Subida directa: foto por foto, insert directo en `photos` table.
+    // (NO usamos la cola pending_uploads porque requiere funciones SQL que aún
+    // no están desplegadas. Cuando se desplieguen, podemos reactivar el path de cola.)
+    let uploaded = 0, failed = 0, lastError = '';
+    let totalOriginalBytes = 0, totalCompressedBytes = 0;
+    const affectedAlbumIds = new Set();
+    const successfulAssetIds = []; // IDs de fotos subidas con éxito (para cache local)
+
+    for (let i = 0; i < toUpload.length; i++) {
+      const { asset, targetAlbums } = toUpload[i];
+      setUploadStatus('Subiendo ' + (i + 1) + ' de ' + toUpload.length + '...');
+      try {
+        const assetIsVideo = asset.mediaType === 'video' || isVideoFile(asset.filename);
+
+        let arrayBuffer, fileExt, contentType;
+        if (assetIsVideo) {
+          // ── Video: subir sin comprimir ────────────────────────────────────────
+          setUploadStatus('Subiendo video ' + (i + 1) + ' de ' + toUpload.length + '...');
+          arrayBuffer = await fetch(asset.uri).then(r => r.arrayBuffer());
+          fileExt = (asset.filename?.split('.').pop()?.toLowerCase()) || 'mp4';
+          contentType = fileExt === 'mov' ? 'video/quicktime' : 'video/mp4';
+          if (asset.fileSize) { totalOriginalBytes += asset.fileSize; totalCompressedBytes += arrayBuffer.byteLength; }
+        } else {
+          // ── Foto: comprimir como antes ────────────────────────────────────────
+          setUploadStatus('Comprimiendo ' + (i + 1) + ' de ' + toUpload.length + '...');
+          const compressedUri = await compressImage(asset.uri, asset.width, compressionQuality);
+          if (asset.fileSize) totalOriginalBytes += asset.fileSize;
+          arrayBuffer = await fetch(compressedUri).then(r => r.arrayBuffer());
+          const validationError = validateImageBuffer(arrayBuffer);
+          if (validationError) { lastError = validationError; failed++; continue; }
+          totalCompressedBytes += arrayBuffer.byteLength;
+          fileExt = 'jpg'; contentType = 'image/jpeg';
+        }
+
+        // Ubicación: del EXIF (picker) o de MediaLibrary (solo fotos), o fallback al GPS actual
+        let assetLocation = asset._exifLocation || null;
+        if (!assetIsVideo && !asset._fromPicker && !assetLocation) {
+          try {
+            const info = await MediaLibrary.getAssetInfoAsync(asset);
+            assetLocation = info?.location || null;
+          } catch (e) {}
+        }
+
+        setUploadStatus('Subiendo ' + (i + 1) + ' de ' + toUpload.length + '...');
+        for (const album of targetAlbums) {
+          const baseName = asset.filename?.replace(/\.[^.]+$/, '') || (assetIsVideo ? 'video' : 'photo');
+          const fileName = Date.now() + '_' + baseName + '.' + fileExt;
+          const storagePath = album.id + '/' + user.id + '/' + fileName;
+          const { error: storageErr } = await supabase.storage
+            .from('alubum-photos')
+            .upload(storagePath, arrayBuffer, { contentType, upsert: false });
+          if (storageErr) { lastError = storageErr.message || JSON.stringify(storageErr); failed++; continue; }
+          const { data: urlData } = supabase.storage.from('alubum-photos').getPublicUrl(storagePath);
+          const { error: dbErr } = await supabase.from('photos').insert({
+            album_id: album.id, uploaded_by: user.id, storage_path: storagePath,
+            public_url: urlData.publicUrl, taken_at: new Date(asset.creationTime).toISOString(),
+            lat: assetIsVideo ? null : (assetLocation?.latitude ?? location?.latitude ?? null),
+            lon: assetIsVideo ? null : (assetLocation?.longitude ?? location?.longitude ?? null),
+            file_name: fileName, width: asset.width ?? null, height: asset.height ?? null,
+            file_size: arrayBuffer.byteLength,
+            // media_type omitido — la tabla no tiene esa columna en BD aún
+          });
+          if (dbErr) { lastError = 'DB: ' + (dbErr.message || JSON.stringify(dbErr)); failed++; }
+          else { uploaded++; affectedAlbumIds.add(album.id); }
+        }
+        // Si al menos UN álbum se subió exitosamente, marcar el asset como subido
+        if (asset?.id) successfulAssetIds.push(String(asset.id));
+      } catch (e) { lastError = e?.message || String(e); failed++; }
+      setProgress(Math.round(((i + 1) / toUpload.length) * 100));
+    }
+
+    // Persistir los IDs en AsyncStorage para que no vuelvan a aparecer
+    await addUploadedAssetIds(successfulAssetIds);
+
+    if (totalOriginalBytes > 0 && totalCompressedBytes > 0)
+      setSavedBytes(totalOriginalBytes - totalCompressedBytes);
+
+    // Actualizar photo_count y notificar — batch por álbum afectado
+    const affectedAlbumIdList = [...affectedAlbumIds];
+    const uploaderName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Alguien';
+    const mySuccessNotifs = affectedAlbumIdList.map(albumId => ({
+      user_id: user.id, type: 'upload_success',
+      title: uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + ' correctamente',
+      body: albums.find(a => a.id === albumId)?.name || '', album_id: albumId, read: false,
+    }));
+    await Promise.all([
+      // a) actualizar photo_count en todos los álbumes afectados
+      ...affectedAlbumIdList.map(async albumId => {
+        const { count } = await supabase.from('photos').select('*', { count: 'exact', head: true }).eq('album_id', albumId);
+        await supabase.from('albums').update({ photo_count: count }).eq('id', albumId);
+      }),
+      // b) notificación de éxito al propio usuario (batch)
+      mySuccessNotifs.length > 0
+        ? supabase.from('notifications').insert(mySuccessNotifs)
+        : Promise.resolve(),
+    ]);
+    // c) notificar colaboradores de todos los álbumes (batch de tokens por álbum)
+    let allCollabs = [];
+    if (affectedAlbumIdList.length > 0) {
+      const { data } = await supabase
+        .from('album_collaborators')
+        .select('user_id, album_id')
+        .in('album_id', affectedAlbumIdList)
+        .neq('user_id', user.id);
+      allCollabs = data || [];
+    }
+    if (allCollabs?.length > 0) {
+      const pushTitle = uploaderName + ' subió ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '');
+      const collabNotifs = allCollabs.map(c => {
+        const album = albums.find(a => a.id === c.album_id);
+        return { user_id: c.user_id, type: 'new_photo', title: pushTitle, body: 'Album: ' + (album?.name || ''), album_id: c.album_id, read: false };
+      });
+      const pushMessages = allCollabs.map(c => {
+        const album = albums.find(a => a.id === c.album_id);
+        return {
+          userId: c.user_id,
+          title: pushTitle,
+          body: album?.name || '',
+          data: { album_id: c.album_id, album_name: album?.name || '', album_emoji: album?.emoji },
+        };
+      });
+      await Promise.all([
+        supabase.from('notifications').insert(collabNotifs),
+        sendPushBatch(pushMessages),
+      ]);
+    }
+
+    setUploading(false);
+    setAutoUploadActive(false);
+    const savingsStr = (totalOriginalBytes > 0 && totalCompressedBytes > 0 && totalOriginalBytes > totalCompressedBytes)
+      ? ' · ahorrado ' + formatBytes(totalOriginalBytes - totalCompressedBytes) : '';
+    if (uploaded > 0 && failed === 0)
+      setUploadStatus('✓ ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + savingsStr);
+    else if (uploaded > 0)
+      setUploadStatus('✓ ' + uploaded + ' subidas' + savingsStr + (failed > 0 ? ' · ' + failed + ' fallaron' : ''));
+    else
+      setUploadStatus('Error al subir.' + (lastError ? ' (' + lastError + ')' : ' Verifica tu conexión.'));
   };
 
   const startAutoUpload = async () => {
@@ -1456,15 +3752,24 @@ function UploadScreen() {
       setUploadStatus('No hay ningun album activo en tu zona y horario actual.');
       return;
     }
-    const now = new Date();
-    const inTime = now >= activeAlbum.startDate && now <= activeAlbum.endDate;
-    if (useTime && !inTime) {
-      setUploadStatus('El album "' + activeAlbum.name + '" esta fuera de su horario.');
-      return;
+
+    // En modo manual se saltan los filtros de zona y fecha
+    if (!manualAlbumId) {
+      const now = new Date();
+      // Respetar dateFilter: si el álbum no tiene límite de tiempo, siempre está "en horario"
+      const inTime = !activeAlbum.dateFilter || !activeAlbum.startDate || !activeAlbum.endDate
+        ? true
+        : (now >= new Date(activeAlbum.startDate) && now <= new Date(activeAlbum.endDate));
+      if (useTime && !inTime) {
+        setUploadStatus('El album "' + activeAlbum.name + '" esta fuera de su horario.');
+        return;
+      }
     }
 
-    // Filtrar fotos que cumplen el rango de fechas
-    const candidates = recentPhotos.filter(a => passesDateFilter(a, activeAlbum));
+    // En modo manual se suben todas las fotos recientes; en automático se filtra por fecha
+    const candidates = manualAlbumId
+      ? recentPhotos
+      : recentPhotos.filter(a => passesDateFilter(a, activeAlbum));
     if (candidates.length === 0) {
       setUploadStatus('No hay fotos en el rango de fechas del album "' + activeAlbum.name + '".');
       return;
@@ -1478,36 +3783,97 @@ function UploadScreen() {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) { setUploading(false); setAutoUploadActive(false); return; }
 
+    // ── Límite de fotos por colaborador ──────────────────────────────────────
+    let effectiveCandidates = candidates;
+    if (activeAlbum.maxPhotosPerUser !== null && activeAlbum.maxPhotosPerUser !== undefined) {
+      const { count: alreadyUploaded } = await supabase
+        .from('photos')
+        .select('id', { count: 'exact', head: true })
+        .eq('album_id', activeAlbum.id)
+        .eq('uploaded_by', user.id);
+      const remaining = activeAlbum.maxPhotosPerUser - (alreadyUploaded || 0);
+      if (remaining <= 0) {
+        setUploading(false);
+        setAutoUploadActive(false);
+        setUploadStatus('Ya alcanzaste el límite de ' + activeAlbum.maxPhotosPerUser + ' foto' + (activeAlbum.maxPhotosPerUser !== 1 ? 's' : '') + ' para este álbum.');
+        return;
+      }
+      effectiveCandidates = candidates.slice(0, remaining);
+      if (effectiveCandidates.length < candidates.length) {
+        setUploadStatus('Subiendo ' + effectiveCandidates.length + ' foto' + (effectiveCandidates.length !== 1 ? 's' : '') + ' (límite del álbum)...');
+      }
+    }
+
+    try {
+      const queueCandidates = effectiveCandidates.map(asset => ({
+        id: asset.id,
+        asset,
+        targetAlbums: [activeAlbum],
+        selected: true,
+      }));
+      const { requested = 0, inserted = 0, requeued = 0 } = await enqueuePendingUploads({ userId: user.id, candidates: queueCandidates, source: 'auto' });
+      await refreshUploadQueueSummary();
+      setUploadStatus('Cola preparada: ' + requested + ' foto' + (requested !== 1 ? 's' : '') + ' (' + inserted + ' nueva' + (inserted !== 1 ? 's' : '') + ', ' + requeued + ' reactivada' + (requeued !== 1 ? 's' : '') + ').');
+      await processPendingUploadQueue();
+    } catch (e) {
+      setUploading(false);
+      setAutoUploadActive(false);
+      setUploadStatus('No se pudo preparar la cola: ' + (e?.message || String(e)));
+    }
+    return;
+
+    // Calidad efectiva: el álbum manda sobre la preferencia del usuario
+    const effectiveQuality = activeAlbum.uploadQuality || compressionQuality;
+
     let uploaded = 0;
     let skipped = 0;
     let failed = 0;
+    let lastError = '';
     let totalOriginalBytes = 0;
     let totalCompressedBytes = 0;
 
-    for (let i = 0; i < candidates.length; i++) {
-      const asset = candidates[i];
-      setUploadStatus('Procesando ' + (i + 1) + ' de ' + candidates.length + '...');
+    for (let i = 0; i < effectiveCandidates.length; i++) {
+      const asset = effectiveCandidates[i];
+      setUploadStatus('Procesando ' + (i + 1) + ' de ' + effectiveCandidates.length + '...');
       try {
-        // Obtener URI local y datos EXIF (incluyendo GPS si existe)
-        const info = await MediaLibrary.getAssetInfoAsync(asset);
-        const uri = info.localUri || info.uri;
+        // Obtener URI local y datos EXIF
+        // En Android 10+ getAssetInfoAsync puede lanzar error si falta ACCESS_MEDIA_LOCATION;
+        // en ese caso usamos los datos básicos del asset sin EXIF de ubicación.
+        let info = null;
+        let assetLocation = null;
+        try {
+          info = await MediaLibrary.getAssetInfoAsync(asset);
+          assetLocation = info?.location || null;
+        } catch (exifErr) {
+          // Sin permiso de ubicación EXIF — continuamos sin ella
+          info = { localUri: asset.uri, uri: asset.uri };
+        }
+        const uri = info.localUri || info.uri || asset.uri;
+        if (!uri) { failed++; lastError = 'No se pudo obtener la ruta de la foto.'; continue; }
 
-        // Filtro geo sobre coordenadas EXIF del asset
-        if (useGeo && info.location) {
-          if (!isInZone(info.location, activeAlbum)) { skipped++; continue; }
+        // Filtro geo sobre coordenadas EXIF del asset (solo si están disponibles)
+        if (useGeo && assetLocation) {
+          if (!isInZone(assetLocation, activeAlbum)) { skipped++; continue; }
         }
 
         // ── Comprimir imagen ──────────────────────────────────────────────────
-        setUploadStatus('Comprimiendo ' + (i + 1) + ' de ' + candidates.length + '...');
-        const compressedUri = await compressImage(uri, asset.width, compressionQuality);
+        setUploadStatus('Comprimiendo ' + (i + 1) + ' de ' + effectiveCandidates.length + '...');
+        const compressedUri = await compressImage(uri, asset.width, effectiveQuality);
 
-        // Medir tamaño original vs comprimido para mostrar ahorro
+        // Leer como ArrayBuffer via XHR (más fiable que fetch para file:// en Android)
         if (asset.fileSize) totalOriginalBytes += asset.fileSize;
-        const compressedResp = await fetch(compressedUri);
-        const blob = await compressedResp.blob();
-        totalCompressedBytes += blob.size;
+        const arrayBuffer = await readFileAsArrayBuffer(compressedUri);
 
-        setUploadStatus('Subiendo ' + (i + 1) + ' de ' + candidates.length + '...');
+        // Validar tamaño y tipo antes de subir
+        const validationError = validateImageBuffer(arrayBuffer);
+        if (validationError) {
+          lastError = validationError;
+          failed++;
+          continue;
+        }
+        totalCompressedBytes += arrayBuffer.byteLength;
+
+        setUploadStatus('Subiendo ' + (i + 1) + ' de ' + effectiveCandidates.length + '...');
 
         // Ruta en Storage — siempre .jpg tras comprimir
         const fileName = Date.now() + '_' + (asset.filename?.replace(/\.[^.]+$/, '') || 'photo') + '.jpg';
@@ -1515,10 +3881,11 @@ function UploadScreen() {
 
         const { error: storageErr } = await supabase.storage
           .from('alubum-photos')
-          .upload(storagePath, blob, { contentType: 'image/jpeg', upsert: false });
+          .upload(storagePath, arrayBuffer, { contentType: 'image/jpeg', upsert: false });
 
         if (storageErr) {
-          console.log('Storage error:', storageErr.message);
+          console.log('Storage error:', storageErr.message, storageErr);
+          lastError = storageErr.message || storageErr.error || JSON.stringify(storageErr);
           failed++;
           continue;
         }
@@ -1535,23 +3902,29 @@ function UploadScreen() {
           storage_path: storagePath,
           public_url: urlData.publicUrl,
           taken_at: new Date(asset.creationTime).toISOString(),
-          lat: info.location?.latitude ?? location?.latitude ?? null,
-          lon: info.location?.longitude ?? location?.longitude ?? null,
+          lat: assetLocation?.latitude ?? location?.latitude ?? null,
+          lon: assetLocation?.longitude ?? location?.longitude ?? null,
           file_name: fileName,
           width: asset.width ?? null,
           height: asset.height ?? null,
-          file_size: blob.size,
+          file_size: arrayBuffer.byteLength,
         });
 
-        if (dbErr) console.log('DB error:', dbErr.message);
-        else uploaded++;
+        if (dbErr) {
+          console.log('DB error:', dbErr.message, dbErr);
+          lastError = 'DB: ' + (dbErr.message || dbErr.details || JSON.stringify(dbErr));
+          failed++;
+        } else {
+          uploaded++;
+        }
 
       } catch (e) {
         console.log('Error subiendo foto ' + i + ':', e);
+        lastError = e?.message || String(e);
         failed++;
       }
 
-      setProgress(Math.round(((i + 1) / candidates.length) * 100));
+      setProgress(Math.round(((i + 1) / effectiveCandidates.length) * 100));
     }
 
     // Calcular y guardar bytes ahorrados para mostrar en UI
@@ -1600,9 +3973,8 @@ function UploadScreen() {
           read: false,
         }));
         await supabase.from('notifications').insert(notifRows);
-        for (const c of collabs) {
-          await sendPushToUser(c.user_id, pushTitle, pushBody, pushData);
-        }
+        // Batch: un solo fetch de tokens + un request a Expo
+        await sendPushToUsers(collabs.map(c => c.user_id), pushTitle, pushBody, pushData);
       }
     }
 
@@ -1617,29 +3989,108 @@ function UploadScreen() {
       setUploadStatus('✓ ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + ' a "' + activeAlbum.name + '"' + savingsStr);
     } else if (uploaded > 0) {
       setUploadStatus('✓ ' + uploaded + ' subidas' + savingsStr + (skipped > 0 ? ' · ' + skipped + ' fuera de zona' : '') + (failed > 0 ? ' · ' + failed + ' fallaron' : ''));
-    } else if (skipped === candidates.length) {
+    } else if (skipped > 0 && uploaded === 0 && failed === 0) {
       setUploadStatus('Ninguna foto cumple los filtros de zona del album.');
     } else {
-      setUploadStatus('Error al subir las fotos. Verifica tu conexion.');
+      setUploadStatus('Error al subir las fotos.' + (lastError ? ' (' + lastError + ')' : ' Verifica tu conexion.'));
     }
   };
 
   React.useEffect(() => {
-    loadUserAlbums().then(list => requestPermissions(list));
-  }, []);
+    loadUserAlbums().then(list => {
+      // Modo manual: preseleccionar el álbum recibido por parámetro
+      if (manualAlbumId) {
+        const found = list.find(a => a.id === manualAlbumId);
+        if (found) {
+          setActiveAlbum(found);
+          setGeoStatus('Álbum seleccionado: ' + found.emoji + ' ' + found.name);
+        }
+      }
+      requestPermissions(list).then(async () => {
+        await refreshUploadQueueSummary();
+        processPendingUploadQueue({ silent: true });
+      });
+    });
+  }, [manualAlbumId]);
+
+  const onRefresh = async () => {
+    setRefreshing(true);
+    const list = await loadUserAlbums();
+    await requestPermissions(list);
+    await refreshUploadQueueSummary();
+    setRefreshing(false);
+  };
 
   return (
-    <ScrollView style={styles.container}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.brand} colors={[C.brand]} />}
+    >
       <View style={styles.uploadHeader}>
-        <Text style={styles.uploadTitle}>Subida automatica</Text>
+        <Text style={styles.uploadTitle}>{manualAlbumId ? 'Subida manual' : 'Subida automatica'}</Text>
+        {manualAlbumId && activeAlbum && (
+          <Text style={{fontSize: 13, color: C.textFaint, fontFamily: F.regular, marginTop: 2}}>
+            {activeAlbum.emoji} {activeAlbum.name}
+          </Text>
+        )}
       </View>
 
+      {/* ── Banner de diagnóstico de permisos ────────────────────────────── */}
+      {mediaAccessLevel === 'limited' && (
+        <View style={{marginHorizontal: 20, marginBottom: 12, backgroundColor: '#FFF4E5', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#FFB300'}}>
+          <Text style={{fontSize: 14, fontFamily: F.bold, color: '#7C5D00', marginBottom: 6}}>
+            ⚠️ Acceso limitado a tus fotos
+          </Text>
+          <Text style={{fontSize: 12, color: '#7C5D00', fontFamily: F.regular, marginBottom: 10, lineHeight: 17}}>
+            Tienes habilitado solo el modo <Text style={{fontFamily: F.bold}}>"Acceso a fotos seleccionadas"</Text>. Para detectar automáticamente las fotos de tu cámara y filtrarlas por zona, necesitas dar acceso completo:{'\n\n'}
+            <Text style={{fontFamily: F.semibold}}>Ajustes → Aplicaciones → alboom → Permisos → Fotos y videos → Permitir todo</Text>
+          </Text>
+          <TouchableOpacity
+            onPress={() => Linking.openSettings()}
+            style={{backgroundColor: '#FFB300', borderRadius: 8, paddingVertical: 10, alignItems: 'center'}}>
+            <Text style={{fontSize: 13, color: 'white', fontFamily: F.bold}}>Abrir ajustes de permisos</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* ── Banner: no se encontró álbum de cámara ──────────────────────── */}
+      {cameraAlbumName === null && mediaPermission === 'granted' && (
+        <View style={{marginHorizontal: 20, marginBottom: 12, backgroundColor: '#FDECEA', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: C.error}}>
+          <Text style={{fontSize: 14, fontFamily: F.bold, color: C.error, marginBottom: 6}}>
+            ❌ No detectamos tu álbum de cámara
+          </Text>
+          <Text style={{fontSize: 12, color: C.error, fontFamily: F.regular, lineHeight: 17}}>
+            alboom busca el álbum donde tu app de cámara guarda las fotos (carpeta DCIM). Toma una foto con la cámara estándar de tu teléfono y toca "↻ Actualizar".
+          </Text>
+          <TouchableOpacity onPress={loadRecentPhotos} style={{marginTop: 10, backgroundColor: C.error, borderRadius: 8, paddingVertical: 8, alignItems: 'center'}}>
+            <Text style={{fontSize: 12, color: 'white', fontFamily: F.bold}}>↻ Actualizar</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {/* ── Diagnóstico siempre visible: fotos de cámara detectadas ───────── */}
+      {cameraAlbumName && recentPhotos.length > 0 && (
+        <View style={{marginHorizontal: 20, marginBottom: 12, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: C.surface2, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
+          <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular}}>
+            📷 <Text style={{fontFamily: F.semibold, color: C.text}}>{recentPhotos.length}</Text> foto{recentPhotos.length !== 1 ? 's' : ''} de cámara · álbum "<Text style={{fontFamily: F.semibold, color: C.text}}>{cameraAlbumName}</Text>"
+          </Text>
+          <TouchableOpacity onPress={loadRecentPhotos}>
+            <Text style={{fontSize: 11, color: C.brand, fontFamily: F.semibold}}>↻</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       {activeAlbum && (
-        <View style={{marginHorizontal: 20, backgroundColor: C.successBg, borderRadius: 14, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: '#3B6D11'}}>
+        <View style={{marginHorizontal: 20, backgroundColor: C.successBg, borderRadius: 14, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: C.successDark}}>
           <Text style={{fontSize: 11, color: C.success, fontFamily: F.medium, marginBottom: 4}}>ALBUM ACTIVO DETECTADO</Text>
           <Text style={{fontSize: 18, fontFamily: F.medium, color: C.text}}>{activeAlbum.emoji} {activeAlbum.name}</Text>
-          <Text style={{fontSize: 12, color: 'rgba(0,0,0,0.4)', marginTop: 4}}>
-            {new Date() >= activeAlbum.startDate && new Date() <= activeAlbum.endDate ? '✓ Dentro de fecha y horario' : '⚠ Fuera del horario programado'}
+          <Text style={{fontSize: 12, color: C.textFaint, marginTop: 4}}>
+            {!activeAlbum.dateFilter || !activeAlbum.startDate || !activeAlbum.endDate
+              ? '✓ Sin límite de fecha'
+              : (new Date() >= new Date(activeAlbum.startDate) && new Date() <= new Date(activeAlbum.endDate)
+                  ? '✓ Dentro de fecha y horario'
+                  : '⚠ Fuera del horario programado')}
           </Text>
         </View>
       )}
@@ -1657,15 +4108,11 @@ function UploadScreen() {
         </View>
         <View style={[styles.configRow, {opacity: useTime ? 1 : 0.4}]}>
           <Text style={styles.configLabel}>Validar horario</Text>
-          <TouchableOpacity onPress={() => setUseTime(!useTime)} style={[styles.toggle, useTime && styles.toggleOn]}>
-            <View style={[styles.toggleThumb, useTime && styles.toggleThumbOn]} />
-          </TouchableOpacity>
+          <AppToggle value={useTime} onPress={() => setUseTime(!useTime)} accessibilityLabel="Validar horario" />
         </View>
         <View style={[styles.configRow, {opacity: useGeo ? 1 : 0.4}]}>
           <Text style={styles.configLabel}>Validar zona</Text>
-          <TouchableOpacity onPress={() => setUseGeo(!useGeo)} style={[styles.toggle, useGeo && styles.toggleOn]}>
-            <View style={[styles.toggleThumb, useGeo && styles.toggleThumbOn]} />
-          </TouchableOpacity>
+          <AppToggle value={useGeo} onPress={() => setUseGeo(!useGeo)} accessibilityLabel="Validar zona geográfica" />
         </View>
         {/* Selector de calidad de compresión */}
         <View style={[styles.configRow, {borderBottomWidth: 0, flexDirection: 'column', alignItems: 'flex-start', gap: 10}]}>
@@ -1688,9 +4135,9 @@ function UploadScreen() {
                 onPress={() => setCompressionQuality(opt.key)}
                 style={{
                   flex: 1, alignItems: 'center', paddingVertical: 8, borderRadius: 10,
-                  backgroundColor: compressionQuality === opt.key ? '#d4537e' : '#f2efe9',
+                  backgroundColor: compressionQuality === opt.key ? C.brand : C.surface2,
                   borderWidth: 1,
-                  borderColor: compressionQuality === opt.key ? '#d4537e' : 'transparent',
+                  borderColor: compressionQuality === opt.key ? C.brand : 'transparent',
                 }}>
                 <Text style={{
                   fontSize: 13, fontFamily: F.semibold,
@@ -1698,7 +4145,7 @@ function UploadScreen() {
                 }}>{opt.label}</Text>
                 <Text style={{
                   fontSize: 10, marginTop: 2,
-                  color: compressionQuality === opt.key ? 'rgba(255,255,255,0.75)' : 'rgba(0,0,0,0.35)',
+                  color: compressionQuality === opt.key ? 'rgba(255,255,255,0.75)' : C.textFaint,
                 }}>{opt.desc}</Text>
               </TouchableOpacity>
             ))}
@@ -1709,12 +4156,13 @@ function UploadScreen() {
       <View style={styles.geoCard}>
         <View style={styles.geoCardHeader}>
           <Text style={styles.geoCardTitle}>Mi ubicacion actual</Text>
-          <TouchableOpacity style={styles.geoCardBtn} onPress={getCurrentLocation}>
+          <TouchableOpacity style={styles.geoCardBtn} onPress={() => getCurrentLocation()}>
+
             <Text style={styles.geoCardBtnText}>Actualizar GPS</Text>
           </TouchableOpacity>
         </View>
-        <View style={[styles.geoStatusBadge, {backgroundColor: activeAlbum ? '#eaf3de' : '#f2efe9'}]}>
-          <Text style={[styles.geoStatusText, {color: activeAlbum ? '#3B6D11' : 'rgba(0,0,0,0.4)'}]}>
+        <View style={[styles.geoStatusBadge, {backgroundColor: activeAlbum ? C.successLight : C.surface2}]}>
+          <Text style={[styles.geoStatusText, {color: activeAlbum ? C.successDark : C.textFaint}]}>
             {geoStatus}
           </Text>
         </View>
@@ -1732,6 +4180,105 @@ function UploadScreen() {
         </View>
       )}
 
+      {/* Diagnóstico detallado: cuando se analizó pero no aparecieron candidatos */}
+      {diagnosticInfo && diagnosticInfo.candidates === 0 && !preparingPreview && !autoUploadActive && (
+        <View style={{marginHorizontal: 20, backgroundColor: C.surface, borderRadius: 12, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: C.border}}>
+          <Text style={{fontSize: 12, color: C.textSoft, fontFamily: F.semibold, marginBottom: 8}}>📊 Análisis de fotos</Text>
+          <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10}}>
+            <View style={{backgroundColor: C.surface2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
+              <Text style={{fontSize: 11, color: C.text}}>📷 Total: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.total}</Text></Text>
+            </View>
+            <View style={{backgroundColor: C.surface2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
+              <Text style={{fontSize: 11, color: C.text}}>📍 Con GPS: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.withGps}</Text></Text>
+            </View>
+            <View style={{backgroundColor: C.surface2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
+              <Text style={{fontSize: 11, color: C.text}}>❌ Sin GPS: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.withoutGps}</Text></Text>
+            </View>
+            {diagnosticInfo.uploaded > 0 && (
+              <View style={{backgroundColor: C.surface2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
+                <Text style={{fontSize: 11, color: C.text}}>✓ Ya subidas: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.uploaded}</Text></Text>
+              </View>
+            )}
+            {diagnosticInfo.dismissed > 0 && (
+              <View style={{backgroundColor: '#FFF3CD', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
+                <Text style={{fontSize: 11, color: '#7C5D00'}}>🚫 Descartadas: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.dismissed}</Text></Text>
+              </View>
+            )}
+            {diagnosticInfo.geoFail > 0 && (
+              <View style={{backgroundColor: '#FFEDED', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
+                <Text style={{fontSize: 11, color: C.error}}>📍 Fuera de zona: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.geoFail}</Text></Text>
+              </View>
+            )}
+            {diagnosticInfo.timeFail > 0 && (
+              <View style={{backgroundColor: '#FFEDED', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
+                <Text style={{fontSize: 11, color: C.error}}>⏰ Fuera de horario: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.timeFail}</Text></Text>
+              </View>
+            )}
+          </View>
+          {/* Acciones de recuperación */}
+          <View style={{flexDirection: 'row', gap: 8, flexWrap: 'wrap'}}>
+            {/* Botón principal: empezar de cero */}
+            <TouchableOpacity
+              onPress={async () => {
+                try {
+                  await AsyncStorage.removeItem(DISMISSED_PHOTOS_KEY);
+                  await AsyncStorage.removeItem(UPLOADED_ASSETS_KEY);
+                } catch (_) {}
+                setDiagnosticInfo(null);
+                setUploadStatus('✓ Cache limpio. Volviendo a analizar...');
+                await loadRecentPhotos();
+                prepareUploadCandidates();
+              }}
+              style={{flex: 1, minWidth: '100%', backgroundColor: C.brand, borderRadius: 8, paddingVertical: 10, alignItems: 'center'}}>
+              <Text style={{fontSize: 13, color: 'white', fontFamily: F.bold}}>🔄 Empezar de cero (limpiar cache + analizar)</Text>
+            </TouchableOpacity>
+            {diagnosticInfo.dismissed > 0 && (
+              <TouchableOpacity
+                onPress={clearDismissedPhotos}
+                style={{flex: 1, minWidth: 140, backgroundColor: C.brandLight, borderRadius: 8, paddingVertical: 8, alignItems: 'center'}}>
+                <Text style={{fontSize: 12, color: C.brand, fontFamily: F.semibold}}>↻ Restaurar descartadas</Text>
+              </TouchableOpacity>
+            )}
+            {(useGeo || useTime) && (
+              <TouchableOpacity
+                onPress={() => { setUseGeo(false); setUseTime(false); setUploadStatus('Filtros desactivados — toca "Ver fotos a subir"'); setDiagnosticInfo(null); }}
+                style={{flex: 1, minWidth: 140, backgroundColor: C.surface2, borderRadius: 8, paddingVertical: 8, alignItems: 'center'}}>
+                <Text style={{fontSize: 12, color: C.text, fontFamily: F.semibold}}>⚙ Quitar filtros</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
+
+      {queueSummary.total > 0 && (
+        <View style={{marginHorizontal: 20, backgroundColor: C.surface, borderRadius: 10, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: C.border}}>
+          <Text style={{fontSize: 12, color: C.text, fontFamily: F.semibold, textAlign: 'center'}}>
+            Cola: {queueSummary.queued} pendiente{queueSummary.queued !== 1 ? 's' : ''} · {queueSummary.retrying} reintento{queueSummary.retrying !== 1 ? 's' : ''} · {queueSummary.processing} en proceso · {queueSummary.failed} fallida{queueSummary.failed !== 1 ? 's' : ''}
+          </Text>
+          {queueSummary.lastError && (
+            <Text style={{fontSize: 11, color: C.error, textAlign: 'center', marginTop: 4}} numberOfLines={2}>
+              Ultimo error: {queueSummary.lastError}
+            </Text>
+          )}
+          {queueItems.slice(0, 4).map(item => (
+            <View key={item.id} style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 6}}>
+              <Text style={{flex: 1, fontSize: 11, color: C.textSoft}} numberOfLines={1}>
+                {item.file_name || 'Foto sin nombre'}
+              </Text>
+              <Text style={{fontSize: 11, color: item.status === 'failed' ? C.error : C.brand, fontFamily: F.semibold}}>
+                {item.status}{item.status === 'retrying' ? ' ' + item.attempt_count + '/' + item.max_attempts : ''}
+              </Text>
+            </View>
+          ))}
+          <TouchableOpacity
+            onPress={() => processPendingUploadQueue()}
+            disabled={uploading || autoUploadActive}
+            style={{alignSelf: 'center', marginTop: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: C.brandLight}}>
+            <Text style={{fontSize: 12, color: C.brand, fontFamily: F.semibold}}>Procesar cola</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
       {uploading && (
         <View style={styles.progressWrap}>
           <View style={styles.progressBg}>
@@ -1741,14 +4288,269 @@ function UploadScreen() {
         </View>
       )}
 
+      {/* Botón principal: preparar preview */}
       <TouchableOpacity
-        style={[styles.btnPrimary, {opacity: autoUploadActive ? 0.6 : 1}]}
-        onPress={startAutoUpload}
-        disabled={autoUploadActive}>
+        style={[styles.btnPrimary, {opacity: (autoUploadActive || preparingPreview) ? 0.6 : 1}]}
+        onPress={prepareUploadCandidates}
+        disabled={autoUploadActive || preparingPreview}>
         <Text style={styles.btnText}>
-          {autoUploadActive ? '⏳ Subiendo...' : '⬆ Iniciar subida automatica'}
+          {autoUploadActive ? '⏳ Subiendo...' : preparingPreview ? '🔍 Analizando fotos...' : '🔍 Ver fotos a subir'}
         </Text>
       </TouchableOpacity>
+
+      {/* Botón de mantenimiento: limpiar cache local */}
+      <TouchableOpacity
+        onPress={() => {
+          Alert.alert(
+            'Limpiar cache de fotos',
+            'Esto borrará la lista local de fotos descartadas (con ✕) y de fotos ya subidas. Las fotos del álbum en Supabase NO se borran. Útil si fotos no aparecen aunque deberían.',
+            [
+              { text: 'Cancelar', style: 'cancel' },
+              {
+                text: 'Limpiar cache',
+                style: 'destructive',
+                onPress: async () => {
+                  try {
+                    await AsyncStorage.removeItem(DISMISSED_PHOTOS_KEY);
+                    await AsyncStorage.removeItem(UPLOADED_ASSETS_KEY);
+                  } catch (_) {}
+                  setDiagnosticInfo(null);
+                  setUploadStatus('✓ Cache limpio. Toca "Ver fotos a subir" de nuevo.');
+                },
+              },
+            ]
+          );
+        }}
+        style={{marginHorizontal: 20, marginTop: 12, paddingVertical: 10, alignItems: 'center'}}>
+        <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular, textDecorationLine: 'underline'}}>
+          🗑️ Limpiar cache de fotos subidas/descartadas
+        </Text>
+      </TouchableOpacity>
+
+      {/* Modal de preview de fotos */}
+      <Modal visible={showPreview} transparent animationType="slide">
+        <View style={{flex:1, backgroundColor:'rgba(0,0,0,0.5)', justifyContent:'flex-end'}}>
+          <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '90%'}}>
+            {/* Header */}
+            <View style={{flexDirection:'row', alignItems:'center', justifyContent:'space-between', padding: 20, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: C.border}}>
+              <View>
+                <Text style={{fontSize: 18, fontFamily: F.bold, color: C.text}}>
+                  {previewCandidates.filter(c=>c.selected).length} fotos para subir
+                </Text>
+                <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginTop: 2}}>
+                  Toca una foto para quitarla de la selección
+                </Text>
+                {previewCandidates.some(c => (c.noGps || c.noMatch) && c.targetAlbums.length === 0) && (
+                  <Text style={{fontSize: 11, color: '#E08800', fontFamily: F.regular, marginTop: 4}}>
+                    📍 {previewCandidates.filter(c => (c.noGps || c.noMatch) && c.targetAlbums.length === 0).length} foto(s) sin álbum — tócalas para elegir
+                  </Text>
+                )}
+              </View>
+              <TouchableOpacity onPress={() => setShowPreview(false)} style={{padding: 6}}>
+                <Text style={{fontSize: 22, color: C.textFaint}}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            {/* Grid de fotos */}
+            <ScrollView contentContainerStyle={{flexDirection:'row', flexWrap:'wrap', padding: 12, gap: 6}}>
+              {previewCandidates.map((c, idx) => (
+                <TouchableOpacity
+                  key={c.id}
+                  onPress={() => {
+                    if (c.noGps || c.noMatch) {
+                      // Sin GPS o fuera de zona → abrir selector de álbum
+                      setAlbumPickerIdx(idx);
+                    } else {
+                      // GPS + álbum asignado → toggle selección
+                      setPreviewCandidates(prev => prev.map((p, i) => i === idx ? {...p, selected: !p.selected} : p));
+                    }
+                  }}
+                  style={{position:'relative'}}>
+                  <Image
+                    source={{uri: c.asset.uri}}
+                    style={{
+                      width: 100, height: 100, borderRadius: 10,
+                      opacity: c.selected ? 1 : 0.35,
+                      borderWidth: (c.noGps || c.noMatch) && !c.selected ? 2 : c.selected ? 2 : 0,
+                      borderColor: (c.noGps || c.noMatch) && !c.selected ? '#FFB300' : C.brand,
+                    }}
+                  />
+                  {/* Indicador de video */}
+                  {(c.asset.mediaType === 'video' || isVideoFile(c.asset.filename)) && (
+                    <View style={{position:'absolute', top:0, left:0, right:0, bottom:0, alignItems:'center', justifyContent:'center', borderRadius:10}}>
+                      <View style={{backgroundColor:'rgba(0,0,0,0.55)', borderRadius:20, width:34, height:34, alignItems:'center', justifyContent:'center'}}>
+                        <Text style={{fontSize:16}}>▶</Text>
+                      </View>
+                      {c.asset.duration > 0 && (
+                        <View style={{position:'absolute', bottom:22, right:4, backgroundColor:'rgba(0,0,0,0.7)', borderRadius:4, paddingHorizontal:3, paddingVertical:1}}>
+                          <Text style={{fontSize:8, color:'white', fontFamily:F.medium}}>
+                            {Math.floor(c.asset.duration/60)}:{String(Math.round(c.asset.duration%60)).padStart(2,'0')}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  )}
+                  {/* Álbumes destino — barra inferior */}
+                  <View style={{position:'absolute', bottom:0, left:0, right:0,
+                    borderBottomLeftRadius:10, borderBottomRightRadius:10, overflow:'hidden'}}>
+                    {c.targetAlbums.length > 0 ? (
+                      <View style={{backgroundColor:'rgba(0,0,0,0.76)', paddingHorizontal:6, paddingVertical:5}}>
+                        <Text style={{fontSize:11, color:'white', fontFamily:F.semibold, lineHeight:14}} numberOfLines={1}>
+                          {c.targetAlbums[0].emoji} {c.targetAlbums[0].name}
+                          {c.targetAlbums.length > 1 ? ` +${c.targetAlbums.length-1}` : ''}
+                        </Text>
+                      </View>
+                    ) : (!c.noGps && !c.noMatch) ? (
+                      <View style={{backgroundColor:'rgba(229,57,53,0.88)', paddingHorizontal:6, paddingVertical:5}}>
+                        <Text style={{fontSize:11, color:'white', fontFamily:F.semibold}}>Sin álbum</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  {/* Indicador GPS */}
+                  <View style={{position:'absolute', top: 4, right: 4, backgroundColor:'rgba(0,0,0,0.8)', borderRadius: 6, padding: 3}}>
+                    {c.noGps
+                      ? <Text style={{fontSize: 9, color:'#FFB300'}}>
+                          {c.inferred ? '📍 inferido' : c.targetAlbums.length > 0 ? '📍 manual' : '📍 sin GPS'}
+                        </Text>
+                      : c.noMatch
+                        ? <Text style={{fontSize: 9, color:'#FF8C00'}}>📍 fuera zona</Text>
+                        : c.gpsCoords?.latitude != null && c.gpsCoords?.longitude != null
+                          ? <Text style={{fontSize: 8, color:'#7CFC00'}} numberOfLines={2}>
+                              {'📍' + Number(c.gpsCoords.latitude).toFixed(3) + '\n' + Number(c.gpsCoords.longitude).toFixed(3)}
+                            </Text>
+                          : <Text style={{fontSize: 9, color:'#7CFC00'}}>📍 ✓</Text>
+                    }
+                  </View>
+                  {/* X para fotos con GPS auto-asignadas deseleccionadas */}
+                  {!c.selected && !c.noGps && !c.noMatch && (
+                    <View style={{position:'absolute', top:0, left:0, right:0, bottom:0, alignItems:'center', justifyContent:'center'}}>
+                      <Text style={{fontSize: 24}}>✕</Text>
+                    </View>
+                  )}
+                  {/* Overlay "elige álbum" para fotos sin GPS o fuera de zona */}
+                  {(c.noGps || c.noMatch) && c.targetAlbums.length === 0 && (
+                    <View style={{position:'absolute', top:0, left:0, right:0, bottom:0, alignItems:'center', justifyContent:'center', backgroundColor:'rgba(0,0,0,0.35)', borderRadius: 10}}>
+                      <Text style={{fontSize: 20, marginBottom: 2}}>📂</Text>
+                      <Text style={{fontSize: 10, color:'white', fontFamily: F.medium, textAlign:'center'}}>
+                        {c.noMatch ? 'Fuera de zona' : 'Sin GPS'}{'\n'}elegir álbum
+                      </Text>
+                    </View>
+                  )}
+                  {/* Botón ✕ para descartar foto permanentemente */}
+                  {(c.noGps || c.noMatch) && (
+                    <View
+                      onStartShouldSetResponder={() => true}
+                      onTouchEnd={async (e) => {
+                        e.stopPropagation?.();
+                        // Guardar en AsyncStorage para que no vuelva a aparecer
+                        try {
+                          const stored = await AsyncStorage.getItem(DISMISSED_PHOTOS_KEY);
+                          const ids = stored ? JSON.parse(stored) : [];
+                          // Limitar a 1000 IDs para no crecer indefinidamente
+                          const updated = [c.id, ...ids].slice(0, 1000);
+                          await AsyncStorage.setItem(DISMISSED_PHOTOS_KEY, JSON.stringify(updated));
+                        } catch (_) {}
+                        setPreviewCandidates(prev => prev.filter((_, i) => i !== idx));
+                      }}
+                      style={{position:'absolute', top: 4, left: 4, backgroundColor:'rgba(0,0,0,0.75)', borderRadius: 10, width: 26, height: 26, alignItems:'center', justifyContent:'center'}}>
+                      <Text style={{color:'white', fontSize: 13, lineHeight: 16}}>✕</Text>
+                    </View>
+                  )}
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            {/* Acciones */}
+            <View style={{padding: 16, gap: 10}}>
+              {previewCandidates.some(c => (c.noGps || c.noMatch) && c.targetAlbums.length === 0) && (
+                <Text style={{fontSize: 12, color:'#FFB300', textAlign:'center', fontFamily: F.regular}}>
+                  📍 {previewCandidates.filter(c => (c.noGps || c.noMatch) && c.targetAlbums.length === 0).length} foto(s) sin álbum — tócalas para elegir
+                </Text>
+              )}
+              <TouchableOpacity
+                style={[styles.btnPrimary, {marginHorizontal: 0, marginBottom: 0, opacity: previewCandidates.filter(c=>c.selected).length === 0 ? 0.4 : 1}]}
+                onPress={executeUpload}
+                disabled={previewCandidates.filter(c=>c.selected).length === 0}>
+                <Text style={styles.btnText}>
+                  ⬆ Subir {previewCandidates.filter(c=>c.selected).length} foto{previewCandidates.filter(c=>c.selected).length !== 1 ? 's' : ''}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.btnGhost, {marginHorizontal: 0, marginBottom: 0}]}
+                onPress={() => setShowPreview(false)}>
+                <Text style={styles.btnGhostText}>Cancelar</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Modal: elegir álbum para foto sin GPS o fuera de zona */}
+      <Modal visible={albumPickerIdx !== null} transparent animationType="fade">
+        <TouchableOpacity style={{flex:1, backgroundColor:'rgba(0,0,0,0.5)', justifyContent:'flex-end'}}
+          activeOpacity={1} onPress={() => setAlbumPickerIdx(null)}>
+          <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: '80%'}}>
+            <Text style={{fontSize: 16, fontFamily: F.bold, color: C.text, marginBottom: 4}}>
+              ¿A qué álbum subir esta foto?
+            </Text>
+            <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginBottom: 12}}>
+              {albumPickerIdx !== null && previewCandidates[albumPickerIdx]?.noMatch
+                ? 'El GPS de esta foto no coincide con ninguna zona. Elige el álbum manualmente.'
+                : 'Esta foto no tiene GPS. Elige el álbum manualmente.'}
+            </Text>
+            {/* Acceso rápido: álbum donde estás ahora */}
+            {activeAlbum && (
+              <TouchableOpacity
+                onPress={() => {
+                  setPreviewCandidates(prev => prev.map((p, i) =>
+                    i === albumPickerIdx
+                      ? { ...p, targetAlbums: [activeAlbum], selected: true, inferred: true }
+                      : p
+                  ));
+                  setAlbumPickerIdx(null);
+                }}
+                style={{flexDirection:'row', alignItems:'center', gap: 12, paddingVertical: 14,
+                  marginBottom: 8, borderRadius: 12,
+                  backgroundColor: C.brandLight, paddingHorizontal: 12}}>
+                <Text style={{fontSize: 28}}>{activeAlbum.emoji}</Text>
+                <View style={{flex:1}}>
+                  <Text style={{fontSize: 13, color: C.brand, fontFamily: F.semibold}}>📍 Estás aquí ahora</Text>
+                  <Text style={{fontSize: 15, fontFamily: F.bold, color: C.text}}>{activeAlbum.name}</Text>
+                </View>
+                <Text style={{fontSize: 20, color: C.brand}}>›</Text>
+              </TouchableOpacity>
+            )}
+            <ScrollView style={{maxHeight: 280}}>
+              {albums.filter(a => a.isActive !== false && a.id !== activeAlbum?.id).map(album => (
+                <TouchableOpacity
+                  key={album.id}
+                  onPress={() => {
+                    setPreviewCandidates(prev => prev.map((p, i) =>
+                      i === albumPickerIdx
+                        ? { ...p, targetAlbums: [album], selected: true }
+                        : p
+                    ));
+                    setAlbumPickerIdx(null);
+                  }}
+                  style={{flexDirection:'row', alignItems:'center', gap: 12, paddingVertical: 14,
+                    borderBottomWidth: 1, borderBottomColor: C.border}}>
+                  <Text style={{fontSize: 28}}>{album.emoji}</Text>
+                  <View style={{flex:1}}>
+                    <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text}}>{album.name}</Text>
+                    <Text style={{fontSize: 12, color: C.textFaint}}>{album.photos} foto{album.photos !== 1 ? 's' : ''}</Text>
+                  </View>
+                  <Text style={{fontSize: 20, color: C.brand}}>›</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+            <TouchableOpacity
+              onPress={() => setAlbumPickerIdx(null)}
+              style={{marginTop: 12, paddingVertical: 12, alignItems:'center'}}>
+              <Text style={{color: C.textFaint, fontFamily: F.medium}}>Cancelar (no subir esta foto)</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
 
       {recentPhotos.length > 0 && (
         <>
@@ -1769,7 +4571,7 @@ function UploadScreen() {
                     }}
                   />
                   {activeAlbum && passes && (
-                    <View style={{position: 'absolute', top: 4, right: 4, backgroundColor: '#3B6D11', borderRadius: 8, width: 16, height: 16, alignItems: 'center', justifyContent: 'center'}}>
+                    <View style={{position: 'absolute', top: 4, right: 4, backgroundColor: C.successDark, borderRadius: 8, width: 16, height: 16, alignItems: 'center', justifyContent: 'center'}}>
                       <Text style={{fontSize: 9, color: 'white'}}>✓</Text>
                     </View>
                   )}
@@ -1778,7 +4580,7 @@ function UploadScreen() {
             })}
           </ScrollView>
           {activeAlbum && (
-            <Text style={{fontSize: 11, color: 'rgba(0,0,0,0.4)', textAlign: 'center', marginBottom: 20}}>
+            <Text style={{fontSize: 11, color: C.textFaint, textAlign: 'center', marginBottom: 20}}>
               {recentPhotos.filter(a => passesDateFilter(a, activeAlbum)).length} fotos cumplen el filtro de fechas
             </Text>
           )}
@@ -1788,10 +4590,19 @@ function UploadScreen() {
   );
 }
 
-function PlansScreen() {
+function PlansScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
+  const PAYMENT_URL_PERSONAL = 'https://alboom.app/planes/personal';
+  const CONTACT_URL = 'mailto:ventas@alboom.app?subject=Plan%20Business%20alboom';
   return (
     <ScrollView style={styles.container}>
-      <Text style={styles.plansTitle}>Planes</Text>
+      <View style={styles.detailHeader}>
+        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+          <Text style={styles.backText}>Volver</Text>
+        </TouchableOpacity>
+        <Text style={styles.detailTitle}>Planes</Text>
+      </View>
       <View style={styles.planCard}>
         <Text style={styles.planTier}>Free</Text>
         <Text style={styles.planPrice}>$0</Text>
@@ -1803,54 +4614,449 @@ function PlansScreen() {
         <Text style={styles.planTier}>Personal</Text>
         <Text style={styles.planPrice}>$4.990</Text>
         <Text style={styles.planDesc}>50 GB Ilimitados Poligono Offline</Text>
-        <TouchableOpacity style={styles.btnPrimary}><Text style={styles.btnText}>Comenzar ahora</Text></TouchableOpacity>
+        <TouchableOpacity style={styles.btnPrimary} onPress={() => Linking.openURL(PAYMENT_URL_PERSONAL)}><Text style={styles.btnText}>Comenzar ahora</Text></TouchableOpacity>
       </View>
       <View style={styles.planCard}>
         <Text style={styles.planTier}>Business</Text>
         <Text style={styles.planPrice}>$19.990</Text>
         <Text style={styles.planDesc}>500 GB Backoffice Branding propio</Text>
-        <TouchableOpacity style={styles.btnGhost}><Text style={styles.btnGhostText}>Contactar ventas</Text></TouchableOpacity>
+        <TouchableOpacity style={styles.btnGhost} onPress={() => Linking.openURL(CONTACT_URL)}><Text style={styles.btnGhostText}>Contactar ventas</Text></TouchableOpacity>
       </View>
     </ScrollView>
   );
 }
 
+function PrivacyScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
+  const sections = [
+    {
+      title: 'Datos que recopilamos',
+      body: 'Recopilamos tu dirección de email, nombre y las fotos que subes voluntariamente a los álbumes. También almacenamos metadatos de las fotos como fecha, hora y coordenadas GPS cuando están disponibles.',
+    },
+    {
+      title: 'Cómo usamos tus datos',
+      body: 'Tus datos se usan exclusivamente para ofrecerte el servicio de álbumes compartidos. No vendemos ni compartimos tu información con terceros con fines comerciales.',
+    },
+    {
+      title: 'Almacenamiento',
+      body: 'Las fotos se almacenan de forma segura en servidores de Supabase Storage. Solo tú y los colaboradores del álbum pueden ver las fotos compartidas en él.',
+    },
+    {
+      title: 'Eliminación de datos',
+      body: 'Puedes eliminar tus álbumes y fotos en cualquier momento desde la app. Para eliminar tu cuenta y todos tus datos, contáctanos a soporte@alboom.app.',
+    },
+    {
+      title: 'Contacto',
+      body: 'Si tienes preguntas sobre tu privacidad, escríbenos a privacidad@alboom.app. Respondemos dentro de 48 horas hábiles.',
+    },
+  ];
+
+  return (
+    <ScrollView style={styles.container}>
+      <View style={styles.detailHeader}>
+        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+          <Text style={styles.backText}>Volver</Text>
+        </TouchableOpacity>
+        <Text style={styles.detailTitle}>Privacidad</Text>
+        <Text style={styles.detailMeta}>Última actualización: enero 2025</Text>
+      </View>
+      {sections.map((s, i) => (
+        <View key={i} style={[styles.newAlbumSection, {marginBottom: 4}]}>
+          <Text style={[styles.newAlbumLabel, {marginBottom: 6}]}>{s.title}</Text>
+          <Text style={{fontSize: 14, color: C.text, fontFamily: F.regular, lineHeight: 22}}>
+            {s.body}
+          </Text>
+        </View>
+      ))}
+      <TouchableOpacity
+        style={[styles.btnGhost, {marginHorizontal: 20, marginTop: 8, marginBottom: 40}]}
+        onPress={() => Linking.openURL('mailto:privacidad@alboom.app')}>
+        <Text style={styles.btnGhostText}>✉️ Contactar sobre privacidad</Text>
+      </TouchableOpacity>
+    </ScrollView>
+  );
+}
+
+function HelpScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
+  const [openIndex, setOpenIndex] = React.useState(null);
+
+  const faqs = [
+    {
+      q: '¿Cómo funciona la subida automática?',
+      a: 'Cuando abres la app y estás dentro de la zona geográfica del álbum, las fotos tomadas en ese periodo se suben automáticamente. Debes tener activado el permiso de ubicación y galería.',
+    },
+    {
+      q: '¿Cómo creo un álbum?',
+      a: 'Ve a la pestaña "Inicio" y presiona "+ Crear nuevo album". Configura el nombre, zona (radio o polígono), fechas y permisos. Los colaboradores que invites podrán subir fotos automáticamente.',
+    },
+    {
+      q: '¿Cómo invito a alguien a mi álbum?',
+      a: 'Abre el álbum y toca el botón "+" en la sección de colaboradores, o ve a "Compartir link". Puedes buscar por nombre/email, seleccionar desde tus contactos, o enviar el enlace por WhatsApp.',
+    },
+    {
+      q: '¿Puedo eliminar fotos?',
+      a: 'Sí. Abre la foto y toca el botón "🗑️ Eliminar". Solo puedes eliminar tus propias fotos, salvo que seas el anfitrión del álbum, en cuyo caso puedes eliminar cualquier foto.',
+    },
+    {
+      q: '¿Qué pasa si desactivo la subida automática?',
+      a: 'Las fotos no se subirán automáticamente. Puedes subir fotos manualmente entrando al álbum y tocando "📤 Subir fotos manualmente".',
+    },
+    {
+      q: '¿Cuánto almacenamiento tengo en el plan Free?',
+      a: 'El plan Free incluye 5 GB de almacenamiento y hasta 3 álbumes activos. Si necesitas más, puedes ampliar a un plan de pago desde tu perfil.',
+    },
+    {
+      q: '¿Cómo elimino mi cuenta?',
+      a: 'Para eliminar tu cuenta y todos tus datos, escríbenos a soporte@alboom.app indicando el email de tu cuenta. Procesamos las solicitudes dentro de 5 días hábiles.',
+    },
+  ];
+
+  return (
+    <ScrollView style={styles.container}>
+      <View style={styles.detailHeader}>
+        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
+          <Text style={styles.backText}>Volver</Text>
+        </TouchableOpacity>
+        <Text style={styles.detailTitle}>Ayuda</Text>
+        <Text style={styles.detailMeta}>Preguntas frecuentes</Text>
+      </View>
+
+      <View style={{marginHorizontal: 20, marginBottom: 8}}>
+        {faqs.map((item, i) => (
+          <TouchableOpacity
+            key={i}
+            onPress={() => setOpenIndex(openIndex === i ? null : i)}
+            style={{
+              borderBottomWidth: 1,
+              borderColor: C.border,
+              paddingVertical: 14,
+            }}>
+            <View style={{flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center'}}>
+              <Text style={{flex: 1, fontSize: 14, fontFamily: F.medium, color: C.text, paddingRight: 12}}>
+                {item.q}
+              </Text>
+              <Text style={{fontSize: 18, color: C.brand}}>{openIndex === i ? '−' : '+'}</Text>
+            </View>
+            {openIndex === i && (
+              <Text style={{fontSize: 13, color: C.textFaint, fontFamily: F.regular, lineHeight: 20, marginTop: 8}}>
+                {item.a}
+              </Text>
+            )}
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      <View style={[styles.newAlbumSection, {marginTop: 8}]}>
+        <Text style={[styles.newAlbumLabel, {marginBottom: 10}]}>¿No encontraste lo que buscas?</Text>
+        <TouchableOpacity
+          style={[styles.btnPrimary, {marginHorizontal: 0}]}
+          onPress={() => Linking.openURL('mailto:soporte@alboom.app')}>
+          <Text style={styles.btnText}>✉️ Escribir al soporte</Text>
+        </TouchableOpacity>
+      </View>
+      <View style={{height: 40}} />
+    </ScrollView>
+  );
+}
+
 function PhotoDetailScreen({ route, navigation }) {
-  const { photo, emoji } = route.params; // soporta ambos formatos
+  const C = useC();
+  const styles = useStyles();
+  const { photo: initialPhoto, photos: allPhotos, initialIndex: startIndex = 0, emoji } = route.params;
+  // Lista de fotos: si viene del álbum usa el array completo; si viene de otro lado usa solo esa foto
+  const photosList = React.useMemo(
+    () => (allPhotos && allPhotos.length > 0 ? allPhotos : [initialPhoto]),
+    []
+  );
+
+  const [currentIndex, setCurrentIndex] = React.useState(startIndex);
+  const currentPhoto = photosList[currentIndex] ?? photosList[0];
+
   const [comment, setComment] = React.useState('');
   const [userInitials, setUserInitials] = React.useState('??');
   const [comments, setComments] = React.useState([]);
   const [sendingComment, setSendingComment] = React.useState(false);
+  const [currentUserId, setCurrentUserId] = React.useState(null);
+  const [albumOwnerId, setAlbumOwnerId] = React.useState(null);
+  const [deleting, setDeleting] = React.useState(false);
+  const [reactions, setReactions] = React.useState({ '❤️': 0, '🔥': 0, '😂': 0, '😍': 0 });
+  const [myReaction, setMyReaction] = React.useState(null);
+  const [showReactionPicker, setShowReactionPicker] = React.useState(false);
+  // Animación de feedback al reaccionar
+  const likeScaleAnim = React.useRef(new Animated.Value(1)).current;
+  const triggerLikeAnimation = () => {
+    Animated.sequence([
+      Animated.spring(likeScaleAnim, { toValue: 1.5, useNativeDriver: true, speed: 50, bounciness: 14 }),
+      Animated.spring(likeScaleAnim, { toValue: 1,   useNativeDriver: true, speed: 24, bounciness: 6 }),
+    ]).start();
+  };
+  const [savingPhoto, setSavingPhoto] = React.useState(false);
+  const [albumName, setAlbumName] = React.useState('');
+  const [uploaderProfiles, setUploaderProfiles] = React.useState({}); // { userId: { full_name, email } }
+  const [albumCollaborators, setAlbumCollaborators] = React.useState([]); // [{ id, name, initials }]
+  const [showMentionPicker, setShowMentionPicker] = React.useState(false);
+  const [mentionSearch, setMentionSearch] = React.useState('');
+  // ── Editar / eliminar comentarios ─────────────────────────────────────────
+  const [commentMenuTarget, setCommentMenuTarget] = React.useState(null); // el comentario seleccionado
+  const [editingComment, setEditingComment] = React.useState(null);       // {id, text} o null
+  const scrollViewRef = React.useRef(null);
+  const commentInputRef = React.useRef(null);
+  const flatListRef = React.useRef(null);
+  const { width: SCREEN_W } = require('react-native').Dimensions.get('window');
 
+  // Carga usuario, datos del álbum y perfiles de todos los uploaders (una sola vez)
   React.useEffect(() => {
-    supabase.auth.getUser().then(({ data: { user } }) => {
+    (async () => {
+      // Usuario y sus iniciales
+      const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        const name = user.user_metadata?.full_name;
-        const initials = name
-          ? name.trim().split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase()
-          : (user.email?.[0] ?? '?').toUpperCase();
-        setUserInitials(initials);
+        setCurrentUserId(user.id);
+        setUserInitials(getInitials(user.user_metadata?.full_name, user.email));
       }
-    });
-    if (photo?.id) loadComments();
+
+      const albumId = initialPhoto?.album_id;
+
+      // Metadatos del álbum (owner + nombre)
+      if (albumId) {
+        const { data } = await supabase
+          .from('albums').select('owner_id, name').eq('id', albumId).single();
+        if (data) { setAlbumOwnerId(data.owner_id); setAlbumName(data.name || ''); }
+      }
+
+      // Perfiles de uploaders en una sola query
+      const uploaderIds = [...new Set(photosList.map(p => p.uploaded_by).filter(Boolean))];
+      if (uploaderIds.length > 0) {
+        const { data } = await supabase
+          .from('profiles').select('id, full_name, email').in('id', uploaderIds);
+        if (data) {
+          const map = {};
+          for (const p of data) map[p.id] = p;
+          setUploaderProfiles(map);
+        }
+      }
+
+      // Colaboradores del álbum para menciones (@nombre)
+      if (albumId) {
+        const { data: collabData } = await supabase
+          .from('album_collaborators').select('user_id').eq('album_id', albumId);
+        if (collabData?.length) {
+          const ids = collabData.map(c => c.user_id);
+          const { data: profiles } = await supabase
+            .from('profiles').select('id, full_name, email').in('id', ids);
+          if (profiles) {
+            const list = profiles.map(p => {
+              const name = p.full_name || p.email?.split('@')[0] || 'Usuario';
+              return { id: p.id, name, initials: getInitials(name) };
+            });
+            setAlbumCollaborators(list);
+          }
+        }
+      }
+    })();
   }, []);
 
-  const loadComments = async () => {
+  // Recarga comentarios y likes cuando cambia la foto activa
+  React.useEffect(() => {
+    if (currentPhoto?.id) {
+      loadComments(currentPhoto.id);
+      loadReactions(currentPhoto.id);
+    }
+    setComment('');
+  }, [currentIndex]);
+
+  const loadComments = async (photoId) => {
     const { data, error } = await supabase
       .from('photo_comments')
       .select('*')
-      .eq('photo_id', photo.id)
+      .eq('photo_id', photoId)
       .order('created_at', { ascending: true });
     if (!error && data) setComments(data);
   };
 
+  const loadReactions = async (photoId) => {
+    const { data: { user } } = await supabase.auth.getUser();
+    const { data: allReactions } = await supabase
+      .from('photo_likes')
+      .select('user_id, reaction_type')
+      .eq('photo_id', photoId);
+    if (allReactions) {
+      const counts = { '❤️': 0, '🔥': 0, '😂': 0, '😍': 0 };
+      let mine = null;
+      for (const r of allReactions) {
+        const emoji = r.reaction_type || '❤️';
+        if (counts[emoji] !== undefined) counts[emoji]++;
+        if (r.user_id === user?.id) mine = emoji;
+      }
+      setReactions(counts);
+      setMyReaction(mine);
+    }
+  };
+
+  // Callback estable para onViewableItemsChanged (no puede cambiar entre renders)
+  const onViewableItemsChanged = React.useRef(({ viewableItems }) => {
+    if (viewableItems[0] != null) {
+      setCurrentIndex(viewableItems[0].index ?? 0);
+    }
+  }).current;
+  const viewabilityConfig = React.useRef({ itemVisiblePercentThreshold: 50 }).current;
+
+  const addReaction = async (emoji) => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    setShowReactionPicker(false);
+    if (myReaction === emoji) {
+      // Quitar reacción
+      await supabase.from('photo_likes').delete()
+        .eq('photo_id', currentPhoto.id).eq('user_id', user.id);
+      setMyReaction(null);
+      setReactions(prev => ({ ...prev, [emoji]: Math.max(0, prev[emoji] - 1) }));
+    } else {
+      // Cambiar o agregar reacción
+      if (myReaction) {
+        await supabase.from('photo_likes').delete()
+          .eq('photo_id', currentPhoto.id).eq('user_id', user.id);
+        setReactions(prev => ({ ...prev, [myReaction]: Math.max(0, prev[myReaction] - 1) }));
+      }
+      await supabase.from('photo_likes').insert({
+        photo_id: currentPhoto.id, user_id: user.id, reaction_type: emoji,
+      });
+      setMyReaction(emoji);
+      setReactions(prev => ({ ...prev, [emoji]: prev[emoji] + 1 }));
+      triggerLikeAnimation();
+      // Notificar colaboradores
+      if (currentPhoto.album_id) {
+        const name = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Alguien';
+        const albumLabel = albumName ? ' en ' + albumName : '';
+        const { data: collabs } = await supabase
+          .from('album_collaborators').select('user_id')
+          .eq('album_id', currentPhoto.album_id).neq('user_id', user.id);
+        if (collabs && collabs.length > 0) {
+          const notifRows = collabs.map(c => ({
+            user_id: c.user_id, type: 'like',
+            title: c.user_id === currentPhoto.uploaded_by
+              ? name + ' reaccionó ' + emoji + ' a tu foto'
+              : name + ' reaccionó ' + emoji + ' a una foto' + albumLabel,
+            body: '', album_id: currentPhoto.album_id, photo_id: currentPhoto.id, read: false,
+          }));
+          await supabase.from('notifications').insert(notifRows);
+          // Batch: distintos títulos según si el collab es el fotógrafo o no
+          const photoNotifData = { album_id: currentPhoto.album_id, photo_id: currentPhoto.id };
+          await sendPushBatch(collabs.map(c => ({
+            userId: c.user_id,
+            title: c.user_id === currentPhoto.uploaded_by
+              ? name + ' ' + emoji + ' tu foto'
+              : name + ' ' + emoji + ' una foto' + albumLabel,
+            body: '',
+            data: photoNotifData,
+          })));
+        }
+      }
+    }
+  };
+
+  const saveToGallery = async () => {
+    const uri = currentPhoto?.public_url;
+    if (!uri || savingPhoto) return;
+    setSavingPhoto(true);
+    try {
+      const { status } = await MediaLibrary.requestPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permiso requerido', 'Se necesita acceso a la galería para guardar la foto.');
+        setSavingPhoto(false);
+        return;
+      }
+      const result = await ImageManipulator.manipulateAsync(uri, [], {
+        format: ImageManipulator.SaveFormat.JPEG,
+      });
+      await MediaLibrary.saveToLibraryAsync(result.uri);
+      Alert.alert('✓ Guardada', 'La foto se guardó en tu galería.');
+    } catch (e) {
+      Alert.alert('Error', 'No se pudo guardar la foto: ' + (e.message || 'Error desconocido'));
+    }
+    setSavingPhoto(false);
+  };
+
+  const sharePhoto = async () => {
+    const uri = currentPhoto?.public_url;
+    if (!uri) return;
+    try {
+      const dateStr = currentPhoto?.taken_at
+        ? new Date(currentPhoto.taken_at).toLocaleDateString('es-CL', { day: 'numeric', month: 'long', year: 'numeric' })
+        : null;
+      const albumPart = albumName ? `del álbum "${albumName}"` : 'de alboom';
+      const datePart = dateStr ? ` · ${dateStr}` : '';
+      const deepLink = `alubum://photo/${currentPhoto.id}`;
+      const msg = `📸 Foto ${albumPart}${datePart}\n\n` +
+        `Ver en alboom: ${deepLink}\n\n` +
+        `🤖 Android: ${STORE_LINKS.android}\n` +
+        `🍎 iPhone: ${STORE_LINKS.ios}`;
+      await Share.share({
+        message: msg,
+        url: uri,        // iOS muestra la imagen adjunta
+        title: albumName ? `Foto de ${albumName}` : 'Foto de alboom',
+      });
+    } catch (e) { /* cancelado */ }
+  };
+
+  // ── Eliminar comentario propio ─────────────────────────────────────────────
+  const deleteComment = async (commentId) => {
+    const { error } = await supabase.from('photo_comments').delete().eq('id', commentId);
+    if (!error) setComments(prev => prev.filter(c => c.id !== commentId));
+    setCommentMenuTarget(null);
+  };
+
+  // ── Guardar edición de comentario ──────────────────────────────────────────
+  const saveEditComment = async () => {
+    if (!editingComment || !editingComment.text.trim()) return;
+    const newText = sanitizeText(editingComment.text, 'comment');
+    if (!newText) return;
+    const { error } = await supabase.from('photo_comments')
+      .update({ text: newText })
+      .eq('id', editingComment.id);
+    if (!error) {
+      setComments(prev => prev.map(c => c.id === editingComment.id ? { ...c, text: newText } : c));
+      setEditingComment(null);
+      setComment('');
+    }
+  };
+
+  const handleCommentChange = (text) => {
+    setComment(text);
+    const atIdx = text.lastIndexOf('@');
+    if (atIdx !== -1) {
+      const afterAt = text.slice(atIdx + 1);
+      if (!afterAt.includes(' ') && afterAt.length < 20) {
+        setMentionSearch(afterAt.toLowerCase());
+        setShowMentionPicker(true);
+        return;
+      }
+    }
+    setShowMentionPicker(false);
+  };
+
+  const insertMention = (collab) => {
+    const atIdx = comment.lastIndexOf('@');
+    const newText = comment.slice(0, atIdx) + '@' + collab.name + ' ';
+    setComment(newText);
+    setShowMentionPicker(false);
+  };
+
+  const filteredCollaborators = albumCollaborators.filter(c =>
+    c.name.toLowerCase().includes(mentionSearch)
+  );
+
   const sendComment = async () => {
-    if (!comment.trim() || !photo?.id) return;
+    if (!comment.trim() || !currentPhoto?.id) return;
+    setShowMentionPicker(false);
     setSendingComment(true);
     const { data: { user } } = await supabase.auth.getUser();
-    const commentText = comment.trim();
+    const commentText = sanitizeText(comment, 'comment');
+    if (!commentText) { setSendingComment(false); return; }
     const { error } = await supabase.from('photo_comments').insert({
-      photo_id: photo.id,
+      photo_id: currentPhoto.id,
       user_id: user.id,
       user_initials: userInitials,
       text: commentText,
@@ -1863,171 +5069,501 @@ function PhotoDetailScreen({ route, navigation }) {
         created_at: new Date().toISOString(),
       }]);
       setComment('');
-
-      // Notificar al dueño de la foto (si es distinto al comentarista)
-      if (photo.uploaded_by && photo.uploaded_by !== user.id) {
+      if (currentPhoto.album_id) {
         const commenterName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Alguien';
-        const notifTitle = commenterName + ' comentó tu foto';
-        const notifBody = '"' + commentText.slice(0, 80) + (commentText.length > 80 ? '...' : '') + '"';
-        const notifData = { album_id: photo.album_id, album_name: photo.album_name || '', album_emoji: '📸' };
-        // Notificación en DB
-        await supabase.from('notifications').insert({
-          user_id: photo.uploaded_by,
-          type: 'comment',
-          title: notifTitle,
-          body: notifBody,
-          album_id: photo.album_id || null,
-          photo_id: photo.id,
-          read: false,
-        });
-        // Push al dispositivo
-        await sendPushToUser(photo.uploaded_by, notifTitle, notifBody, notifData);
+        const shortText = '"' + commentText.slice(0, 80) + (commentText.length > 80 ? '...' : '') + '"';
+        const albumLabel = albumName ? ' en ' + albumName : '';
+        const notifData = { album_id: currentPhoto.album_id, photo_id: currentPhoto.id };
+        const { data: collabs } = await supabase
+          .from('album_collaborators')
+          .select('user_id')
+          .eq('album_id', currentPhoto.album_id)
+          .neq('user_id', user.id);
+        if (collabs && collabs.length > 0) {
+          const notifRows = collabs.map(c => ({
+            user_id: c.user_id,
+            type: 'comment',
+            title: c.user_id === currentPhoto.uploaded_by
+              ? commenterName + ' comentó tu foto'
+              : commenterName + ' comentó una foto' + albumLabel,
+            body: shortText,
+            album_id: currentPhoto.album_id,
+            photo_id: currentPhoto.id,
+            read: false,
+          }));
+          await supabase.from('notifications').insert(notifRows);
+          // Batch: distintos títulos según si el collab es el fotógrafo o no
+          await sendPushBatch(collabs.map(c => ({
+            userId: c.user_id,
+            title: c.user_id === currentPhoto.uploaded_by
+              ? commenterName + ' comentó tu foto'
+              : commenterName + ' comentó una foto' + albumLabel,
+            body: shortText,
+            data: notifData,
+          })));
+        }
+        // Notificar menciones @nombre
+        const mentionMatches = [...commentText.matchAll(/@([\wáéíóúüñÁÉÍÓÚÜÑ][\wáéíóúüñÁÉÍÓÚÜÑ\s]*)/g)];
+        for (const match of mentionMatches) {
+          const mentionedName = match[1].trim();
+          const mentioned = albumCollaborators.find(
+            c => c.name.toLowerCase() === mentionedName.toLowerCase() && c.id !== user.id
+          );
+          if (mentioned) {
+            await supabase.from('notifications').insert({
+              user_id: mentioned.id, type: 'comment',
+              title: commenterName + ' te mencionó en un comentario',
+              body: shortText, album_id: currentPhoto.album_id, photo_id: currentPhoto.id, read: false,
+            });
+            await sendPushToUser(mentioned.id, commenterName + ' te mencionó 💬', shortText, notifData);
+          }
+        }
       }
     }
     setSendingComment(false);
   };
 
-  const formatDate = (iso) => {
-    if (!iso) return '';
-    return new Date(iso).toLocaleDateString('es-CL', {
-      day: 'numeric', month: 'long', year: 'numeric',
-      hour: '2-digit', minute: '2-digit',
-    });
+  const canDelete = currentUserId && (
+    currentUserId === currentPhoto?.uploaded_by ||
+    currentUserId === albumOwnerId
+  );
+
+  const canSetCover = currentUserId && currentUserId === albumOwnerId && currentPhoto?.public_url;
+
+  const setAsCover = async () => {
+    if (!currentPhoto?.album_id || !currentPhoto?.public_url) return;
+    const { error } = await supabase
+      .from('albums')
+      .update({ cover_url: currentPhoto.public_url })
+      .eq('id', currentPhoto.album_id);
+    if (error) {
+      Alert.alert('Error', 'No se pudo actualizar la portada.');
+    } else {
+      Alert.alert('✓ Portada actualizada', 'Esta foto ahora es la portada del álbum.');
+    }
   };
 
-  const formatCommentTime = (iso) => {
-    if (!iso) return '';
-    const diff = (Date.now() - new Date(iso).getTime()) / 1000;
-    if (diff < 60) return 'Ahora';
-    if (diff < 3600) return Math.floor(diff / 60) + ' min';
-    if (diff < 86400) return Math.floor(diff / 3600) + ' h';
-    return Math.floor(diff / 86400) + ' d';
+  const deletePhoto = () => {
+    Alert.alert(
+      'Eliminar foto',
+      '¿Estás seguro? Esta acción no se puede deshacer.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Eliminar',
+          style: 'destructive',
+          onPress: async () => {
+            setDeleting(true);
+            try {
+              if (currentPhoto.storage_path) {
+                await supabase.storage.from('alubum-photos').remove([currentPhoto.storage_path]);
+              }
+              await supabase.from('photo_comments').delete().eq('photo_id', currentPhoto.id);
+              await supabase.from('notifications').delete().eq('photo_id', currentPhoto.id);
+              const { error } = await supabase.from('photos').delete().eq('id', currentPhoto.id);
+              if (error) throw error;
+              // Si quedan fotos, ir a la siguiente; si no, volver
+              if (photosList.length <= 1) {
+                navigation.goBack();
+              } else {
+                const nextIdx = currentIndex > 0 ? currentIndex - 1 : 0;
+                // Eliminar foto de la lista local no es posible (useMemo), volvemos atrás
+                navigation.goBack();
+              }
+            } catch (e) {
+              console.log('Error eliminando foto:', e);
+              Alert.alert('Error', 'No se pudo eliminar la foto. Intenta de nuevo.');
+              setDeleting(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
-  const imageUri = photo?.public_url || null;
+  // Usa fmtRelative del módulo — misma lógica, sin duplicar
 
   return (
-    <ScrollView style={styles.container} keyboardShouldPersistTaps="handled">
+    <KeyboardAvoidingView
+      style={{ flex: 1 }}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={Platform.OS === 'ios' ? 88 : 0}
+    >
+    <ScrollView
+      ref={scrollViewRef}
+      style={styles.container}
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={{ paddingBottom: 24 }}
+    >
+      {/* Header */}
       <View style={styles.detailHeader}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
           <Text style={styles.backText}>Volver</Text>
         </TouchableOpacity>
-        <Text style={styles.detailTitle}>Foto</Text>
-        {photo?.taken_at && (
-          <Text style={styles.detailMeta}>{formatDate(photo.taken_at)}</Text>
-        )}
+        <Text style={styles.detailTitle}>
+          {photosList.length > 1 ? `${currentIndex + 1} / ${photosList.length}` : 'Foto'}
+        </Text>
       </View>
 
-      {/* Imagen principal */}
-      <View style={styles.photoDetailBig}>
-        {imageUri ? (
-          <Image
-            source={{ uri: imageUri }}
-            style={{ width: '100%', height: '100%', borderRadius: 16 }}
-            resizeMode="cover"
-          />
-        ) : (
-          <Text style={styles.photoDetailEmoji}>{emoji || '📷'}</Text>
+      {/* Carrusel horizontal de fotos */}
+      <FlatList
+        ref={flatListRef}
+        data={photosList}
+        horizontal
+        pagingEnabled
+        showsHorizontalScrollIndicator={false}
+        keyExtractor={(item) => item.id}
+        initialScrollIndex={startIndex}
+        getItemLayout={(_, index) => ({ length: SCREEN_W, offset: SCREEN_W * index, index })}
+        onViewableItemsChanged={onViewableItemsChanged}
+        viewabilityConfig={viewabilityConfig}
+        windowSize={5}
+        maxToRenderPerBatch={3}
+        initialNumToRender={3}
+        removeClippedSubviews={true}
+        style={{ marginBottom: 0 }}
+        renderItem={({ item }) => (
+          <View style={{ width: SCREEN_W, height: 320, paddingHorizontal: 20 }}>
+            <View style={{ flex: 1, borderRadius: 20, overflow: 'hidden', backgroundColor: C.surface2 }}>
+              {item.public_url ? (
+                (item.media_type === 'video' || isVideoFile(item.public_url)) ? (
+                  <Video
+                    source={{ uri: item.public_url }}
+                    style={{ width: '100%', height: '100%' }}
+                    resizeMode={ResizeMode.CONTAIN}
+                    useNativeControls
+                    isLooping={false}
+                    shouldPlay={item.id === currentPhoto?.id}
+                  />
+                ) : (
+                  <Image
+                    source={{ uri: item.public_url }}
+                    style={{ width: '100%', height: '100%' }}
+                    resizeMode="cover"
+                  />
+                )
+              ) : (
+                <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ fontSize: 80 }}>{emoji || '📷'}</Text>
+                </View>
+              )}
+            </View>
+          </View>
         )}
-      </View>
+      />
 
-      {/* Metadatos */}
-      {(photo?.lat || photo?.file_name) && (
-        <View style={{marginHorizontal: 20, marginBottom: 16, gap: 4}}>
-          {photo.lat && photo.lon && (
-            <Text style={{fontSize: 12, color: 'rgba(0,0,0,0.4)'}}>
-              📍 {photo.lat.toFixed(4)}, {photo.lon.toFixed(4)}
-            </Text>
-          )}
-          {photo.file_name && (
-            <Text style={{fontSize: 12, color: 'rgba(0,0,0,0.4)'}}>
-              📄 {photo.file_name}
-              {photo.width && photo.height ? `  ·  ${photo.width}×${photo.height}` : ''}
-            </Text>
-          )}
+      {/* Indicador de puntos */}
+      {photosList.length > 1 && (
+        <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: 6, marginTop: 10, marginBottom: 4 }}>
+          {photosList.map((_, i) => (
+            <View
+              key={i}
+              style={{
+                width: i === currentIndex ? 20 : 6,
+                height: 6,
+                borderRadius: 3,
+                backgroundColor: i === currentIndex ? C.brand : 'rgba(0,0,0,0.18)',
+              }}
+            />
+          ))}
         </View>
       )}
 
+      {/* Info: uploader + fecha de captura */}
+      {currentPhoto && (() => {
+        const profile = uploaderProfiles[currentPhoto.uploaded_by];
+        const uploaderName = profile?.full_name || profile?.email?.split('@')[0] || 'Colaborador';
+        const initials = uploaderName.trim().split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
+        const takenDate = currentPhoto.taken_at
+          ? new Date(currentPhoto.taken_at).toLocaleDateString('es-CL', {
+              weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+            })
+          : null;
+        const takenTime = currentPhoto.taken_at
+          ? new Date(currentPhoto.taken_at).toLocaleTimeString('es-CL', {
+              hour: '2-digit', minute: '2-digit',
+            })
+          : null;
+        return (
+          <View style={{
+            marginHorizontal: 20, marginTop: 12, marginBottom: 4,
+            backgroundColor: C.surface, borderRadius: 14, padding: 14,
+            flexDirection: 'row', alignItems: 'center', gap: 12,
+            ...C.shadowSm,
+          }}>
+            {/* Avatar del uploader */}
+            <View style={{
+              width: 40, height: 40, borderRadius: 20,
+              backgroundColor: C.brandLight, alignItems: 'center', justifyContent: 'center',
+            }}>
+              <Text style={{ fontSize: 14, fontFamily: F.semibold, color: C.brand }}>{initials}</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 13, fontFamily: F.semibold, color: C.text }}>
+                {uploaderName}
+              </Text>
+              {takenDate && (
+                <Text style={{ fontSize: 12, color: C.textFaint, marginTop: 2, textTransform: 'capitalize' }}>
+                  📅 {takenDate} · {takenTime}
+                </Text>
+              )}
+              {currentPhoto.lat && currentPhoto.lon && (
+                <Text style={{ fontSize: 11, color: C.textFaint, marginTop: 1 }}>
+                  📍 {currentPhoto.lat.toFixed(4)}, {currentPhoto.lon.toFixed(4)}
+                </Text>
+              )}
+            </View>
+          </View>
+        );
+      })()}
+
       {/* Acciones */}
-      <View style={styles.photoDetailActions}>
-        <TouchableOpacity style={styles.photoActionBtn}>
-          <Text style={styles.photoActionEmoji}>❤️</Text>
-          <Text style={styles.photoActionText}>Me gusta</Text>
+      <View style={[styles.photoDetailActions, {marginTop: 12}]}>
+        {/* Botón de reacción: tap → ❤️/quitar, long press → picker */}
+        <TouchableOpacity
+          style={styles.photoActionBtn}
+          onPress={() => addReaction(myReaction || '❤️')}
+          onLongPress={() => setShowReactionPicker(true)}
+          delayLongPress={400}>
+          <Animated.Text style={[styles.photoActionEmoji, { transform: [{ scale: likeScaleAnim }] }]}>
+            {myReaction || '🤍'}
+          </Animated.Text>
+          <Text style={[styles.photoActionText, { color: myReaction ? C.brand : undefined }]}>
+            {Object.values(reactions).reduce((a, b) => a + b, 0) || 'Reaccionar'}
+          </Text>
         </TouchableOpacity>
-        <TouchableOpacity style={styles.photoActionBtn}>
+        <TouchableOpacity
+          style={styles.photoActionBtn}
+          onPress={() => {
+            scrollViewRef.current?.scrollToEnd({ animated: true });
+            setTimeout(() => commentInputRef.current?.focus(), 350);
+          }}>
           <Text style={styles.photoActionEmoji}>💬</Text>
-          <Text style={styles.photoActionText}>{comments.length}</Text>
+          <Text style={styles.photoActionText}>{comments.length > 0 ? comments.length : 'Comentar'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.photoActionBtn}
-          onPress={() => imageUri && Share.share({ url: imageUri, message: imageUri })}>
-          <Text style={styles.photoActionEmoji}>⬇️</Text>
-          <Text style={styles.photoActionText}>Guardar</Text>
+        <TouchableOpacity style={styles.photoActionBtn} onPress={saveToGallery} disabled={savingPhoto}>
+          <Text style={styles.photoActionEmoji}>{savingPhoto ? '⏳' : '⬇️'}</Text>
+          <Text style={styles.photoActionText}>{savingPhoto ? 'Guardando' : 'Guardar'}</Text>
         </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.photoActionBtn}
-          onPress={() => imageUri && Share.share({ message: imageUri })}>
+        <TouchableOpacity style={styles.photoActionBtn} onPress={sharePhoto}>
           <Text style={styles.photoActionEmoji}>↗️</Text>
           <Text style={styles.photoActionText}>Compartir</Text>
         </TouchableOpacity>
+        {canSetCover && (
+          <TouchableOpacity style={styles.photoActionBtn} onPress={setAsCover}>
+            <Text style={styles.photoActionEmoji}>⭐</Text>
+            <Text style={styles.photoActionText}>Portada</Text>
+          </TouchableOpacity>
+        )}
+        {canDelete && (
+          <TouchableOpacity
+            style={styles.photoActionBtn}
+            onPress={deletePhoto}
+            disabled={deleting}
+            accessibilityLabel="Eliminar foto">
+            <Text style={styles.photoActionEmoji}>{deleting ? '⏳' : '🗑️'}</Text>
+            <Text style={[styles.photoActionText, {color: C.error}]}>
+              {deleting ? '...' : 'Eliminar'}
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
+
+      {/* Badges de reacciones */}
+      {Object.entries(reactions).some(([, c]) => c > 0) && (
+        <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 20, marginBottom: 8, flexWrap: 'wrap' }}>
+          {Object.entries(reactions).filter(([, c]) => c > 0).map(([emoji, count]) => (
+            <TouchableOpacity
+              key={emoji}
+              onPress={() => addReaction(emoji)}
+              style={{
+                flexDirection: 'row', alignItems: 'center', gap: 4,
+                backgroundColor: myReaction === emoji ? C.brandLight : C.surface2,
+                borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5,
+                borderWidth: myReaction === emoji ? 1 : 0,
+                borderColor: C.brand,
+              }}>
+              <Text style={{ fontSize: 15 }}>{emoji}</Text>
+              <Text style={{ fontSize: 13, fontFamily: F.medium, color: myReaction === emoji ? C.brand : C.textSoft }}>
+                {count}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      )}
+
+      {/* Modal selector de reacciones */}
+      <Modal visible={showReactionPicker} transparent animationType="fade" onRequestClose={() => setShowReactionPicker(false)}>
+        <TouchableOpacity style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.3)' }}
+          activeOpacity={1} onPress={() => setShowReactionPicker(false)}>
+          <View style={{ flexDirection: 'row', gap: 12, backgroundColor: 'white', borderRadius: 32, paddingHorizontal: 20, paddingVertical: 14, ...C.shadow }}>
+            {['❤️', '🔥', '😂', '😍'].map(emoji => (
+              <TouchableOpacity
+                key={emoji}
+                onPress={() => addReaction(emoji)}
+                style={{ alignItems: 'center', gap: 4, transform: [{ scale: myReaction === emoji ? 1.25 : 1 }] }}>
+                <Text style={{ fontSize: 34 }}>{emoji}</Text>
+                {myReaction === emoji && (
+                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: C.brand }} />
+                )}
+              </TouchableOpacity>
+            ))}
+          </View>
+        </TouchableOpacity>
+      </Modal>
 
       {/* Comentarios */}
       <Text style={styles.sectionTitle}>Comentarios {comments.length > 0 ? `(${comments.length})` : ''}</Text>
       {comments.length === 0 && (
-        <Text style={{fontSize: 13, color: 'rgba(0,0,0,0.3)', textAlign: 'center', marginBottom: 16}}>
-          Se el primero en comentar
+        <Text style={{fontSize: 13, color: C.textFaint, textAlign: 'center', marginBottom: 16}}>
+          Sé el primero en comentar
         </Text>
       )}
-      {comments.map((c, i) => (
-        <View key={c.id ?? i} style={styles.commentItem}>
-          <View style={styles.commentAvatar}>
-            <Text style={styles.commentAvatarText}>{c.user_initials || '??'}</Text>
-          </View>
-          <View style={{flex: 1}}>
-            <View style={styles.commentBubble}>
-              <Text style={styles.commentText}>{c.text}</Text>
+      {comments.map((c, i) => {
+        const isOwn = c.user_id === currentUserId || c.user_initials === userInitials;
+        return (
+          <TouchableOpacity
+            key={c.id ?? i}
+            activeOpacity={isOwn ? 0.7 : 1}
+            onLongPress={() => isOwn && setCommentMenuTarget(c)}
+            delayLongPress={400}
+            style={styles.commentItem}>
+            <View style={styles.commentAvatar}>
+              <Text style={styles.commentAvatarText}>{c.user_initials || '??'}</Text>
             </View>
-            <Text style={styles.commentTime}>{formatCommentTime(c.created_at)}</Text>
+            <View style={{flex: 1}}>
+              <View style={[styles.commentBubble, isOwn && {borderWidth: 1, borderColor: C.brandLight}]}>
+                <Text style={styles.commentText}>{c.text}</Text>
+              </View>
+              <View style={{flexDirection: 'row', alignItems: 'center', gap: 8}}>
+                <Text style={styles.commentTime}>{fmtRelative(c.created_at)}</Text>
+                {isOwn && (
+                  <Text style={{fontSize: 10, color: C.textFaint, fontFamily: F.regular}}>
+                    Mantén presionado para editar
+                  </Text>
+                )}
+              </View>
+            </View>
+          </TouchableOpacity>
+        );
+      })}
+
+      {/* Modal de acciones del comentario propio */}
+      <Modal visible={!!commentMenuTarget} transparent animationType="fade">
+        <TouchableOpacity
+          style={{flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', alignItems: 'center'}}
+          onPress={() => setCommentMenuTarget(null)}>
+          <View style={{backgroundColor: C.surface, borderRadius: 20, paddingVertical: 8, width: 260, ...C.shadow}}>
+            <View style={{paddingHorizontal: 20, paddingVertical: 12, borderBottomWidth: 1, borderBottomColor: C.border}}>
+              <Text style={{fontSize: 13, fontFamily: F.semibold, color: C.text}} numberOfLines={2}>
+                "{commentMenuTarget?.text}"
+              </Text>
+            </View>
+            <TouchableOpacity
+              onPress={() => {
+                setEditingComment({ id: commentMenuTarget.id, text: commentMenuTarget.text });
+                setComment(commentMenuTarget.text);
+                setCommentMenuTarget(null);
+                setTimeout(() => commentInputRef.current?.focus(), 100);
+              }}
+              style={{flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingVertical: 14}}>
+              <Text style={{fontSize: 18}}>✏️</Text>
+              <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text}}>Editar comentario</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                Alert.alert('Eliminar comentario', '¿Seguro que quieres eliminar este comentario?', [
+                  { text: 'Cancelar', style: 'cancel' },
+                  { text: 'Eliminar', style: 'destructive', onPress: () => deleteComment(commentMenuTarget.id) },
+                ]);
+              }}
+              style={{flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingVertical: 14, borderTopWidth: 1, borderTopColor: C.border}}>
+              <Text style={{fontSize: 18}}>🗑️</Text>
+              <Text style={{fontSize: 15, fontFamily: F.medium, color: C.error}}>Eliminar comentario</Text>
+            </TouchableOpacity>
           </View>
+        </TouchableOpacity>
+      </Modal>
+
+      {/* Picker de menciones @usuario */}
+      {showMentionPicker && filteredCollaborators.length > 0 && (
+        <View style={{ marginHorizontal: 20, marginBottom: 6, backgroundColor: C.surface, borderRadius: 12, maxHeight: 160, overflow: 'hidden', ...C.shadowSm }}>
+          {filteredCollaborators.map(c => (
+            <TouchableOpacity
+              key={c.id}
+              onPress={() => insertMention(c)}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: C.border }}>
+              <View style={{ width: 30, height: 30, borderRadius: 15, backgroundColor: C.brandLight, alignItems: 'center', justifyContent: 'center' }}>
+                <Text style={{ fontSize: 11, fontFamily: F.semibold, color: C.brand }}>{c.initials}</Text>
+              </View>
+              <Text style={{ fontSize: 14, fontFamily: F.medium, color: C.text }}>@{c.name}</Text>
+            </TouchableOpacity>
+          ))}
         </View>
-      ))}
+      )}
+
+      {/* Indicador de modo edición */}
+      {editingComment && (
+        <View style={{
+          flexDirection: 'row', alignItems: 'center', gap: 8,
+          marginHorizontal: 20, marginBottom: 4, paddingHorizontal: 12, paddingVertical: 6,
+          backgroundColor: C.brandLight, borderRadius: 10,
+        }}>
+          <Text style={{fontSize: 12, flex: 1, fontFamily: F.medium, color: C.brand}}>
+            ✏️ Editando comentario
+          </Text>
+          <TouchableOpacity onPress={() => { setEditingComment(null); setComment(''); }}>
+            <Text style={{fontSize: 14, color: C.brand}}>✕ Cancelar</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Input comentario */}
-      <View style={[styles.commentInputRow, {marginBottom: 40}]}>
+      <View style={[styles.commentInputRow, {marginBottom: 16}]}>
         <View style={styles.commentAvatar}>
           <Text style={styles.commentAvatarText}>{userInitials}</Text>
         </View>
         <TextInput
+          ref={commentInputRef}
           style={[styles.commentInputBox, {color: C.text, paddingHorizontal: 14, fontSize: 14}]}
-          placeholder="Agregar comentario..."
-          placeholderTextColor="rgba(0,0,0,0.3)"
+          placeholder={editingComment ? 'Editar comentario...' : 'Agregar comentario... @ para mencionar'}
+          placeholderTextColor={C.textFaint}
           value={comment}
-          onChangeText={setComment}
-          onSubmitEditing={sendComment}
+          onChangeText={handleCommentChange}
+          onSubmitEditing={editingComment ? saveEditComment : sendComment}
           returnKeyType="send"
+          onFocus={() => {
+            setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 350);
+          }}
         />
         <TouchableOpacity
-          style={[styles.commentSendBtn, {opacity: comment.trim() ? 1 : 0.4}]}
-          onPress={sendComment}
-          disabled={sendingComment || !comment.trim()}>
-          <Text style={{color: 'white', fontSize: 16, fontFamily: F.medium}}>›</Text>
+          style={[styles.commentSendBtn, {opacity: comment.trim() ? 1 : 0.4,
+            backgroundColor: editingComment ? C.brandDark : C.brand}]}
+          onPress={editingComment ? saveEditComment : sendComment}
+          disabled={sendingComment || !comment.trim()}
+          accessibilityLabel={editingComment ? 'Guardar edición' : 'Enviar comentario'}>
+          <Text style={{color: 'white', fontSize: 16, fontFamily: F.medium}}>
+            {editingComment ? '✓' : '›'}
+          </Text>
         </TouchableOpacity>
       </View>
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
-// Paleta fija para avatares de colaboradores
+// Paleta fija para avatares de colaboradores — referencia tokens del design system
 const CONTRIB_COLORS = [
-  { bg: '#fbeaf0', text: '#d4537e' },
-  { bg: '#e6f1fb', text: '#185FA5' },
-  { bg: '#eaf3de', text: '#3B6D11' },
-  { bg: '#faeeda', text: '#854F0B' },
-  { bg: '#ede9fe', text: '#6D28D9' },
+  { bg: COLORS_LIGHT.brandLight,   text: COLORS_LIGHT.brand        },
+  { bg: '#E8F1FB',                 text: '#185FA5'                  },  // azul (externo)
+  { bg: COLORS_LIGHT.successLight, text: COLORS_LIGHT.successDark   },
+  { bg: COLORS_LIGHT.warnBg,       text: '#854F0B'                  },  // ámbar (externo)
+  { bg: '#EDE9FE',                 text: '#6D28D9'                  },  // violeta (externo)
 ];
 
 function AlbumStatsScreen({ route, navigation }) {
+  const C = useC();
+  const styles = useStyles();
   const { album } = route.params;
   const fadeAnim = React.useRef(new Animated.Value(0)).current;
 
@@ -2056,10 +5592,10 @@ function AlbumStatsScreen({ route, navigation }) {
 
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
 
-    // Lanzar queries en paralelo para mayor velocidad
+    // Lanzar queries en paralelo; allPhotos limitado a 1000 (evita traer álbumes gigantes completos)
     const [allPhotosRes, weekPhotosRes, lastPhotoRes] = await Promise.all([
-      supabase.from('photos').select('id, uploaded_by').eq('album_id', album.id),
-      supabase.from('photos').select('created_at').eq('album_id', album.id).gte('created_at', sevenDaysAgo),
+      supabase.from('photos').select('id, uploaded_by').eq('album_id', album.id).limit(1000),
+      supabase.from('photos').select('created_at').eq('album_id', album.id).gte('created_at', sevenDaysAgo).limit(500),
       supabase.from('photos').select('created_at').eq('album_id', album.id)
         .order('created_at', { ascending: false }).limit(1),
     ]);
@@ -2152,11 +5688,7 @@ function AlbumStatsScreen({ route, navigation }) {
     return 'Colaborador ' + (idx + 1);
   };
 
-  // Iniciales para el avatar
-  const contribInitials = (c, idx) => {
-    const name = contribDisplayName(c, idx);
-    return name.trim().split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
-  };
+  // Iniciales — usa la función global getInitials (regex /\s+/ más robusta)
 
   const maxWeek = Math.max(...weekData, 1);
 
@@ -2232,7 +5764,7 @@ function AlbumStatsScreen({ route, navigation }) {
               </View>
             </View>
             {weekPhotos === 0 && (
-              <Text style={{ textAlign: 'center', fontSize: 12, color: 'rgba(0,0,0,0.3)', marginTop: 8, paddingBottom: 4 }}>
+              <Text style={{ textAlign: 'center', fontSize: 12, color: C.textFaint, marginTop: 8, paddingBottom: 4 }}>
                 Sin actividad esta semana
               </Text>
             )}
@@ -2242,13 +5774,13 @@ function AlbumStatsScreen({ route, navigation }) {
           <View style={styles.newAlbumSection}>
             <Text style={styles.newAlbumLabel}>Top colaboradores</Text>
             {topContribs.length === 0 ? (
-              <Text style={{ color: 'rgba(0,0,0,0.3)', fontSize: 13, paddingVertical: 12, paddingHorizontal: 4 }}>
+              <Text style={{ color: C.textFaint, fontSize: 13, paddingVertical: 12, paddingHorizontal: 4 }}>
                 Aun no hay fotos subidas
               </Text>
             ) : topContribs.map((c, i) => {
               const palette = CONTRIB_COLORS[i % CONTRIB_COLORS.length];
               const displayName = contribDisplayName(c, i);
-              const initials = contribInitials(c, i);
+              const initials = getInitials(contribDisplayName(c, i));
               const maxCount = topContribs[0].count;
               return (
                 <View key={c.userId} style={styles.statsContrib}>
@@ -2289,13 +5821,13 @@ function AlbumStatsScreen({ route, navigation }) {
               <View style={styles.configRow}>
                 <Text style={styles.configLabel}>Activo desde</Text>
                 <Text style={styles.configVal}>
-                  {album.startDate?.toLocaleDateString('es-CL', { day: 'numeric', month: 'short' }) ?? '—'}
+                  {album.startDate ? new Date(album.startDate).toLocaleDateString('es-CL', { day: 'numeric', month: 'short' }) : '—'}
                 </Text>
               </View>
               <View style={styles.configRow}>
                 <Text style={styles.configLabel}>Activo hasta</Text>
                 <Text style={styles.configVal}>
-                  {album.endDate?.toLocaleDateString('es-CL', { day: 'numeric', month: 'short', year: 'numeric' }) ?? '—'}
+                  {album.endDate ? new Date(album.endDate).toLocaleDateString('es-CL', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'}
                 </Text>
               </View>
               <View style={styles.configRow}>
@@ -2321,21 +5853,35 @@ function AlbumStatsScreen({ route, navigation }) {
 }
 
 function ShareAlbumScreen({ route, navigation }) {
+  const C = useC();
+  const styles = useStyles();
   const { album } = route.params;
   const [isPublic, setIsPublic] = React.useState(album?.privacy === 'publico');
   const [savingPrivacy, setSavingPrivacy] = React.useState(false);
+  const [currentUserId, setCurrentUserId] = React.useState(null);
 
-  const inviteLink = album?.invite_link || 'alubum.app/join/' + (album?.id?.slice(0, 8) || '---');
-  const shareText = '¡Te invito al album "' + album?.name + '" en alubum!\n' + inviteLink;
+  React.useEffect(() => {
+    supabase.auth.getUser().then(({ data: { user } }) => {
+      if (user) setCurrentUserId(user.id);
+    });
+  }, []);
+
+  const inviteLink = album?.invite_link || 'alubum://join/' + (album?.id?.slice(0, 8) || '---');
+  const shareText = buildInviteMessage(album?.name || 'álbum', inviteLink);
 
   const togglePrivacy = async () => {
+    if (!currentUserId || currentUserId !== album.ownerId) {
+      Alert.alert('Sin permiso', 'Solo el dueño del álbum puede cambiar la privacidad.');
+      return;
+    }
     const newVal = !isPublic;
     setIsPublic(newVal);
     setSavingPrivacy(true);
     await supabase
       .from('albums')
       .update({ privacy: newVal ? 'publico' : 'privado' })
-      .eq('id', album.id);
+      .eq('id', album.id)
+      .eq('owner_id', currentUserId);
     setSavingPrivacy(false);
   };
 
@@ -2383,16 +5929,11 @@ function ShareAlbumScreen({ route, navigation }) {
                   : 'Solo los colaboradores invitados pueden ver las fotos'}
               </Text>
             </View>
-            <TouchableOpacity
-              onPress={togglePrivacy}
-              style={[styles.toggle, isPublic && styles.toggleOn]}
-              disabled={savingPrivacy}>
-              <View style={[styles.toggleThumb, isPublic && styles.toggleThumbOn]} />
-            </TouchableOpacity>
+            <AppToggle value={isPublic} onPress={togglePrivacy} accessibilityLabel="Álbum público" />
           </View>
         </View>
         {savingPrivacy && (
-          <Text style={{ fontSize: 12, color: 'rgba(0,0,0,0.3)', marginTop: 6, paddingHorizontal: 2 }}>
+          <Text style={{ fontSize: 12, color: C.textFaint, marginTop: 6, paddingHorizontal: 2 }}>
             Guardando...
           </Text>
         )}
@@ -2441,15 +5982,17 @@ function ShareAlbumScreen({ route, navigation }) {
         </View>
       </View>
 
-      {/* Invitar colaboradores directos */}
-      <View style={styles.newAlbumSection}>
-        <Text style={styles.newAlbumLabel}>Invitar colaboradores</Text>
-        <TouchableOpacity
-          style={[styles.btnGhost, { marginHorizontal: 0 }]}
-          onPress={() => navigation.navigate('Invite', { album })}>
-          <Text style={styles.btnGhostText}>👥 Buscar y agregar personas</Text>
-        </TouchableOpacity>
-      </View>
+      {/* Invitar colaboradores directos — solo si el anfitrión lo permite */}
+      {(album.allowCollabInvites || currentUserId === album.ownerId) && (
+        <View style={styles.newAlbumSection}>
+          <Text style={styles.newAlbumLabel}>Invitar colaboradores</Text>
+          <TouchableOpacity
+            style={[styles.btnGhost, { marginHorizontal: 0 }]}
+            onPress={() => navigation.navigate('Invite', { album })}>
+            <Text style={styles.btnGhostText}>👥 Buscar y agregar personas</Text>
+          </TouchableOpacity>
+        </View>
+      )}
 
       {/* Configuración de acceso */}
       <View style={styles.newAlbumSection}>
@@ -2469,83 +6012,268 @@ function ShareAlbumScreen({ route, navigation }) {
           </View>
         </View>
       </View>
+      {/* Código QR del álbum */}
+      {isPublic && (
+        <View style={styles.newAlbumSection}>
+          <Text style={styles.newAlbumLabel}>Código QR</Text>
+          <View style={{ alignItems: 'center', paddingVertical: 16, backgroundColor: C.surface, borderRadius: 16, ...C.shadowSm }}>
+            <Image
+              source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(inviteLink)}&bgcolor=ffffff&color=000000&qzone=2` }}
+              style={{ width: 220, height: 220, borderRadius: 10 }}
+              resizeMode="contain"
+            />
+            <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginTop: 10 }}>
+              Escanea para unirte al álbum
+            </Text>
+          </View>
+        </View>
+      )}
+
       <View style={{ height: 40 }} />
     </ScrollView>
   );
 }
 
 function EditProfileScreen({ navigation }) {
-  const [name, setName] = React.useState('Maria Vargas');
-  const [email, setEmail] = React.useState('maria@email.com');
-  const [bio, setBio] = React.useState('');
+  const C = useC();
+  const styles = useStyles();
+  const [user, setUser] = React.useState(null);
+  const [name, setName] = React.useState('');
+  const [avatarUrl, setAvatarUrl] = React.useState(null);
+  const [saving, setSaving] = React.useState(false);
+  const [uploading, setUploading] = React.useState(false);
+  const [showPasswordForm, setShowPasswordForm] = React.useState(false);
+  const [newPassword, setNewPassword] = React.useState('');
+  const [confirmPassword, setConfirmPassword] = React.useState('');
+  const [changingPassword, setChangingPassword] = React.useState(false);
+
+  React.useEffect(() => {
+    supabase.auth.getUser().then(({ data: { user } }) => {
+      if (user) {
+        setUser(user);
+        setName(user.user_metadata?.full_name || '');
+        setAvatarUrl(user.user_metadata?.avatar_url || null);
+      }
+    });
+  }, []);
+
+  const pickAvatar = async () => {
+    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (status !== 'granted') {
+      Alert.alert('Permiso denegado', 'Activa el acceso a la galería en Configuración.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.7,
+    });
+    if (result.canceled) return;
+    setUploading(true);
+    try {
+      const uri = result.assets[0].uri;
+      const arrayBuffer = await fetch(uri).then(r => r.arrayBuffer());
+      const fileName = user.id + '_avatar.jpg';
+      const { error } = await supabase.storage
+        .from('avatars')
+        .upload(fileName, arrayBuffer, { contentType: 'image/jpeg', upsert: true });
+      if (error) throw error;
+      const { data: { publicUrl } } = supabase.storage.from('avatars').getPublicUrl(fileName);
+      setAvatarUrl(publicUrl + '?t=' + Date.now()); // forzar recarga
+    } catch (e) {
+      Alert.alert('Error', 'No se pudo subir la foto: ' + e.message);
+    }
+    setUploading(false);
+  };
+
+  const saveChanges = async () => {
+    if (!name.trim()) { Alert.alert('Error', 'El nombre no puede estar vacío.'); return; }
+    setSaving(true);
+    const { error } = await supabase.auth.updateUser({
+      data: { full_name: name.trim(), avatar_url: avatarUrl || null },
+    });
+    setSaving(false);
+    if (error) {
+      Alert.alert('Error', error.message);
+    } else {
+      Alert.alert('Guardado', 'Perfil actualizado correctamente.', [
+        { text: 'OK', onPress: () => navigation.goBack() },
+      ]);
+    }
+  };
+
+  const changePassword = async () => {
+    if (newPassword.length < 6) {
+      Alert.alert('Error', 'La contraseña debe tener al menos 6 caracteres.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      Alert.alert('Error', 'Las contraseñas no coinciden.');
+      return;
+    }
+    setChangingPassword(true);
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    setChangingPassword(false);
+    if (error) {
+      Alert.alert('Error', error.message);
+    } else {
+      Alert.alert('Listo', 'Contraseña actualizada correctamente.');
+      setNewPassword(''); setConfirmPassword('');
+      setShowPasswordForm(false);
+    }
+  };
+
+  const handleDeleteAccount = () => {
+    Alert.alert(
+      'Eliminar cuenta',
+      '¿Estás seguro? Esta acción eliminará permanentemente tu cuenta, álbumes y todas tus fotos. No se puede deshacer.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        { text: 'Eliminar cuenta', style: 'destructive', onPress: async () => {
+          try {
+            const { error } = await supabase.functions.invoke('delete-account');
+            if (error) throw error;
+            await supabase.auth.signOut();
+            Alert.alert('Cuenta eliminada', 'Tu cuenta y todos tus datos han sido eliminados permanentemente.');
+          } catch (e) {
+            Alert.alert(
+              'Error',
+              'No se pudo eliminar la cuenta automáticamente.\n\nContacta a soporte@alboom.app para gestionar la eliminación manualmente.',
+              [{ text: 'OK' }]
+            );
+          }
+        }},
+      ]
+    );
+  };
 
   return (
-    <ScrollView style={styles.container}>
+    <ScrollView style={styles.container} keyboardShouldPersistTaps="handled">
       <View style={styles.detailHeader}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
           <Text style={styles.backText}>Volver</Text>
         </TouchableOpacity>
         <Text style={styles.detailTitle}>Editar perfil</Text>
       </View>
+
+      {/* Avatar */}
       <View style={styles.editAvatarWrap}>
-        <View style={styles.editAvatar}>
-          <Text style={styles.editAvatarText}>MA</Text>
-        </View>
-        <TouchableOpacity style={styles.editAvatarBtn}>
-          <Text style={styles.editAvatarBtnText}>Cambiar foto</Text>
+        <TouchableOpacity onPress={pickAvatar} disabled={uploading} style={{position: 'relative'}}>
+          {avatarUrl ? (
+            <Image
+              source={{ uri: avatarUrl }}
+              style={{width: 80, height: 80, borderRadius: 40, backgroundColor: C.surface2}}
+            />
+          ) : (
+            <View style={styles.editAvatar}>
+              <Text style={styles.editAvatarText}>{getInitials(name, user?.email)}</Text>
+            </View>
+          )}
+          <View style={{position: 'absolute', bottom: 0, right: 0, backgroundColor: C.brand,
+            borderRadius: 14, width: 28, height: 28, alignItems: 'center', justifyContent: 'center',
+            borderWidth: 2, borderColor: C.bg}}>
+            <Text style={{fontSize: 13}}>{uploading ? '⏳' : '📷'}</Text>
+          </View>
         </TouchableOpacity>
+        <Text style={{fontSize: 12, color: C.textFaint, marginTop: 8, fontFamily: F.regular}}>
+          {uploading ? 'Subiendo...' : 'Toca para cambiar'}
+        </Text>
       </View>
+
+      {/* Nombre */}
       <View style={styles.newAlbumSection}>
         <Text style={styles.newAlbumLabel}>Nombre completo</Text>
-        <View style={[styles.inputField, {backgroundColor: C.surface}]}>
-          <Text style={[styles.inputPlaceholder, {color: C.text}]}>{name}</Text>
-        </View>
+        <TextInput
+          style={styles.textInput}
+          value={name}
+          onChangeText={setName}
+          placeholder="Tu nombre"
+          placeholderTextColor={C.textFaint}
+        />
       </View>
+
+      {/* Email — solo lectura */}
       <View style={styles.newAlbumSection}>
         <Text style={styles.newAlbumLabel}>Email</Text>
-        <View style={[styles.inputField, {backgroundColor: C.surface}]}>
-          <Text style={[styles.inputPlaceholder, {color: C.text}]}>{email}</Text>
+        <View style={[styles.inputField, {backgroundColor: C.surface2}]}>
+          <Text style={{fontSize: 15, color: C.text, fontFamily: F.regular}}>{user?.email || '—'}</Text>
         </View>
+        <Text style={{fontSize: 11, color: C.textFaint, marginTop: 4, fontFamily: F.regular}}>
+          El email no se puede modificar desde la app.
+        </Text>
       </View>
-      <View style={styles.newAlbumSection}>
-        <Text style={styles.newAlbumLabel}>Bio (opcional)</Text>
-        <View style={[styles.inputField, {backgroundColor: C.surface, minHeight: 80}]}>
-          <Text style={styles.inputPlaceholder}>{bio || 'Cuentanos algo sobre ti...'}</Text>
-        </View>
-      </View>
-      <View style={styles.newAlbumSection}>
-        <Text style={styles.newAlbumLabel}>Plan actual</Text>
-        <View style={styles.configBlock}>
-          <View style={styles.configRow}>
-            <Text style={styles.configLabel}>Plan</Text>
-            <Text style={styles.configVal}>Free</Text>
+
+      {/* Guardar */}
+      <TouchableOpacity
+        style={[styles.btnPrimary, {opacity: saving ? 0.6 : 1}]}
+        onPress={saveChanges}
+        disabled={saving}>
+        <Text style={styles.btnText}>{saving ? 'Guardando...' : 'Guardar cambios'}</Text>
+      </TouchableOpacity>
+
+      {/* Seguridad */}
+      <Text style={styles.sectionTitle}>Seguridad</Text>
+      <View style={styles.configBlock}>
+
+        {/* Cambiar contraseña */}
+        <TouchableOpacity
+          style={styles.configRow}
+          onPress={() => setShowPasswordForm(v => !v)}>
+          <Text style={styles.configLabel}>Cambiar contraseña</Text>
+          <Text style={{color: C.brand, fontSize: 16}}>{showPasswordForm ? '∧' : '›'}</Text>
+        </TouchableOpacity>
+        {showPasswordForm && (
+          <View style={{paddingHorizontal: 16, paddingBottom: 16, gap: 10}}>
+            <TextInput
+              style={[styles.textInput, {marginBottom: 0}]}
+              placeholder="Nueva contraseña (mín. 6 caracteres)"
+              placeholderTextColor={C.textFaint}
+              secureTextEntry
+              value={newPassword}
+              onChangeText={setNewPassword}
+            />
+            <TextInput
+              style={[styles.textInput, {marginBottom: 0}]}
+              placeholder="Confirmar contraseña"
+              placeholderTextColor={C.textFaint}
+              secureTextEntry
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
+            />
+            <TouchableOpacity
+              style={[styles.btnPrimary, {marginHorizontal: 0, marginBottom: 0, opacity: changingPassword ? 0.6 : 1}]}
+              onPress={changePassword}
+              disabled={changingPassword}>
+              <Text style={styles.btnText}>{changingPassword ? 'Actualizando...' : 'Actualizar contraseña'}</Text>
+            </TouchableOpacity>
           </View>
-          <View style={[styles.configRow, {borderBottomWidth: 0}]}>
-            <Text style={styles.configLabel}>Almacenamiento</Text>
-            <Text style={styles.configVal}>2.1 GB / 5 GB</Text>
-          </View>
-        </View>
-        <TouchableOpacity style={[styles.btnPrimary, {marginHorizontal: 0, marginTop: 10}]}>
-          <Text style={styles.btnText}>Ampliar a Premium</Text>
+        )}
+
+        {/* 2FA */}
+        <TouchableOpacity
+          style={[styles.configRow, {borderBottomWidth: 0}]}
+          onPress={() => Alert.alert(
+            'Verificación en dos pasos',
+            'Recibirás un enlace de confirmación en ' + (user?.email || 'tu email') + ' cada vez que inicies sesión desde un nuevo dispositivo.\n\n¿Enviar enlace de verificación ahora?',
+            [
+              { text: 'Cancelar', style: 'cancel' },
+              { text: 'Enviar', onPress: async () => {
+                const { error } = await supabase.auth.signInWithOtp({ email: user?.email });
+                if (error) Alert.alert('Error', error.message);
+                else Alert.alert('Enviado', 'Revisa tu email para completar la verificación.');
+              }},
+            ]
+          )}>
+          <Text style={styles.configLabel}>Verificación en dos pasos</Text>
+          <Text style={{color: C.brand, fontSize: 16}}>›</Text>
         </TouchableOpacity>
       </View>
-      <View style={styles.newAlbumSection}>
-        <Text style={styles.newAlbumLabel}>Seguridad</Text>
-        <View style={styles.configBlock}>
-          <TouchableOpacity style={styles.configRow}>
-            <Text style={styles.configLabel}>Cambiar contrasena</Text>
-            <Text style={{color: C.brand, fontSize: 16}}>›</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]}>
-            <Text style={styles.configLabel}>Verificacion en dos pasos</Text>
-            <Text style={{color: C.brand, fontSize: 16}}>›</Text>
-          </TouchableOpacity>
-        </View>
-      </View>
-      <TouchableOpacity style={[styles.btnPrimary, {marginBottom: 20}]} onPress={() => navigation.goBack()}>
-        <Text style={styles.btnText}>Guardar cambios</Text>
-      </TouchableOpacity>
-      <TouchableOpacity style={[styles.btnGhost, {marginBottom: 40, borderColor: 'rgba(200,50,50,0.3)'}]}>
+
+      {/* Eliminar cuenta */}
+      <TouchableOpacity
+        style={[styles.btnGhost, {marginTop: 8, marginBottom: 40, borderColor: 'rgba(200,50,50,0.3)'}]}
+        onPress={handleDeleteAccount}>
         <Text style={[styles.btnGhostText, {color: 'rgba(200,50,50,0.6)'}]}>Eliminar cuenta</Text>
       </TouchableOpacity>
     </ScrollView>
@@ -2553,6 +6281,8 @@ function EditProfileScreen({ navigation }) {
 }
 
 function InviteScreen({ route, navigation }) {
+  const C = useC();
+  const styles = useStyles();
   const { album } = route.params || {};
   const [activeTab, setActiveTab] = React.useState('search'); // 'search' | 'contacts'
   const [search, setSearch] = React.useState('');
@@ -2596,11 +6326,15 @@ function InviteScreen({ route, navigation }) {
     }
     debounceRef.current = setTimeout(async () => {
       setSearching(true);
-      const q = search.trim().toLowerCase();
+      // Sanitizar: eliminar caracteres con significado especial en la sintaxis de
+      // filtros PostgREST para evitar inyección de filtros (coma divide condiciones,
+      // paréntesis agrupan, % es wildcard ilimitado, \ permite escapes).
+      const q = search.trim().toLowerCase().replace(/[,()\\%]/g, '');
+      if (q.length < 2) { setResults([]); setSearching(false); return; }
       const { data, error } = await supabase
         .from('profiles')
         .select('id, full_name, email')
-        .or('full_name.ilike.%' + q + '%,email.ilike.%' + q + '%')
+        .or(`full_name.ilike.%${q}%,email.ilike.%${q}%`)
         .neq('id', currentUserId)
         .limit(20);
       setResults(error ? [] : (data || []));
@@ -2661,11 +6395,6 @@ function InviteScreen({ route, navigation }) {
       Alert.alert('Error', 'No se pudieron cargar los contactos.');
     }
     setContactsLoading(false);
-  };
-
-  const getInitials = (name, email) => {
-    const src = name || email || '?';
-    return src.trim().split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
   };
 
   const toggleSelect = (user) => {
@@ -2742,15 +6471,15 @@ function InviteScreen({ route, navigation }) {
   };
 
   const handleCopyLink = () => {
-    const link = album?.invite_link || 'alubum.app/join/' + album?.id;
-    Share.share({ message: '¡Te invito al album "' + (album?.name || '') + '" en alubum! ' + link });
+    const link = album?.invite_link || 'alubum://join/' + album?.id;
+    Share.share({ message: buildInviteMessage(album?.name || 'álbum', link) });
     setLinkCopied(true);
     setTimeout(() => setLinkCopied(false), 2500);
   };
 
   const inviteByWhatsApp = (contact) => {
-    const link = album?.invite_link || '';
-    const msg = encodeURIComponent(`¡Hola ${contact.name}! Te invito al álbum "${album?.name}" en alubum 📸. Descarga la app y únete: ${link}`);
+    const link = album?.invite_link || 'alubum://join/' + album?.id;
+    const msg = encodeURIComponent(buildInviteMessage(album?.name || 'álbum', link));
     Linking.openURL(`whatsapp://send?text=${msg}`);
   };
 
@@ -2859,7 +6588,7 @@ function InviteScreen({ route, navigation }) {
           ) : (
             <View style={{ paddingHorizontal: 20, paddingTop: 8 }}>
               <Text style={{ fontSize: 13, color: C.textFaint }}>
-                Escribe al menos 2 caracteres para buscar usuarios en alubum
+                Escribe al menos 2 caracteres para buscar usuarios en alboom
               </Text>
             </View>
           )}
@@ -2880,7 +6609,7 @@ function InviteScreen({ route, navigation }) {
               {contactsOnApp.length > 0 && (
                 <>
                   <Text style={[styles.newAlbumLabel, { marginTop: 4 }]}>
-                    En alubum ({contactsOnApp.length})
+                    En alboom ({contactsOnApp.length})
                   </Text>
                   {contactsOnApp.map(u => <UserRow key={u.id} u={u} alreadyIn={existingIds.includes(u.id)} />)}
                 </>
@@ -2947,7 +6676,7 @@ function InviteScreen({ route, navigation }) {
           </TouchableOpacity>
         </View>
         <Text style={{ fontSize: 12, color: C.textFaint, marginTop: 6 }}>
-          Solo funciona si el destinatario tiene alubum instalado
+          Solo funciona si el destinatario tiene alboom instalado
         </Text>
       </View>
 
@@ -2968,6 +6697,8 @@ function InviteScreen({ route, navigation }) {
 }
 
 function NotifSettingsScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
   const [pushEnabled, setPushEnabled] = React.useState(true);
   const [newPhotos, setNewPhotos] = React.useState(true);
   const [comments, setComments] = React.useState(true);
@@ -3028,11 +6759,6 @@ function NotifSettingsScreen({ navigation }) {
     setTimeout(() => setSaveMsg(''), 3000);
   };
 
-  const Toggle = ({value, onPress}) => (
-    <TouchableOpacity onPress={onPress} style={[styles.toggle, value && styles.toggleOn]}>
-      <View style={[styles.toggleThumb, value && styles.toggleThumbOn]} />
-    </TouchableOpacity>
-  );
 
   return (
     <ScrollView style={styles.container}>
@@ -3051,7 +6777,7 @@ function NotifSettingsScreen({ navigation }) {
               <Text style={styles.configVal}>Notificaciones push</Text>
               <Text style={styles.notifSettingDesc}>Recibir avisos en tu telefono</Text>
             </View>
-            <Toggle value={pushEnabled} onPress={() => setPushEnabled(!pushEnabled)} />
+            <AppToggle value={pushEnabled} onPress={() => setPushEnabled(!pushEnabled)} accessibilityLabel="Activar notificaciones push" />
           </View>
         </View>
       </View>
@@ -3063,21 +6789,21 @@ function NotifSettingsScreen({ navigation }) {
               <Text style={styles.configVal}>Nuevas fotos</Text>
               <Text style={styles.notifSettingDesc}>Cuando alguien sube fotos</Text>
             </View>
-            <Toggle value={newPhotos} onPress={() => pushEnabled && setNewPhotos(!newPhotos)} />
+            <AppToggle value={newPhotos} onPress={() => pushEnabled && setNewPhotos(!newPhotos)} accessibilityLabel="Notificar nuevas fotos" />
           </View>
           <View style={styles.configRow}>
             <View style={{flex: 1}}>
               <Text style={styles.configVal}>Comentarios</Text>
               <Text style={styles.notifSettingDesc}>Cuando comentan tus fotos</Text>
             </View>
-            <Toggle value={comments} onPress={() => pushEnabled && setComments(!comments)} />
+            <AppToggle value={comments} onPress={() => pushEnabled && setComments(!comments)} accessibilityLabel="Notificar comentarios" />
           </View>
           <View style={[styles.configRow, {borderBottomWidth: 0}]}>
             <View style={{flex: 1}}>
               <Text style={styles.configVal}>Nuevos colaboradores</Text>
               <Text style={styles.notifSettingDesc}>Cuando alguien se une</Text>
             </View>
-            <Toggle value={collaborators} onPress={() => pushEnabled && setCollaborators(!collaborators)} />
+            <AppToggle value={collaborators} onPress={() => pushEnabled && setCollaborators(!collaborators)} accessibilityLabel="Notificar nuevos colaboradores" />
           </View>
         </View>
       </View>
@@ -3089,7 +6815,7 @@ function NotifSettingsScreen({ navigation }) {
               <Text style={styles.configVal}>Fotos cerca tuyo</Text>
               <Text style={styles.notifSettingDesc}>Cuando hay fotos a menos de 500 m · Premium</Text>
             </View>
-            <Toggle value={geoNearby} onPress={() => pushEnabled && setGeoNearby(!geoNearby)} />
+            <AppToggle value={geoNearby} onPress={() => pushEnabled && setGeoNearby(!geoNearby)} accessibilityLabel="Notificar fotos cercanas" />
           </View>
         </View>
       </View>
@@ -3101,21 +6827,21 @@ function NotifSettingsScreen({ navigation }) {
               <Text style={styles.configVal}>Resumen semanal</Text>
               <Text style={styles.notifSettingDesc}>Un resumen cada domingo</Text>
             </View>
-            <Toggle value={weeklySummary} onPress={() => setWeeklySummary(!weeklySummary)} />
+            <AppToggle value={weeklySummary} onPress={() => setWeeklySummary(!weeklySummary)} accessibilityLabel="Activar resumen semanal" />
           </View>
           <View style={[styles.configRow, {borderBottomWidth: 0}]}>
             <View style={{flex: 1}}>
               <Text style={styles.configVal}>Digest por email</Text>
               <Text style={styles.notifSettingDesc}>Resumen mensual por correo</Text>
             </View>
-            <Toggle value={emailDigest} onPress={() => setEmailDigest(!emailDigest)} />
+            <AppToggle value={emailDigest} onPress={() => setEmailDigest(!emailDigest)} accessibilityLabel="Activar digest por email" />
           </View>
         </View>
       </View>
       {!!saveMsg && (
         <Text style={{
           textAlign: 'center', fontSize: 13, marginBottom: 8,
-          color: saveMsg.startsWith('✓') ? '#3B6D11' : '#c0392b',
+          color: saveMsg.startsWith('✓') ? C.successDark : C.error,
         }}>{saveMsg}</Text>
       )}
       <TouchableOpacity
@@ -3129,6 +6855,9 @@ function NotifSettingsScreen({ navigation }) {
 }
 
 function SearchScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
+  const insets = useSafeAreaInsets();
   const [query, setQuery] = React.useState('');
   const [activeFilter, setActiveFilter] = React.useState('todos');
   const [allAlbums, setAllAlbums] = React.useState([]);
@@ -3136,12 +6865,20 @@ function SearchScreen({ navigation }) {
   const [loading, setLoading] = React.useState(true);
   const [searching, setSearching] = React.useState(false);
   const [recentSearches, setRecentSearches] = React.useState([]);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [currentUserId, setCurrentUserId] = React.useState(null);
   const inputRef = React.useRef(null);
 
+  React.useEffect(() => {
+    supabase.auth.getUser().then(({ data: { user } }) => setCurrentUserId(user?.id || null));
+  }, []);
+
   const filters = [
-    { id: 'todos',      label: 'Todos' },
-    { id: 'activos',    label: 'Activos' },
-    { id: 'archivados', label: 'Archivados' },
+    { id: 'todos',       label: 'Todos' },
+    { id: 'mios',        label: 'Mis álbumes' },
+    { id: 'colaborando', label: 'Colaborando' },
+    { id: 'activos',     label: 'Activos' },
+    { id: 'archivados',  label: 'Archivados' },
   ];
 
   // Carga inicial: todos los álbumes del usuario
@@ -3154,12 +6891,28 @@ function SearchScreen({ navigation }) {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
-      const { data, error } = await supabase
+      const { data: owned } = await supabase
         .from('albums')
         .select('*')
         .eq('owner_id', user.id)
         .order('created_at', { ascending: false });
-      if (!error && data) setAllAlbums(data.map(dbToAlbum));
+      const { data: collabRows } = await supabase
+        .from('album_collaborators')
+        .select('album_id')
+        .eq('user_id', user.id);
+      let collabAlbums = [];
+      if (collabRows && collabRows.length > 0) {
+        const ownedIds = new Set((owned || []).map(a => a.id));
+        const collabIds = collabRows.map(r => r.album_id).filter(id => !ownedIds.has(id));
+        if (collabIds.length > 0) {
+          const { data: albumData } = await supabase
+            .from('albums').select('*').in('id', collabIds);
+          collabAlbums = albumData || [];
+        }
+      }
+      const all = [...(owned || []), ...collabAlbums]
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      setAllAlbums(all.map(dbToAlbum));
     } catch (e) {
       console.log('Error cargando albumes en búsqueda:', e);
     }
@@ -3178,14 +6931,36 @@ function SearchScreen({ navigation }) {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
-      const { data, error } = await supabase
+      // Buscar en álbumes propios
+      const { data: owned } = await supabase
         .from('albums')
         .select('*')
         .eq('owner_id', user.id)
         .ilike('name', `%${term}%`)
         .order('created_at', { ascending: false })
         .limit(30);
-      if (!error && data) setResults(data.map(dbToAlbum));
+      // Buscar en álbumes colaborativos
+      // (query en dos pasos — .ilike/.neq sobre foreign tables es inválido en PostgREST)
+      const { data: collabRows } = await supabase
+        .from('album_collaborators')
+        .select('album_id')
+        .eq('user_id', user.id);
+      let collabAlbums = [];
+      if (collabRows && collabRows.length > 0) {
+        const ownedIds = new Set((owned || []).map(a => a.id));
+        const collabIds = collabRows.map(r => r.album_id).filter(id => !ownedIds.has(id));
+        if (collabIds.length > 0) {
+          const { data: albumData } = await supabase
+            .from('albums').select('*')
+            .in('id', collabIds)
+            .ilike('name', `%${term}%`)
+            .limit(30);
+          collabAlbums = albumData || [];
+        }
+      }
+      const all = [...(owned || []), ...collabAlbums]
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+      setResults(all.map(dbToAlbum));
     } catch (e) {
       console.log('Error en búsqueda:', e);
     }
@@ -3218,21 +6993,19 @@ function SearchScreen({ navigation }) {
   // Aplica el filtro de tab sobre la lista activa
   const applyFilter = (list) => {
     const now = new Date();
-    if (activeFilter === 'activos')    return list.filter(a => now >= a.startDate && now <= a.endDate);
-    if (activeFilter === 'archivados') return list.filter(a => now > a.endDate);
+    if (activeFilter === 'mios')        return list.filter(a => a.ownerId === currentUserId);
+    if (activeFilter === 'colaborando') return list.filter(a => a.ownerId !== currentUserId);
+    if (activeFilter === 'activos')     return list.filter(a => !a.dateFilter || !a.startDate || !a.endDate || (now >= new Date(a.startDate) && now <= new Date(a.endDate)));
+    if (activeFilter === 'archivados')  return list.filter(a => a.endDate && now > new Date(a.endDate));
     return list;
   };
 
   const displayList = applyFilter(query.trim().length > 0 ? results : allAlbums);
 
-  const formatDate = (album) => {
-    if (!album.startDate) return '';
-    return album.startDate.toLocaleDateString('es-CL', { month: 'short', year: 'numeric' });
-  };
-
   const isActive = (album) => {
     const now = new Date();
-    return now >= album.startDate && now <= album.endDate;
+    if (!album.startDate || !album.endDate) return true;
+    return now >= new Date(album.startDate) && now <= new Date(album.endDate);
   };
 
   // Resalta la parte del nombre que coincide con la búsqueda
@@ -3253,7 +7026,10 @@ function SearchScreen({ navigation }) {
     <ScrollView
       style={styles.container}
       keyboardShouldPersistTaps="handled"
-      keyboardDismissMode="on-drag">
+      keyboardDismissMode="on-drag"
+      contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await loadAllAlbums(); setRefreshing(false); }} tintColor={C.brand} colors={[C.brand]} />}
+    >
 
       <View style={styles.uploadHeader}>
         <Text style={styles.uploadTitle}>Buscar</Text>
@@ -3266,7 +7042,7 @@ function SearchScreen({ navigation }) {
           ref={inputRef}
           style={[styles.searchInputWrap, {color: C.text, flex: 1, fontSize: 15}]}
           placeholder="Buscar álbumes..."
-          placeholderTextColor="rgba(0,0,0,0.3)"
+          placeholderTextColor={C.textFaint}
           value={query}
           onChangeText={setQuery}
           onSubmitEditing={handleSubmit}
@@ -3277,7 +7053,7 @@ function SearchScreen({ navigation }) {
         />
         {query !== '' && (
           <TouchableOpacity onPress={clearQuery} hitSlop={{top:8,bottom:8,left:8,right:8}}>
-            <Text style={{fontSize: 16, color: 'rgba(0,0,0,0.3)'}}>✕</Text>
+            <Text style={{fontSize: 16, color: C.textFaint}}>✕</Text>
           </TouchableOpacity>
         )}
       </View>
@@ -3310,10 +7086,10 @@ function SearchScreen({ navigation }) {
               key={r}
               onPress={() => setQuery(r)}
               style={styles.recentSearch}>
-              <Text style={{fontSize: 16, color: 'rgba(0,0,0,0.3)'}}>🕐</Text>
+              <Text style={{fontSize: 16, color: C.textFaint}}>🕐</Text>
               <Text style={[styles.recentSearchText, {flex: 1}]}>{r}</Text>
               <TouchableOpacity onPress={() => removeRecent(r)} hitSlop={{top:8,bottom:8,left:8,right:8}}>
-                <Text style={{fontSize: 14, color: 'rgba(0,0,0,0.2)'}}>✕</Text>
+                <Text style={{fontSize: 14, color: C.textFaint}}>✕</Text>
               </TouchableOpacity>
             </TouchableOpacity>
           ))}
@@ -3350,13 +7126,13 @@ function SearchScreen({ navigation }) {
             <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text, marginBottom: 6}}>
               {query !== ''
                 ? `Sin resultados para "${query}"`
-                : activeFilter === 'activos'
-                  ? 'No hay álbumes activos ahora'
-                  : activeFilter === 'archivados'
-                    ? 'No hay álbumes archivados'
-                    : 'Aún no tienes álbumes'}
+                : activeFilter === 'mios'        ? 'No has creado álbumes aún'
+                : activeFilter === 'colaborando' ? 'No colaboras en ningún álbum'
+                : activeFilter === 'activos'     ? 'No hay álbumes activos ahora'
+                : activeFilter === 'archivados'  ? 'No hay álbumes archivados'
+                : 'Aún no tienes álbumes'}
             </Text>
-            <Text style={{fontSize: 13, color: 'rgba(0,0,0,0.4)', textAlign: 'center'}}>
+            <Text style={{fontSize: 13, color: C.textFaint, textAlign: 'center'}}>
               {query !== ''
                 ? 'Intenta con otro nombre'
                 : 'Crea tu primer álbum desde la pantalla Inicio'}
@@ -3374,7 +7150,7 @@ function SearchScreen({ navigation }) {
                 <HighlightName name={album.name} />
                 <Text style={styles.searchResultMeta}>
                   {album.photos} foto{album.photos !== 1 ? 's' : ''}
-                  {formatDate(album) ? ` · ${formatDate(album)}` : ''}
+                  {album.startDate ? ` · ${new Date(album.startDate).toLocaleDateString('es-CL', {month:'short', year:'numeric'})}` : ''}
                   {album.zone_type === 'polygon' ? ' · Polígono' : ''}
                 </Text>
               </View>
@@ -3397,31 +7173,19 @@ function SearchScreen({ navigation }) {
 }
 
 // Devuelve "5 min", "2 h", "Ayer", "lun 7 abr", etc.
-const formatRelativeTime = (isoString) => {
-  if (!isoString) return '';
-  const now = new Date();
-  const d = new Date(isoString);
-  const diffMs = now - d;
-  const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin < 1) return 'ahora';
-  if (diffMin < 60) return diffMin + ' min';
-  const diffH = Math.floor(diffMin / 60);
-  if (diffH < 24) return diffH + ' h';
-  const diffD = Math.floor(diffH / 24);
-  if (diffD === 1) return 'Ayer';
-  if (diffD < 7) return d.toLocaleDateString('es-CL', {weekday: 'short', day: 'numeric', month: 'short'});
-  return d.toLocaleDateString('es-CL', {day: 'numeric', month: 'short'});
-};
-
 const NOTIF_TYPE_META = {
-  new_photo:         { emoji: '📸', color: '#fbeaf0' },
-  comment:           { emoji: '💬', color: '#eaf3de' },
-  new_collaborator:  { emoji: '👥', color: '#e6f1fb' },
-  geo_nearby:        { emoji: '📍', color: '#faeeda' },
-  upload_success:    { emoji: '✅', color: '#edf7ed' },
+  new_photo:         { emoji: '📸', color: COLORS_LIGHT.brandLight  },
+  like:              { emoji: '❤️', color: COLORS_LIGHT.brandLight  },
+  comment:           { emoji: '💬', color: COLORS_LIGHT.successLight },
+  new_collaborator:  { emoji: '👥', color: '#E8F1FB'                },  // blue-tinted surface (externo)
+  geo_nearby:        { emoji: '📍', color: COLORS_LIGHT.warnBg      },
+  upload_success:    { emoji: '✅', color: COLORS_LIGHT.successBg   },
 };
 
 function NotificationsScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
+  const insets = useSafeAreaInsets();
   const [notifs, setNotifs] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -3449,6 +7213,7 @@ function NotificationsScreen({ navigation }) {
       .limit(60);
 
     const { data, error } = await query;
+    if (error) console.log('Error cargando notificaciones:', JSON.stringify(error));
     if (!error && data) setNotifs(data);
 
     // Marcar todas como leídas en cuanto el usuario abre la pantalla
@@ -3474,17 +7239,34 @@ function NotificationsScreen({ navigation }) {
     return notifs.filter(n => types.includes(n.type));
   }, [notifs, activeFilter]);
 
-  const handleTap = (n) => {
-    if (n.album_id) {
-      navigation.navigate('Inicio', {
-        screen: 'AlbumDetail',
-        params: { album: { id: n.album_id, name: n.body || 'Album', emoji: '📸' } },
-      });
-    }
+  const handleTap = async (n) => {
+    if (!n.album_id) return;
+    // Obtener nombre real del álbum — evitar usar n.body (texto del comentario) como nombre
+    let albumName = 'Álbum';
+    let albumEmoji = '📸';
+    try {
+      const { data: row } = await supabase
+        .from('albums')
+        .select('name, emoji')
+        .eq('id', n.album_id)
+        .maybeSingle();
+      if (row) { albumName = row.name; albumEmoji = row.emoji || '📸'; }
+    } catch (_) {}
+    navigation.navigate('Inicio', {
+      screen: 'AlbumDetail',
+      params: { album: { id: n.album_id, name: albumName, emoji: albumEmoji } },
+    });
+  };
+
+  const clearReadNotifs = async () => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    await supabase.from('notifications').delete().eq('user_id', user.id).eq('read', true);
+    setNotifs(prev => prev.filter(n => !n.read));
   };
 
   const renderNotif = ({ item: n }) => {
-    const meta = NOTIF_TYPE_META[n.type] || { emoji: '🔔', color: '#f2efe9' };
+    const meta = NOTIF_TYPE_META[n.type] || { emoji: '🔔', color: C.surface2 };
     return (
       <TouchableOpacity
         key={n.id}
@@ -3505,15 +7287,20 @@ function NotificationsScreen({ navigation }) {
           <Text style={[styles.notifTitle, !n.read && { fontFamily: F.semibold }]}>{n.title}</Text>
           {!!n.body && <Text style={styles.notifSub}>{n.body}</Text>}
         </View>
-        <Text style={styles.notifTime}>{formatRelativeTime(n.created_at)}</Text>
+        <Text style={styles.notifTime}>{fmtRelative(n.created_at)}</Text>
       </TouchableOpacity>
     );
   };
 
   return (
     <View style={styles.container}>
-      <View style={styles.uploadHeader}>
+      <View style={[styles.uploadHeader, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
         <Text style={styles.uploadTitle}>Notificaciones</Text>
+        {notifs.some(n => n.read) && (
+          <TouchableOpacity onPress={clearReadNotifs} style={{ paddingHorizontal: 8, paddingVertical: 4 }}>
+            <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.medium }}>Limpiar leídas</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* Filtros */}
@@ -3530,13 +7317,13 @@ function NotificationsScreen({ navigation }) {
 
       {loading ? (
         <View style={{ padding: 40, alignItems: 'center' }}>
-          <Text style={{ color: 'rgba(0,0,0,0.3)', fontSize: 14 }}>Cargando...</Text>
+          <Text style={{ color: C.textFaint, fontSize: 14 }}>Cargando...</Text>
         </View>
       ) : filteredNotifs.length === 0 ? (
         <View style={{ padding: 60, alignItems: 'center' }}>
           <Text style={{ fontSize: 36, marginBottom: 12 }}>🔔</Text>
           <Text style={{ fontSize: 16, fontFamily: F.medium, color: C.text, marginBottom: 6 }}>Sin notificaciones</Text>
-          <Text style={{ fontSize: 13, color: 'rgba(0,0,0,0.4)', textAlign: 'center' }}>
+          <Text style={{ fontSize: 13, color: C.textFaint, textAlign: 'center' }}>
             {activeFilter === 'Todas'
               ? 'Aqui apareceran las novedades de tus albumes'
               : 'No hay notificaciones de este tipo aun'}
@@ -3547,8 +7334,9 @@ function NotificationsScreen({ navigation }) {
           data={filteredNotifs}
           keyExtractor={n => n.id}
           renderItem={renderNotif}
+          contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
           refreshControl={
-            <RefreshControl refreshing={refreshing} onRefresh={() => loadNotifs(true)} tintColor="#d4537e" />
+            <RefreshControl refreshing={refreshing} onRefresh={() => loadNotifs(true)} tintColor={C.brand} />
           }
         />
       )}
@@ -3557,13 +7345,40 @@ function NotificationsScreen({ navigation }) {
 }
 
 function ProfileScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
   const theme = useTheme();
+  const insets = useSafeAreaInsets();
   const [user, setUser] = React.useState(null);
   const [loggingOut, setLoggingOut] = React.useState(false);
   const [autoUploadOn, setAutoUploadOn] = React.useState(true);
+  const [albumCount, setAlbumCount] = React.useState(0);
+  const [usedBytes, setUsedBytes] = React.useState(0);
+
+  const MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB plan Free
+  const [refreshing, setRefreshing] = React.useState(false);
+
+  const loadProfile = async () => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) return;
+    setUser(user);
+    const { count } = await supabase
+      .from('albums')
+      .select('id', { count: 'exact', head: true })
+      .eq('owner_id', user.id);
+    setAlbumCount(count || 0);
+    const { data: photos } = await supabase
+      .from('photos')
+      .select('file_size')
+      .eq('uploaded_by', user.id);
+    if (photos) {
+      const total = photos.reduce((sum, p) => sum + (p.file_size || 0), 0);
+      setUsedBytes(total);
+    }
+  };
 
   React.useEffect(() => {
-    supabase.auth.getUser().then(({ data: { user } }) => setUser(user));
+    loadProfile();
     AsyncStorage.getItem(AUTO_UPLOAD_ENABLED_KEY).then(val => {
       setAutoUploadOn(val !== 'false');
     });
@@ -3572,15 +7387,6 @@ function ProfileScreen({ navigation }) {
   const toggleAutoUpload = async (val) => {
     setAutoUploadOn(val);
     await AsyncStorage.setItem(AUTO_UPLOAD_ENABLED_KEY, val ? 'true' : 'false');
-  };
-
-  const getInitials = () => {
-    if (!user) return '??';
-    const name = user.user_metadata?.full_name;
-    if (name) {
-      return name.trim().split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
-    }
-    return (user.email?.[0] ?? '?').toUpperCase();
   };
 
   const getDisplayName = () => {
@@ -3601,11 +7407,64 @@ function ProfileScreen({ navigation }) {
     setLoggingOut(false);
   };
 
+  const handleDeleteAccount = () => {
+    Alert.alert(
+      'Eliminar cuenta',
+      '¿Estás seguro? Esta acción eliminará permanentemente tu cuenta, todos tus álbumes y fotos. No se puede deshacer.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Eliminar cuenta',
+          style: 'destructive',
+          onPress: () => {
+            Alert.alert(
+              'Confirmación final',
+              'Escribe "ELIMINAR" para confirmar. Esta acción borrará todo tu contenido.',
+              [
+                { text: 'Cancelar', style: 'cancel' },
+                {
+                  text: 'Sí, eliminar todo',
+                  style: 'destructive',
+                  onPress: async () => {
+                    try {
+                      const { error } = await supabase.functions.invoke('delete-account');
+                      if (error) throw error;
+                      await supabase.auth.signOut();
+                    } catch (e) {
+                      Alert.alert('Error', 'No se pudo eliminar la cuenta. Contacta a soporte en alboom.app/soporte');
+                    }
+                  },
+                },
+              ]
+            );
+          },
+        },
+      ]
+    );
+  };
+
   return (
-    <ScrollView style={styles.container}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await loadProfile(); setRefreshing(false); }} tintColor={C.brand} colors={[C.brand]} />}
+    >
       <View style={styles.profileHeader}>
-        <TouchableOpacity style={styles.profileAvatar} onPress={() => navigation.navigate('EditProfile')}>
-          <Text style={styles.profileAvatarText}>{getInitials()}</Text>
+        <TouchableOpacity onPress={() => navigation.navigate('EditProfile')} style={{ marginBottom: 10 }}>
+          <UserAvatar
+            url={user?.user_metadata?.avatar_url || null}
+            name={user?.user_metadata?.full_name}
+            email={user?.email}
+            size={72}
+          />
+          <View style={{
+            position: 'absolute', bottom: 0, right: 0,
+            backgroundColor: C.brand, borderRadius: 12, width: 24, height: 24,
+            alignItems: 'center', justifyContent: 'center',
+            borderWidth: 2, borderColor: C.bg,
+          }}>
+            <Text style={{ fontSize: 11 }}>✏️</Text>
+          </View>
         </TouchableOpacity>
         <Text style={styles.profileName}>{getDisplayName()}</Text>
         <Text style={styles.profileEmail}>{user?.email ?? ''}</Text>
@@ -3616,11 +7475,11 @@ function ProfileScreen({ navigation }) {
       <View style={styles.configBlock}>
         <View style={styles.configRow}>
           <Text style={styles.configLabel}>Almacenamiento</Text>
-          <Text style={styles.configVal}>0 GB / 5 GB</Text>
+          <Text style={styles.configVal}>{formatBytes(usedBytes)} / 5 GB</Text>
         </View>
         <View style={styles.configRow}>
           <Text style={styles.configLabel}>Albums activos</Text>
-          <Text style={styles.configVal}>0 / 3</Text>
+          <Text style={styles.configVal}>{albumCount} / 3</Text>
         </View>
         <View style={[styles.configRow, {borderBottomWidth: 0}]}>
           <Text style={styles.configLabel}>Miembro desde</Text>
@@ -3629,9 +7488,9 @@ function ProfileScreen({ navigation }) {
       </View>
       <View style={styles.storageBarWrap}>
         <View style={styles.storageBarBg}>
-          <View style={[styles.storageBarFill, {width: '0%'}]} />
+          <View style={[styles.storageBarFill, {width: Math.min((usedBytes / MAX_BYTES) * 100, 100) + '%'}]} />
         </View>
-        <Text style={styles.storageBarLabel}>0 GB de 5 GB usados</Text>
+        <Text style={styles.storageBarLabel}>{formatBytes(usedBytes)} de 5 GB usados</Text>
       </View>
       <TouchableOpacity style={styles.btnPrimary} onPress={() => navigation.navigate('Planes')}>
         <Text style={styles.btnText}>Ampliar a Premium</Text>
@@ -3647,31 +7506,34 @@ function ProfileScreen({ navigation }) {
             <Text style={styles.configLabel}>Subida automática de fotos</Text>
             <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>Sube fotos al estar en la zona del álbum</Text>
           </View>
-          <TouchableOpacity onPress={() => toggleAutoUpload(!autoUploadOn)} style={[styles.toggle, autoUploadOn && styles.toggleOn]}>
-            <View style={[styles.toggleThumb, autoUploadOn && styles.toggleThumbOn]} />
-          </TouchableOpacity>
+          <AppToggle value={autoUploadOn} onPress={() => toggleAutoUpload(!autoUploadOn)} accessibilityLabel="Activar subida automática global" />
         </View>
         <View style={styles.configRow}>
           <Text style={styles.configLabel}>Modo oscuro</Text>
-          <TouchableOpacity onPress={() => theme.toggle()} style={[styles.toggle, theme.dark && styles.toggleOn]}>
-            <View style={[styles.toggleThumb, theme.dark && styles.toggleThumbOn]} />
-          </TouchableOpacity>
+          <AppToggle value={theme.dark} onPress={() => theme.toggle()} accessibilityLabel="Activar modo oscuro" />
         </View>
-        <TouchableOpacity style={styles.configRow}>
+        <TouchableOpacity style={styles.configRow} onPress={() => navigation.navigate('Privacidad')}>
           <Text style={styles.configLabel}>Privacidad</Text>
           <Text style={{color: C.brand, fontSize: 16}}>›</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]}>
+        <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]} onPress={() => navigation.navigate('Ayuda')}>
           <Text style={styles.configLabel}>Ayuda</Text>
           <Text style={{color: C.brand, fontSize: 16}}>›</Text>
         </TouchableOpacity>
       </View>
       <TouchableOpacity
-        style={[styles.btnGhost, {marginTop: 8, marginBottom: 40, opacity: loggingOut ? 0.6 : 1}]}
+        style={[styles.btnGhost, {marginTop: 8, opacity: loggingOut ? 0.6 : 1}]}
         onPress={handleLogout}
         disabled={loggingOut}>
         <Text style={[styles.btnGhostText, {color: 'rgba(200,50,50,0.7)'}]}>
           {loggingOut ? 'Cerrando sesión...' : 'Cerrar sesión'}
+        </Text>
+      </TouchableOpacity>
+      <TouchableOpacity
+        style={{marginHorizontal: 20, marginBottom: 40, paddingVertical: 12, alignItems: 'center'}}
+        onPress={handleDeleteAccount}>
+        <Text style={{fontSize: 13, color: C.textFaint, fontFamily: F.regular, textDecorationLine: 'underline'}}>
+          Eliminar cuenta
         </Text>
       </TouchableOpacity>
     </ScrollView>
@@ -3679,12 +7541,17 @@ function ProfileScreen({ navigation }) {
 }
 
 function OnboardingScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
   const [page, setPage] = React.useState(0);
+  const flatRef = React.useRef(null);
+  const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
+
   const pages = [
     {
       emoji: '📸',
       title: 'Tus momentos,\norganizados solos',
-      desc: 'alubum captura automaticamente las fotos de cada evento segun lugar, fecha y horario. Sin esfuerzo.',
+      desc: 'alboom captura automaticamente las fotos de cada evento segun lugar, fecha y horario. Sin esfuerzo.',
       color: '#fbeaf0',
     },
     {
@@ -3707,37 +7574,85 @@ function OnboardingScreen({ navigation }) {
     },
   ];
 
-  const current = pages[page];
   const isLast = page === pages.length - 1;
+  const BOTTOM_AREA = 200; // altura aprox de dots + botones
+
+  // Desplaza el FlatList al índice indicado y actualiza el estado
+  const goTo = (idx) => {
+    flatRef.current?.scrollToIndex({ index: idx, animated: true });
+    setPage(idx);
+  };
 
   return (
-    <View style={[styles.onboardingContainer, {backgroundColor: current.color}]}>
-      <View style={styles.onboardingSkip}>
+    <View style={{ flex: 1 }}>
+      {/* Botón Saltar — siempre visible */}
+      <View style={[styles.onboardingSkip, { position: 'absolute', top: 0, right: 0, zIndex: 10 }]}>
         <TouchableOpacity onPress={() => navigation.replace('Login')}>
           <Text style={styles.onboardingSkipText}>Saltar</Text>
         </TouchableOpacity>
       </View>
-      <View style={styles.onboardingContent}>
-        <Text style={styles.onboardingEmoji}>{current.emoji}</Text>
-        <Text style={styles.onboardingTitle}>{current.title}</Text>
-        <Text style={styles.onboardingDesc}>{current.desc}</Text>
-      </View>
-      <View style={styles.onboardingDots}>
-        {pages.map((_, i) => (
-          <View key={i} style={[styles.onboardingDot, i === page && styles.onboardingDotActive]} />
-        ))}
-      </View>
-      <View style={styles.onboardingActions}>
-        {page > 0 && (
-          <TouchableOpacity style={styles.onboardingBtnBack} onPress={() => setPage(page - 1)}>
-            <Text style={styles.onboardingBtnBackText}>Atras</Text>
-          </TouchableOpacity>
+
+      {/* Páginas deslizables */}
+      <FlatList
+        ref={flatRef}
+        data={pages}
+        horizontal
+        pagingEnabled
+        showsHorizontalScrollIndicator={false}
+        keyExtractor={(_, i) => String(i)}
+        scrollEventThrottle={16}
+        bounces={false}
+        onMomentumScrollEnd={(e) => {
+          const idx = Math.round(e.nativeEvent.contentOffset.x / screenWidth);
+          setPage(idx);
+        }}
+        getItemLayout={(_, index) => ({ length: screenWidth, offset: screenWidth * index, index })}
+        renderItem={({ item }) => (
+          <View style={{
+            width: screenWidth,
+            height: screenHeight,
+            backgroundColor: item.color,
+            alignItems: 'center',
+            justifyContent: 'center',
+            paddingHorizontal: 36,
+            paddingBottom: BOTTOM_AREA + 20,
+          }}>
+            <Text style={styles.onboardingEmoji}>{item.emoji}</Text>
+            <Text style={styles.onboardingTitle}>{item.title}</Text>
+            <Text style={styles.onboardingDesc}>{item.desc}</Text>
+          </View>
         )}
-        <TouchableOpacity
-          style={[styles.onboardingBtnNext, {flex: page > 0 ? 1 : undefined, width: page === 0 ? '100%' : undefined}]}
-          onPress={() => isLast ? navigation.replace('Login') : setPage(page + 1)}>
-          <Text style={styles.onboardingBtnNextText}>{isLast ? 'Comenzar' : 'Siguiente'}</Text>
-        </TouchableOpacity>
+      />
+
+      {/* Dots y botones fijos al fondo — sobre el color de la página activa */}
+      <View style={{
+        position: 'absolute',
+        bottom: 0,
+        left: 0,
+        right: 0,
+        backgroundColor: pages[page].color,
+        paddingBottom: 52,
+        paddingHorizontal: 24,
+      }}>
+        <View style={styles.onboardingDots}>
+          {pages.map((_, i) => (
+            <TouchableOpacity key={i} onPress={() => goTo(i)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+              <View style={[styles.onboardingDot, i === page && styles.onboardingDotActive]} />
+            </TouchableOpacity>
+          ))}
+        </View>
+        <View style={styles.onboardingActions}>
+          {page > 0 && (
+            <TouchableOpacity style={styles.onboardingBtnBack} onPress={() => goTo(page - 1)}>
+              <Text style={styles.onboardingBtnBackText}>Atrás</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity
+            style={[styles.onboardingBtnNext, { flex: page > 0 ? 1 : undefined, width: page === 0 ? '100%' : undefined }]}
+            onPress={() => isLast ? navigation.replace('Login') : goTo(page + 1)}>
+            <Text style={styles.onboardingBtnNextText}>{isLast ? 'Comenzar' : 'Siguiente'}</Text>
+          </TouchableOpacity>
+        </View>
       </View>
     </View>
   );
@@ -3759,7 +7674,24 @@ function translateAuthError(msg) {
   return msg;
 }
 
+// Calcula la fortaleza de una contraseña → {level: 0–4, label, color}
+function getPasswordStrength(pwd) {
+  if (!pwd) return { level: 0, label: '', color: 'transparent' };
+  let score = 0;
+  if (pwd.length >= 6)  score++;  // longitud mínima
+  if (pwd.length >= 10) score++;  // longitud recomendada
+  if (/[A-Z]/.test(pwd)) score++; // mayúscula
+  if (/[0-9]/.test(pwd)) score++; // número
+  if (/[^A-Za-z0-9]/.test(pwd)) score++; // símbolo
+  if (score <= 1) return { level: 1, label: 'Débil',   color: '#ef4444' };
+  if (score <= 2) return { level: 2, label: 'Regular', color: '#f59e0b' };
+  if (score <= 3) return { level: 3, label: 'Buena',   color: '#84cc16' };
+  return             { level: 4, label: 'Fuerte',  color: '#16a34a' };
+}
+
 function LoginScreen({ navigation }) {
+  const C = useC();
+  const styles = useStyles();
   const [email, setEmail] = React.useState('');
   const [name, setName] = React.useState('');
   const [password, setPassword] = React.useState('');
@@ -3821,9 +7753,9 @@ function LoginScreen({ navigation }) {
   const switchMode = () => { setIsRegister(!isRegister); setError(''); setSuccessMsg(''); setName(''); };
 
   return (
-    <ScrollView style={styles.loginContainer} contentContainerStyle={{flexGrow: 1}} keyboardShouldPersistTaps="handled">
+    <ScrollView style={styles.loginContainer} contentContainerStyle={{flexGrow: 1, justifyContent: 'center'}} keyboardShouldPersistTaps="handled">
       <View style={styles.loginContent}>
-        <Text style={styles.loginLogo}>alubum</Text>
+        <Text style={styles.loginLogo}>alboom</Text>
         <Text style={styles.loginTagline}>Albums compartidos inteligentes</Text>
         <View style={styles.loginForm}>
 
@@ -3839,7 +7771,7 @@ function LoginScreen({ navigation }) {
               <TextInput
                 style={[styles.inputField, {color: C.text}]}
                 placeholder="Tu nombre"
-                placeholderTextColor="rgba(0,0,0,0.25)"
+                placeholderTextColor={C.textFaint}
                 value={name}
                 onChangeText={setName}
                 autoCapitalize="words"
@@ -3852,7 +7784,7 @@ function LoginScreen({ navigation }) {
             <TextInput
               style={[styles.inputField, {color: C.text}]}
               placeholder="tu@email.com"
-              placeholderTextColor="rgba(0,0,0,0.25)"
+              placeholderTextColor={C.textFaint}
               value={email}
               onChangeText={v => { setEmail(v); setError(''); }}
               autoCapitalize="none"
@@ -3873,11 +7805,31 @@ function LoginScreen({ navigation }) {
             <TextInput
               style={[styles.inputField, {color: C.text}]}
               placeholder="••••••••"
-              placeholderTextColor="rgba(0,0,0,0.25)"
+              placeholderTextColor={C.textFaint}
               value={password}
               onChangeText={v => { setPassword(v); setError(''); }}
               secureTextEntry
             />
+            {/* Indicador de fortaleza — solo visible al registrarse */}
+            {isRegister && password.length > 0 && (() => {
+              const s = getPasswordStrength(password);
+              return (
+                <View style={{ marginTop: 8 }}>
+                  <View style={{ flexDirection: 'row', gap: 4, marginBottom: 4 }}>
+                    {[1, 2, 3, 4].map(i => (
+                      <View key={i} style={{
+                        flex: 1, height: 4, borderRadius: 2,
+                        backgroundColor: i <= s.level ? s.color : C.border,
+                      }} />
+                    ))}
+                  </View>
+                  <Text style={{ fontSize: 11, color: s.color, fontFamily: F.medium }}>
+                    {s.label}
+                    {s.level < 3 && '  · Usa mayúsculas, números o símbolos para mejorarla'}
+                  </Text>
+                </View>
+              );
+            })()}
           </View>
 
           {error !== '' && (
@@ -3908,13 +7860,13 @@ function LoginScreen({ navigation }) {
         <View style={{flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end'}}>
           <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 28, paddingBottom: 48}}>
             <Text style={{fontSize: 20, fontFamily: F.medium, color: C.text, marginBottom: 6}}>Recuperar contraseña</Text>
-            <Text style={{fontSize: 14, color: 'rgba(0,0,0,0.4)', marginBottom: 20}}>Te enviaremos un link a tu email para restablecer tu contraseña.</Text>
+            <Text style={{fontSize: 14, color: C.textFaint, marginBottom: 20}}>Te enviaremos un link a tu email para restablecer tu contraseña.</Text>
             <View style={styles.inputWrap}>
               <Text style={styles.inputLabel}>Email</Text>
               <TextInput
                 style={[styles.inputField, {color: C.text}]}
                 placeholder="tu@email.com"
-                placeholderTextColor="rgba(0,0,0,0.25)"
+                placeholderTextColor={C.textFaint}
                 value={email}
                 onChangeText={setEmail}
                 autoCapitalize="none"
@@ -3933,7 +7885,7 @@ function LoginScreen({ navigation }) {
               <Text style={styles.loginBtnText}>{loading ? 'Enviando...' : 'Enviar link'}</Text>
             </TouchableOpacity>
             <TouchableOpacity onPress={() => { setShowForgot(false); setError(''); }} style={{alignItems: 'center', padding: 14}}>
-              <Text style={{fontSize: 14, color: 'rgba(0,0,0,0.4)'}}>Cancelar</Text>
+              <Text style={{fontSize: 14, color: C.textFaint}}>Cancelar</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -3943,6 +7895,8 @@ function LoginScreen({ navigation }) {
 }
 
 function HomeTabs() {
+  const C = useC();
+  const insets = useSafeAreaInsets();
   const [unreadCount, setUnreadCount] = React.useState(0);
 
   // Cargar conteo inicial y suscribirse a cambios en tiempo real
@@ -4018,8 +7972,8 @@ function HomeTabs() {
           backgroundColor: C.surface,
           borderTopColor: C.border,
           borderTopWidth: 1,
-          height: Platform.OS === 'ios' ? 84 : 64,
-          paddingBottom: Platform.OS === 'ios' ? 24 : 8,
+          height: 56 + insets.bottom,
+          paddingBottom: insets.bottom || 8,
           paddingTop: 8,
           ...C.shadowSm,
         },
@@ -4047,7 +8001,7 @@ function HomeTabs() {
       />
       <Tab.Screen name="Avisos" component={NotificationsScreen}
         options={{tabBarIcon: ({focused}) => tabIcon('notifications', focused, true)}} />
-      <Tab.Screen name="Perfil" component={ProfileScreen}
+      <Tab.Screen name="Perfil" component={ProfileStack}
         options={{tabBarIcon: ({focused}) => tabIcon('person', focused)}} />
     </Tab.Navigator>
   );
@@ -4070,12 +8024,33 @@ class ErrorBoundary extends React.Component {
   }
 }
 
+const DARK_MODE_KEY = 'alboom_dark_mode';
+
 function App() {
-  const [dark, setDark] = React.useState(false);
+  const systemScheme = useColorScheme();
+  const [dark, setDark] = React.useState(systemScheme === 'dark');
+  const [darkLoaded, setDarkLoaded] = React.useState(false);
+
+  // Al iniciar: cargar preferencia guardada; si no hay, usar el esquema del sistema
+  React.useEffect(() => {
+    AsyncStorage.getItem(DARK_MODE_KEY).then(val => {
+      if (val !== null) setDark(val === 'true');
+      else setDark(systemScheme === 'dark');
+      setDarkLoaded(true);
+    }).catch(() => setDarkLoaded(true));
+  }, []);
+
+  // Sync solo si el usuario no ha sobreescrito la preferencia manualmente
+  // (no sobreescribir si ya cargamos desde AsyncStorage)
+  const toggleDark = async (val) => {
+    setDark(val);
+    try { await AsyncStorage.setItem(DARK_MODE_KEY, val ? 'true' : 'false'); } catch (_) {}
+  };
+
   const [authChecked, setAuthChecked] = React.useState(false);
   const [initialRoute, setInitialRoute] = React.useState('Onboarding');
   const navigationRef = React.useRef(null);
-  const theme = {dark, toggle: () => setDark(d => !d)};
+  const theme = {dark, toggle: () => toggleDark(!dark), colors: dark ? COLORS_DARK : COLORS_LIGHT};
 
   const [fontsLoaded, fontError] = useFonts({
     DMSans_400Regular, DMSans_500Medium, DMSans_600SemiBold, DMSans_700Bold,
@@ -4102,34 +8077,170 @@ function App() {
         setAuthChecked(true);
       });
 
-    // Auto-upload: revisar fotos nuevas cada vez que la app vuelve a primer plano
+    // Cuando la app vuelve a primer plano: revisar si hay fotos pendientes y notificar
+    const checkPendingPhotos = async () => {
+      try {
+        const enabled = await AsyncStorage.getItem(AUTO_UPLOAD_ENABLED_KEY);
+        if (enabled === 'false') return;
+        // Throttle: no notificar si ya se notificó hace menos de 30 minutos
+        const lastNotifyStr = await AsyncStorage.getItem(LAST_NOTIFY_KEY);
+        if (lastNotifyStr) {
+          const lastNotify = parseInt(lastNotifyStr);
+          if (Date.now() - lastNotify < 30 * 60 * 1000) return;
+        }
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) return;
+        const { status: mediaStatus } = await MediaLibrary.getPermissionsAsync();
+        if (mediaStatus !== 'granted') return;
+        const lastCheckStr = await AsyncStorage.getItem(LAST_CHECK_KEY);
+        const lastCheck = lastCheckStr ? parseInt(lastCheckStr) : Date.now() - 30 * 60 * 1000;
+        const { assets } = await MediaLibrary.getAssetsAsync({
+          mediaType: MediaLibrary.MediaType.photo,
+          createdAfter: lastCheck,
+          first: 50,
+        });
+        if (!assets || assets.length === 0) return;
+        // Notificación local (no sube, solo avisa)
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: '📸 Fotos listas para subir',
+            body: assets.length + ' foto' + (assets.length !== 1 ? 's' : '') + ' nueva' + (assets.length !== 1 ? 's' : '') + ' disponible' + (assets.length !== 1 ? 's' : '') + '. Abre alboom para subirlas.',
+            data: { screen: 'Subir' },
+          },
+          trigger: null,
+        });
+        // Marcar timestamp de última notificación y último check para evitar duplicados
+        const now = String(Date.now());
+        await AsyncStorage.setItem(LAST_NOTIFY_KEY, now);
+        await AsyncStorage.setItem(LAST_CHECK_KEY, now);
+      } catch (e) { /* silencioso */ }
+    };
+    // ── Resumen semanal ───────────────────────────────────────────────────────
+    const WEEKLY_SUMMARY_KEY = 'lastWeeklySummaryAt';
+    const checkWeeklySummary = async () => {
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) return;
+        // Verificar preferencia del usuario
+        const { data: notifPrefs } = await supabase
+          .from('notif_settings').select('weekly_summary').eq('user_id', user.id).single();
+        if (notifPrefs?.weekly_summary === false) return;
+        // Throttle: solo una vez por semana
+        const lastStr = await AsyncStorage.getItem(WEEKLY_SUMMARY_KEY);
+        const lastTs = lastStr ? parseInt(lastStr) : 0;
+        const daysSinceLast = (Date.now() - lastTs) / (1000 * 60 * 60 * 24);
+        if (daysSinceLast < 7) return;
+        // Obtener álbumes del usuario
+        const { data: collabs } = await supabase
+          .from('album_collaborators').select('album_id').eq('user_id', user.id);
+        if (!collabs || collabs.length === 0) return;
+        const albumIds = collabs.map(c => c.album_id);
+        // Contar fotos subidas esta semana
+        const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+        const { count: weekPhotos } = await supabase
+          .from('photos').select('id', { count: 'exact', head: true })
+          .in('album_id', albumIds).gte('created_at', weekAgo);
+        // Contar nuevos comentarios
+        const { count: weekComments } = await supabase
+          .from('photo_comments').select('id', { count: 'exact', head: true })
+          .in('photo_id',
+            (await supabase.from('photos').select('id').in('album_id', albumIds).then(r => (r.data || []).map(p => p.id)))
+          ).gte('created_at', weekAgo);
+        if (!weekPhotos || weekPhotos === 0) return; // sin actividad, no notificar
+        const body = weekPhotos + ' foto' + (weekPhotos !== 1 ? 's' : '') + ' nueva' + (weekPhotos !== 1 ? 's' : '') +
+          (weekComments > 0 ? ' · ' + weekComments + ' comentario' + (weekComments !== 1 ? 's' : '') : '') +
+          ' en tus álbumes esta semana 🎉';
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: '📊 Tu semana en alboom',
+            body,
+            data: { type: 'weekly_summary' },
+          },
+          trigger: null, // inmediato
+        });
+        await AsyncStorage.setItem(WEEKLY_SUMMARY_KEY, String(Date.now()));
+      } catch (e) { /* silencioso */ }
+    };
+
     const appStateSub = AppState.addEventListener('change', nextState => {
-      if (nextState === 'active') autoUploadCheck();
+      if (nextState === 'active') {
+        checkPendingPhotos();
+        checkWeeklySummary();
+      }
     });
+    // También revisar al arrancar la app
+    checkWeeklySummary();
 
     // Deep links: manejar alubum://join/ALBUM_ID
     const handleDeepLink = async ({ url }) => {
       if (!url || !url.startsWith('alubum://join/')) return;
-      const albumId = url.replace('alubum://join/', '').trim();
+      const rawId = url.replace('alubum://join/', '').trim();
+      // Limpiar el ID y validar que tenga formato UUID o slug-código
+      const albumId = validateDeepLinkId(rawId);
       if (!albumId) return;
+      // Si el ID es UUID, buscar directamente; si es slug-code buscar por invite_link
+      const isUUID = isValidUUID(albumId);
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
-      // Unir al usuario como colaborador
-      await supabase.from('album_collaborators').upsert(
-        { album_id: albumId, user_id: user.id, role: 'viewer' },
-        { onConflict: 'album_id,user_id' }
-      );
-      // Cargar álbum y navegar
-      const { data: album } = await supabase.from('albums').select('*').eq('id', albumId).single();
-      if (album && navigationRef.current) {
-        navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
-        setTimeout(() => {
-          navigationRef.current?.navigate('Inicio', {
-            screen: 'AlbumDetail',
-            params: { album: dbToAlbum(album) },
-          });
-        }, 400);
+      // Buscar el álbum: por ID (UUID) o por invite_link (slug-code)
+      let albumQuery;
+      if (isUUID) {
+        albumQuery = supabase.from('albums').select('*').eq('id', albumId).single();
+      } else {
+        albumQuery = supabase.from('albums').select('*').eq('invite_link', `alubum://join/${albumId}`).single();
       }
+      const { data: album } = await albumQuery;
+      if (!album) {
+        Alert.alert('Link inválido', 'No encontramos el álbum asociado a este link. Puede que haya sido eliminado o el link sea incorrecto.');
+        return;
+      }
+      // Verificar si ya es colaborador
+      const { data: existing } = await supabase
+        .from('album_collaborators')
+        .select('user_id')
+        .eq('album_id', album.id)
+        .eq('user_id', user.id)
+        .maybeSingle();
+      if (existing) {
+        // Ya es miembro — navegar directamente sin preguntar
+        if (navigationRef.current) {
+          navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
+          setTimeout(() => {
+            navigationRef.current?.navigate('Inicio', {
+              screen: 'AlbumDetail',
+              params: { album: dbToAlbum(album) },
+            });
+          }, 400);
+        }
+        return;
+      }
+      // Mostrar confirmación antes de unirse
+      Alert.alert(
+        `Unirte a "${album.name}"`,
+        `${album.emoji || '📸'} Alguien te invitó a este álbum compartido. ¿Quieres unirte como colaborador?`,
+        [
+          { text: 'Cancelar', style: 'cancel' },
+          {
+            text: 'Unirme',
+            onPress: async () => {
+              // Unir al usuario como colaborador
+              await supabase.from('album_collaborators').upsert(
+                { album_id: album.id, user_id: user.id, role: 'viewer' },
+                { onConflict: 'album_id,user_id' }
+              );
+              if (navigationRef.current) {
+                navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
+                setTimeout(() => {
+                  navigationRef.current?.navigate('Inicio', {
+                    screen: 'AlbumDetail',
+                    params: { album: dbToAlbum(album) },
+                  });
+                }, 400);
+              }
+            },
+          },
+        ]
+      );
     };
     const deepLinkSub = Linking.addEventListener('url', handleDeepLink);
     // Manejar si la app fue abierta desde un link
@@ -4152,61 +8263,57 @@ function App() {
     // Notificación recibida con app en primer plano
     const notifListener = Notifications.addNotificationReceivedListener(() => {});
 
+    // Navega al álbum correcto: primero intenta obtener datos reales de Supabase
+    const navigateToAlbumFromNotif = async (data, delay = 400) => {
+      if (!navigationRef.current || !data.album_id) return;
+      navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
+      // Obtener el álbum completo para evitar datos erróneos (endDate: now, etc.)
+      let albumObj = null;
+      try {
+        const { data: row } = await supabase
+          .from('albums').select('*').eq('id', data.album_id).single();
+        if (row) albumObj = dbToAlbum(row);
+      } catch (_) {}
+      // Fallback sin fechas → AlbumDetailScreen las cargará al montar
+      if (!albumObj) {
+        albumObj = {
+          id: data.album_id,
+          name: data.album_name || 'Album',
+          emoji: data.album_emoji || '📸',
+          photos: 0,
+          collaborators: [],
+          plan: 'Free',
+          zone_type: 'circle',
+          radiusKm: 10,
+          startDate: null,
+          endDate: null,
+        };
+      }
+      setTimeout(() => {
+        navigationRef.current?.navigate('Inicio', {
+          screen: 'AlbumDetail',
+          params: { album: albumObj },
+        });
+      }, delay);
+    };
+
     // Usuario tocó una notificación
     const responseListener = Notifications.addNotificationResponseReceivedListener(response => {
       const data = response.notification.request.content.data || {};
       if (!navigationRef.current) return;
-      navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
-      setTimeout(() => {
-        if (data.album_id) {
-          navigationRef.current?.navigate('Inicio', {
-            screen: 'AlbumDetail',
-            params: {
-              album: {
-                id: data.album_id,
-                name: data.album_name || 'Album',
-                emoji: data.album_emoji || '📸',
-                photos: 0,
-                collaborators: [],
-                plan: 'Free',
-                zone_type: 'circle',
-                radiusKm: 10,
-                startDate: new Date(),
-                endDate: new Date(),
-              },
-            },
-          });
-        } else {
-          navigationRef.current?.navigate('Avisos');
-        }
-      }, 400);
+      if (data.album_id) {
+        navigateToAlbumFromNotif(data, 400);
+      } else {
+        navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
+        setTimeout(() => navigationRef.current?.navigate('Avisos'), 400);
+      }
     });
 
     // Notificación inicial si la app fue abierta desde una push
     Notifications.getLastNotificationResponseAsync().then(response => {
       if (!response || !navigationRef.current) return;
       const data = response.notification.request.content.data || {};
-      if (data.album_id) {
-        setTimeout(() => {
-          navigationRef.current?.navigate('Inicio', {
-            screen: 'AlbumDetail',
-            params: {
-              album: {
-                id: data.album_id,
-                name: data.album_name || 'Album',
-                emoji: data.album_emoji || '📸',
-                photos: 0,
-                collaborators: [],
-                plan: 'Free',
-                zone_type: 'circle',
-                radiusKm: 10,
-                startDate: new Date(),
-                endDate: new Date(),
-              },
-            },
-          });
-        }, 1000);
-      }
+      if (data.album_id) navigateToAlbumFromNotif(data, 1000);
     });
 
     return () => {
@@ -4220,30 +8327,38 @@ function App() {
 
   // Splash mientras cargan fuentes o se verifica la sesión
   if (!authChecked || !fontsReady) {
+    const splashC = dark ? COLORS_DARK : COLORS_LIGHT;
     return (
-      <View style={{flex: 1, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center'}}>
-        <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
-        <Text style={{fontSize: 38, fontFamily: fontsReady ? F.medium : undefined, color: C.brand, letterSpacing: -1}}>alubum</Text>
+      <View style={{flex: 1, backgroundColor: splashC.bg, alignItems: 'center', justifyContent: 'center'}}>
+        <StatusBar barStyle={dark ? 'light-content' : 'dark-content'} backgroundColor={splashC.bg} />
+        <Text style={{fontSize: 38, fontFamily: fontsReady ? F.medium : undefined, color: splashC.brand, letterSpacing: -1}}>alboom</Text>
       </View>
     );
   }
 
   return (
-    <ThemeContext.Provider value={theme}>
-      <NavigationContainer ref={navigationRef}>
-        <Stack.Navigator
-          initialRouteName={initialRoute}
-          screenOptions={{headerShown: false, animation: 'slide_from_right'}}>
-          <Stack.Screen name="Onboarding" component={OnboardingScreen} />
-          <Stack.Screen name="Login" component={LoginScreen} />
-          <Stack.Screen name="Main" component={HomeTabs} />
-        </Stack.Navigator>
-      </NavigationContainer>
-    </ThemeContext.Provider>
+    <SafeAreaProvider>
+      <ThemeContext.Provider value={theme}>
+        <NavigationContainer ref={navigationRef}>
+          <Stack.Navigator
+            initialRouteName={initialRoute}
+            screenOptions={{headerShown: false, animation: 'slide_from_right'}}>
+            <Stack.Screen name="Onboarding" component={OnboardingScreen} />
+            <Stack.Screen name="Login" component={LoginScreen} />
+            <Stack.Screen name="Main" component={HomeTabs} />
+          </Stack.Navigator>
+        </NavigationContainer>
+      </ThemeContext.Provider>
+    </SafeAreaProvider>
   );
 }
 
-const styles = StyleSheet.create({
+// ─── Estilos con soporte completo de dark mode ────────────────────────────────
+// makeStyles(C) recibe la paleta activa (COLORS_LIGHT o COLORS_DARK) y devuelve
+// el StyleSheet correspondiente. Se pre-compilan AMBAS versiones al arranque para
+// que useStyles() solo haga un switch de referencia sin coste en runtime.
+function makeStyles(C) {
+  return StyleSheet.create({
   // ── Layout base ──────────────────────────────────────────────────────────────
   container:          {flex: 1, backgroundColor: C.bg},
 
@@ -4266,6 +8381,78 @@ const styles = StyleSheet.create({
   albumEmoji:         {fontSize: 30},
   albumName:          {fontSize: 15, fontFamily: F.semibold, color: C.text, marginBottom: 3},
   albumMeta:          {fontSize: 12, fontFamily: F.regular, color: C.textFaint},
+
+  // ── Travel card ("ficha de viaje") ────────────────────────────────────────────
+  travelCard: {
+    backgroundColor: C.surface,
+    marginHorizontal: SP.xl,
+    marginBottom: SP.md,
+    borderRadius: R.lg,
+    overflow: 'hidden',
+    ...C.shadowSm,
+  },
+  travelCover: {
+    width: '100%',
+    aspectRatio: 16 / 9,
+    backgroundColor: C.surface2,
+    position: 'relative',
+  },
+  travelCoverEmpty: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  travelCoverGlow: {
+    position: 'absolute',
+    width: 220,
+    height: 220,
+    borderRadius: 110,
+    top: -60,
+    right: -60,
+  },
+  travelChipGeo: {
+    position: 'absolute',
+    top: SP.md,
+    left: SP.md,
+    maxWidth: '70%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(20,5,20,0.55)',
+    paddingHorizontal: SP.md,
+    paddingVertical: 5,
+    borderRadius: R.full,
+  },
+  travelChipPeople: {
+    position: 'absolute',
+    top: SP.md,
+    right: SP.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(20,5,20,0.55)',
+    paddingHorizontal: SP.md,
+    paddingVertical: 5,
+    borderRadius: R.full,
+  },
+  travelBadgeActive: {
+    position: 'absolute',
+    bottom: SP.md,
+    left: SP.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(22,163,74,0.92)',
+    paddingHorizontal: SP.md,
+    paddingVertical: 5,
+    borderRadius: R.full,
+  },
+  travelBody: {
+    paddingHorizontal: SP.lg,
+    paddingTop: SP.md,
+    paddingBottom: SP.lg,
+  },
 
   // ── Botones principales ───────────────────────────────────────────────────────
   btnPrimary:         {backgroundColor: C.brand, marginHorizontal: 20, marginTop: 16, marginBottom: 20, padding: 16, borderRadius: 14, alignItems: 'center', ...C.shadow},
@@ -4348,7 +8535,7 @@ const styles = StyleSheet.create({
   filterChipTextOn:   {fontSize: 13, fontFamily: F.semibold, color: 'white'},
 
   // ── Login ────────────────────────────────────────────────────────────────────
-  loginContainer:     {flex: 1, backgroundColor: C.bg, justifyContent: 'center'},
+  loginContainer:     {flex: 1, backgroundColor: C.bg},
   loginContent:       {paddingHorizontal: 28, paddingVertical: 40},
   loginLogo:          {fontSize: 52, fontFamily: F.bold, color: C.brand, letterSpacing: -2, textAlign: 'center', marginBottom: 8},
   loginTagline:       {fontSize: 14, fontFamily: F.regular, color: C.textFaint, textAlign: 'center', marginBottom: 48},
@@ -4543,6 +8730,17 @@ const styles = StyleSheet.create({
   durationBadge:      {backgroundColor: C.brandLight, borderRadius: 12, padding: 12},
   durationText:       {fontSize: 13, fontFamily: F.medium, color: C.brand, textAlign: 'center'},
   textInput:          {backgroundColor: C.surface, borderRadius: 14, padding: 16, borderWidth: 1, borderColor: C.border, fontSize: 15, fontFamily: F.regular, color: C.text},
-});
+  });
+}
+
+// Pre-compila ambas versiones al arranque; useStyles() solo hace switch de referencia
+const STYLES_LIGHT = makeStyles(COLORS_LIGHT);
+const STYLES_DARK  = makeStyles(COLORS_DARK);
+
+/** Devuelve el StyleSheet correspondiente al tema activo (light / dark). */
+function useStyles() {
+  const { dark } = useTheme();
+  return dark ? STYLES_DARK : STYLES_LIGHT;
+}
 
 registerRootComponent(App);

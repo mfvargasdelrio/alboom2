@@ -1,13 +1,40 @@
 {
   "expo": {
-    "name": "alubum4",
+    "name": "alboom",
     "slug": "alubum4",
-    "version": "1.1.0",
-    "scheme": "alubum",
+    "version": "1.2.0",
+    "scheme": ["alboom", "alubum"],
+    "platforms": ["android", "ios"],
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/icon.png",
     "splash": {
-      "backgroundColor": "#ffffff"
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#1A0F1A"
+    },
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "bundleIdentifier": "app.alboom",
+      "supportsTablet": true,
+      "buildNumber": "1",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSPhotoLibraryUsageDescription": "alboom necesita acceso a tus fotos para subirlas a tus álbumes compartidos.",
+        "NSPhotoLibraryAddUsageDescription": "alboom necesita permiso para guardar fotos descargadas en tu galería.",
+        "NSCameraUsageDescription": "alboom usa la cámara para tomar fotos directamente desde la app.",
+        "NSLocationWhenInUseUsageDescription": "alboom usa tu ubicación para sugerir el álbum correcto cuando estás en la zona de un evento.",
+        "NSContactsUsageDescription": "alboom puede mostrarte qué de tus contactos ya usan la app, para invitarlos a tus álbumes."
+      }
     },
     "android": {
+      "package": "app.alboom",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
       "config": {
         "googleMaps": {
           "apiKey": "AIzaSyAbgNH4caMN1Zmz6auAW6jcWbD-UibduBw"
@@ -16,13 +43,16 @@
       "permissions": [
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",
-        "ACCESS_BACKGROUND_LOCATION",
         "READ_MEDIA_IMAGES",
         "READ_MEDIA_VIDEO",
-        "READ_EXTERNAL_STORAGE",
-        "READ_CONTACTS"
+        "READ_CONTACTS",
+        "ACCESS_MEDIA_LOCATION"
       ],
-      "package": "com.marcelov77.alubum4"
+      "blockedPermissions": [
+        "ACCESS_BACKGROUND_LOCATION",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE"
+      ]
     },
     "extra": {
       "eas": {
@@ -36,6 +66,36 @@
         {
           "color": "#C94B75",
           "sounds": []
+        }
+      ],
+      "@react-native-community/datetimepicker",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "alboom necesita acceso a tus fotos para subirlas a tus álbumes compartidos.",
+          "cameraPermission": "alboom usa la cámara para tomar fotos directamente desde la app."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "alboom usa tu ubicación para sugerir el álbum correcto cuando estás en la zona de un evento.",
+          "isAndroidBackgroundLocationEnabled": false,
+          "isAndroidForegroundServiceEnabled": false
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "alboom necesita acceso a tus fotos para subirlas a tus álbumes.",
+          "savePhotosPermission": "alboom necesita permiso para guardar fotos descargadas en tu galería.",
+          "isAccessMediaLocationEnabled": true
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "alboom puede mostrarte qué de tus contactos ya usan la app para invitarlos a tus álbumes."
         }
       ]
     ]
