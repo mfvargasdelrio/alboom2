@@ -45,6 +45,7 @@ import { WizardSuccessScreen } from './src/components/animations/WizardSuccessSc
 import { PhotoActionsRow } from './src/components/PhotoActionsRow';
 import Stepper from './src/screens/CreateAlbum/Stepper';
 import { EVENTS, EventIcon } from './src/screens/CreateAlbum/EventTypeIcons';
+import { GoogleIcon, OnbCamera, OnbZone, OnbPeople, OnbPlans } from './src/screens/auth/Illustrations';
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
 import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system';
@@ -9102,25 +9103,25 @@ function OnboardingScreen({ navigation }) {
 
   const pages = [
     {
-      emoji: '📸',
+      Illu: OnbCamera,
       title: 'Tus momentos,\norganizados solos',
       desc: 'alboom captura automaticamente las fotos de cada evento segun lugar, fecha y horario. Sin esfuerzo.',
       color: '#fbeaf0',
     },
     {
-      emoji: '📍',
+      Illu: OnbZone,
       title: 'Define la zona\ny el horario',
       desc: 'Dibuja un radio o poligono en el mapa. Solo las fotos tomadas dentro de tu zona se suben al album.',
       color: '#e6f1fb',
     },
     {
-      emoji: '👥',
+      Illu: OnbPeople,
       title: 'Comparte con\ntus colaboradores',
       desc: 'Invita a familia, amigos o colegas. Todos aportan fotos al mismo album automaticamente.',
       color: '#eaf3de',
     },
     {
-      emoji: '⭐',
+      Illu: OnbPlans,
       title: 'Elige el plan\nque necesitas',
       desc: 'Empieza gratis con 5 GB. Amplia a Premium para poligonos personalizados y modo offline.',
       color: '#faeeda',
@@ -9170,7 +9171,9 @@ function OnboardingScreen({ navigation }) {
             paddingHorizontal: 36,
             paddingBottom: BOTTOM_AREA + 20,
           }}>
-            <Text style={styles.onboardingEmoji}>{item.emoji}</Text>
+            <View style={{marginBottom: 28}}>
+              <item.Illu size={240} />
+            </View>
             <Text style={styles.onboardingTitle}>{item.title}</Text>
             <Text style={styles.onboardingDesc}>{item.desc}</Text>
           </View>
@@ -9190,7 +9193,12 @@ function OnboardingScreen({ navigation }) {
         <View style={styles.onboardingDots}>
           {pages.map((_, i) => (
             <TouchableOpacity key={i} onPress={() => goTo(i)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
-              <View style={[styles.onboardingDot, i === page && styles.onboardingDotActive]} />
+              <View style={{
+                height: 6,
+                width: i === page ? 24 : 6,
+                borderRadius: 3,
+                backgroundColor: i === page ? C.brand : 'rgba(26,22,20,0.18)',
+              }} />
             </TouchableOpacity>
           ))}
         </View>
@@ -9350,7 +9358,9 @@ function LoginScreen({ navigation }) {
         {/* Botones principales */}
         <View style={styles.loginV2BtnGroup}>
           <TouchableOpacity style={styles.loginV2BtnGoogle} onPress={handleGoogleSignIn}>
-            <Text style={styles.loginV2BtnGoogleG}>G</Text>
+            <View style={{width: 24, height: 24, borderRadius: 6, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center'}}>
+              <GoogleIcon size={16} />
+            </View>
             <Text style={styles.loginV2BtnGoogleText}>Continuar con Google</Text>
           </TouchableOpacity>
 

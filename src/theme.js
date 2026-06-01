@@ -17,6 +17,7 @@ export const colors = {
   soft:      '#F0EEEA',                  // Background secundario / cards en cream
   line:      'rgba(26,22,20,0.08)',      // Bordes sutiles
   sage:      '#7EB88E',                  // Éxito / "en zona"
+  live:      '#5FAE7E',                  // Estado vivo (en zona / subiendo) — sage saturado
   warn:      '#D97757',                  // Advertencia
   danger:    '#C9404B',                  // Error / destructivo
   white:     '#FFFFFF',
@@ -142,6 +143,7 @@ export const COLORS_LIGHT = {
   successBg:    '#E8F1EA',
   successDark:  '#5E946F',
   successLight: '#EAF3EC',
+  live:         colors.live,             // estado vivo (en zona / subiendo)
   warn:         colors.warn,             // antes: #92400E → #D97757
   warnBg:       '#FBE9DD',
   error:        colors.danger,           // antes: #E53935 → #C9404B
@@ -168,6 +170,7 @@ export const COLORS_DARK = {
   successBg:    '#1F2515',
   successDark:  '#9CCC9F',
   successLight: '#1A3A20',
+  live:         '#7EC79A',               // estado vivo (variante dark, más brillante)
   warn:         '#E89070',
   warnBg:       '#3A1F10',
   error:        '#E55A65',
