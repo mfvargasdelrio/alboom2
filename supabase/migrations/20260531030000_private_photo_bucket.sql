@@ -30,7 +30,9 @@ using (
       '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   and exists (
     select 1 from public.albums a
-    where a.id = ((storage.foldername(name))[1])::uuid
+    -- OJO: calificar storage.objects.name. Sin calificar, `name` se resuelve a
+    -- albums.name dentro de este subquery (shadowing) y la policy nunca matchea.
+    where a.id = ((storage.foldername(storage.objects.name))[1])::uuid
       and (
         a.privacy = 'publico'
         or a.owner_id = auth.uid()
