@@ -43,6 +43,8 @@ import { AnimatedTabBar } from './src/components/animations/AnimatedTabBar';
 import { CopyLinkButton } from './src/components/animations/CopyLinkButton';
 import { WizardSuccessScreen } from './src/components/animations/WizardSuccessScreen';
 import { PhotoActionsRow } from './src/components/PhotoActionsRow';
+import Stepper from './src/screens/CreateAlbum/Stepper';
+import { EVENTS, EventIcon } from './src/screens/CreateAlbum/EventTypeIcons';
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
 import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system';
@@ -1470,32 +1472,9 @@ function NewAlbumScreen({ navigation }) {
         </Text>
       </View>
 
-      {/* ── Indicador de pasos numerado ── */}
-      <View style={{flexDirection:'row', alignItems:'flex-start', paddingHorizontal:28, paddingTop:18, paddingBottom:18}}>
-        {[{n:1,label:'Básico'},{n:2,label:'Detalles'},{n:3,label:'Zona'}].map(({n,label},i) => (
-          <React.Fragment key={n}>
-            {i > 0 && (
-              <View style={{flex:1, height:2, marginTop:13, marginHorizontal:4,
-                backgroundColor: n <= step ? C.brand : C.surface2}} />
-            )}
-            <View style={{alignItems:'center', gap:5}}>
-              <View style={{
-                width:28, height:28, borderRadius:14,
-                backgroundColor: n < step ? C.brand : n===step ? C.brand : C.surface2,
-                alignItems:'center', justifyContent:'center',
-              }}>
-                {n < step
-                  ? <Text style={{color:'white', fontSize:13, fontFamily:F.bold}}>✓</Text>
-                  : <Text style={{color: n===step ? 'white' : C.textFaint, fontSize:13, fontFamily:F.bold}}>{n}</Text>
-                }
-              </View>
-              <Text style={{fontSize:10, fontFamily: n===step ? F.semibold : F.regular,
-                color: n===step ? C.brand : C.textFaint}}>
-                {label}
-              </Text>
-            </View>
-          </React.Fragment>
-        ))}
+      {/* ── Stepper editorial (Fase 3a) ── */}
+      <View style={{paddingTop: 14}}>
+        <Stepper current={step} />
       </View>
 
       {step === 1 && (
@@ -1513,24 +1492,52 @@ function NewAlbumScreen({ navigation }) {
           </View>
           <View style={styles.newAlbumSection}>
             <Text style={styles.newAlbumLabel}>Tipo de evento</Text>
-            <View style={styles.presetGrid}>
-              {presets.map(p => (
-                <TouchableOpacity key={p.id} onPress={() => setPreset(p.id)} style={[styles.presetCard, preset === p.id && styles.presetCardOn]}>
-                  <Text style={styles.presetEmoji}>{p.emoji}</Text>
-                  <Text style={[styles.presetLabel, preset === p.id && styles.presetLabelOn]}>{p.label}</Text>
-                </TouchableOpacity>
-              ))}
+            <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 8}}>
+              {EVENTS.map(p => {
+                const active = preset === p.id;
+                return (
+                  <TouchableOpacity
+                    key={p.id}
+                    onPress={() => setPreset(p.id)}
+                    style={{
+                      width: '31.5%', aspectRatio: 1 / 1.1, borderRadius: 16,
+                      alignItems: 'center', justifyContent: 'center', gap: 8,
+                      backgroundColor: active ? C.brandLight : C.surface,
+                      borderWidth: active ? 1.5 : 1,
+                      borderColor: active ? C.brand : C.border,
+                    }}>
+                    {p.icon(active ? C.brand : C.text, 26)}
+                    <Text style={{
+                      fontSize: 11.5, textAlign: 'center', paddingHorizontal: 4,
+                      fontFamily: active ? F.semibold : F.regular,
+                      color: active ? C.brand : C.text,
+                    }}>
+                      {p.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           </View>
           <View style={styles.newAlbumSection}>
             <Text style={styles.newAlbumLabel}>Privacidad</Text>
-            <View style={styles.privacyRow}>
-              <TouchableOpacity onPress={() => setPrivacy('privado')} style={[styles.privacyBtn, privacy === 'privado' && styles.privacyBtnOn]}>
-                <Text style={[styles.privacyBtnText, privacy === 'privado' && styles.privacyBtnTextOn]}>Solo invitados</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => setPrivacy('publico')} style={[styles.privacyBtn, privacy === 'publico' && styles.privacyBtnOn]}>
-                <Text style={[styles.privacyBtnText, privacy === 'publico' && styles.privacyBtnTextOn]}>Publico</Text>
-              </TouchableOpacity>
+            <View style={{flexDirection: 'row', gap: 8, backgroundColor: C.surface2, borderRadius: 14, padding: 4}}>
+              {[{id: 'privado', l: 'Solo invitados'}, {id: 'publico', l: 'Público'}].map(p => {
+                const active = privacy === p.id;
+                return (
+                  <TouchableOpacity
+                    key={p.id}
+                    onPress={() => setPrivacy(p.id)}
+                    style={[
+                      {flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center'},
+                      active && {backgroundColor: C.surface, ...shadow.sm},
+                    ]}>
+                    <Text style={{fontSize: 13, fontFamily: active ? F.semibold : F.regular, color: active ? C.text : C.textFaint}}>
+                      {p.l}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           </View>
           <View style={styles.newAlbumSection}>
