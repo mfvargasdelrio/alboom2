@@ -43,6 +43,7 @@ import { AnimatedTabBar } from './src/components/animations/AnimatedTabBar';
 import { CopyLinkButton } from './src/components/animations/CopyLinkButton';
 import { WizardSuccessScreen } from './src/components/animations/WizardSuccessScreen';
 import { PhotoActionsRow } from './src/components/PhotoActionsRow';
+import { Image as ExpoImage } from 'expo-image';
 import Stepper from './src/screens/CreateAlbum/Stepper';
 import { EVENTS, EventIcon } from './src/screens/CreateAlbum/EventTypeIcons';
 import { GoogleIcon, OnbCamera, OnbZone, OnbPeople, OnbPlans } from './src/screens/auth/Illustrations';
@@ -174,7 +175,7 @@ function SignedImage({ path, style, resizeMode }) {
     return () => { alive = false; };
   }, [path]);
   if (!uri) return <View style={style} />;
-  return <Image source={{ uri }} style={style} resizeMode={resizeMode} />;
+  return <ExpoImage source={{ uri }} style={style} contentFit={resizeMode || 'cover'} cachePolicy="memory-disk" recyclingKey={uri} transition={0} />;
 }
 
 // ─── Bloqueo de álbumes privados (estilo Carpeta bloqueada) ───────────────────
@@ -2331,10 +2332,13 @@ const PhotoCell = React.memo(function PhotoCell({
       onPress={onPress}
       onLongPress={onLongPress}
       delayLongPress={350}>
-      <Image
+      <ExpoImage
         source={{ uri: photo.public_url }}
         style={{ width: '100%', height: '100%', borderRadius: 8, opacity: selectionMode && !isSelected ? 0.5 : 1 }}
-        resizeMode="cover"
+        contentFit="cover"
+        cachePolicy="memory-disk"
+        recyclingKey={photo.id}
+        transition={0}
       />
       {/* Overlay video */}
       {(photo.media_type === 'video' || isVideoFile(photo.public_url)) && !selectionMode && (
@@ -3120,10 +3124,13 @@ function AlbumDetailScreen({ route, navigation }) {
           }}
           onLongPress={() => enterSelectionMode(item.id)}
         >
-          <Image
+          <ExpoImage
             source={{ uri: item.public_url }}
             style={{ width: '100%', aspectRatio: 4 / 3, backgroundColor: C.surface2 }}
-            resizeMode="cover"
+            contentFit="cover"
+            cachePolicy="memory-disk"
+            recyclingKey={item.id}
+            transition={0}
           />
           {selectionMode && (
             <View style={{
@@ -4253,8 +4260,12 @@ function UploadScreen({ route }) {
   const loadRecentPhotos = async () => {
     setLoadingRecent(true);
     try {
-      // Va actualizando recentPhotos página a página (el contador sube en vivo).
-      const assets = await getCameraPhotos(partial => setRecentPhotos([...partial]));
+      // Carga progresiva, pero throttleada: actualizamos la UI cada ~1000 fotos
+      // (no en cada página de 200) para no re-renderizar de más mientras se scrollea.
+      let lastSet = 0;
+      const assets = await getCameraPhotos(partial => {
+        if (partial.length - lastSet >= 1000) { lastSet = partial.length; setRecentPhotos([...partial]); }
+      });
       setRecentPhotos(assets);
       // Detectar el nivel de acceso de la galería (granted-all vs limited)
       try {
@@ -5567,7 +5578,11 @@ function UploadScreen({ route }) {
                     }
                   }}
                   style={{position:'relative'}}>
-                  <Image
+                  <ExpoImage
+                    contentFit="cover"
+                    cachePolicy="memory-disk"
+                    recyclingKey={c.asset.id}
+                    transition={0}
                     source={{uri: c.asset.uri}}
                     style={{
                       width: previewThumb, height: previewThumb, borderRadius: 10,
@@ -5764,13 +5779,17 @@ function UploadScreen({ route }) {
               const passes = activeAlbum ? passesDateFilter(photo, activeAlbum) : true;
               return (
                 <View key={i} style={{marginRight: 6, position: 'relative'}}>
-                  <Image
+                  <ExpoImage
                     source={{ uri: photo.uri }}
                     style={{
                       width: 72, height: 72, borderRadius: 10,
                       backgroundColor: C.surface2,
                       opacity: activeAlbum && !passes ? 0.35 : 1,
                     }}
+                    contentFit="cover"
+                    cachePolicy="memory-disk"
+                    recyclingKey={photo.id}
+                    transition={0}
                   />
                   {activeAlbum && passes && (
                     <View style={{position: 'absolute', top: 4, right: 4, backgroundColor: C.successDark, borderRadius: 8, width: 16, height: 16, alignItems: 'center', justifyContent: 'center'}}>
