@@ -915,7 +915,9 @@ function NewAlbumScreen({ navigation }) {
   ];
 
   const formatDate = (date) => date.toLocaleDateString('es-CL', {day: 'numeric', month: 'short', year: 'numeric'});
+  const formatDateNoYear = (date) => date.toLocaleDateString('es-CL', {day: 'numeric', month: 'short'});
   const formatTime = (date) => date.toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit'});
+  const periodDays = Math.max(1, Math.ceil((endDate - startDate) / 86400000));
 
   // Calcula el centroide de un polígono (para guardar lat/lon del álbum)
   const polygonCentroid = (points) => ({
@@ -1079,32 +1081,9 @@ function NewAlbumScreen({ navigation }) {
           </Text>
         </View>
 
-        {/* Indicador de pasos — paso 3 */}
-        <View style={{flexDirection:'row', alignItems:'flex-start', paddingHorizontal:28, paddingTop:14, paddingBottom:10}}>
-          {[{n:1,label:'Básico'},{n:2,label:'Detalles'},{n:3,label:'Zona'}].map(({n,label},i) => (
-            <React.Fragment key={n}>
-              {i > 0 && (
-                <View style={{flex:1, height:2, marginTop:13, marginHorizontal:4,
-                  backgroundColor: n <= 3 ? C.brand : C.surface2}} />
-              )}
-              <View style={{alignItems:'center', gap:5}}>
-                <View style={{
-                  width:28, height:28, borderRadius:14,
-                  backgroundColor: n < 3 ? C.brand : C.brand,
-                  alignItems:'center', justifyContent:'center',
-                }}>
-                  {n < 3
-                    ? <Text style={{color:'white', fontSize:13, fontFamily:F.bold}}>✓</Text>
-                    : <Text style={{color:'white', fontSize:13, fontFamily:F.bold}}>{n}</Text>
-                  }
-                </View>
-                <Text style={{fontSize:10, fontFamily: n===3 ? F.semibold : F.regular,
-                  color: n===3 ? C.brand : C.textFaint}}>
-                  {label}
-                </Text>
-              </View>
-            </React.Fragment>
-          ))}
+        {/* Stepper editorial — paso 3 */}
+        <View style={{paddingTop: 6, paddingBottom: 4}}>
+          <Stepper current={3} />
         </View>
 
         {/* Buscador de ubicación */}
@@ -1409,6 +1388,7 @@ function NewAlbumScreen({ navigation }) {
             </TouchableOpacity>
             <TouchableOpacity
               style={[styles.btnPrimary, {flex: 2, marginHorizontal: 0, marginTop: 0, marginBottom: 0,
+                backgroundColor: '#1A1614',
                 opacity: (!canCreate || saving) ? 0.5 : 1}]}
               disabled={!canCreate || saving}
               onPress={handleCreateAlbum}>
@@ -1681,8 +1661,21 @@ function NewAlbumScreen({ navigation }) {
                 </View>
               </View>
               <View style={styles.newAlbumSection}>
-                <View style={styles.durationBadge}>
-                  <Text style={styles.durationText}>📅 Del {formatDate(startDate)} {formatTime(startDate)} al {formatDate(endDate)} {formatTime(endDate)}</Text>
+                <View style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.brandLight, borderRadius: 18, padding: 16}}>
+                  <View style={{width: 44, height: 44, borderRadius: 12, backgroundColor: C.surface, alignItems: 'center', justifyContent: 'center'}}>
+                    {EventIcon.clock(C.brand, 22)}
+                  </View>
+                  <View style={{flex: 1}}>
+                    <Text style={{fontSize: 11, letterSpacing: 1.2, textTransform: 'uppercase', color: C.brand, fontFamily: F.semibold, marginBottom: 3}}>
+                      {periodDays} día{periodDays !== 1 ? 's' : ''}
+                    </Text>
+                    <Text style={{fontSize: 16, color: C.text, fontFamily: F.display}}>
+                      <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>Del </Text>
+                      {formatDateNoYear(startDate)}
+                      <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}> al </Text>
+                      {formatDate(endDate)}
+                    </Text>
+                  </View>
                 </View>
               </View>
             </>

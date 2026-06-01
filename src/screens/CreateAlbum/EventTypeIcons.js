@@ -46,6 +46,12 @@ export const EventIcon = {
       <Path d="M18 7l7 7" stroke={c} strokeWidth={1.5} />
     </Svg>
   ),
+  clock: (c, s = 26) => (
+    <Svg width={s} height={s} viewBox="0 0 24 24" fill="none">
+      <Circle cx={12} cy={12} r={9} stroke={c} strokeWidth={1.6} />
+      <Path d="M12 7v5l3.5 2" stroke={c} strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" />
+    </Svg>
+  ),
 };
 
 // IDs alineados con los del NewAlbumScreen actual (cumple/boda/empresa/viaje/
