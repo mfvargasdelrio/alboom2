@@ -3692,6 +3692,7 @@ function UploadScreen({ route }) {
   const [locationPermission, setLocationPermission] = React.useState(null);
   const [mediaPermission, setMediaPermission] = React.useState(null);
   const [recentPhotos, setRecentPhotos] = React.useState([]);
+  const [loadingRecent, setLoadingRecent] = React.useState(false);
   const [autoUploadActive, setAutoUploadActive] = React.useState(false);
   const [activeAlbum, setActiveAlbum] = React.useState(null);
   const [uploadStatus, setUploadStatus] = React.useState('');
@@ -4086,8 +4087,10 @@ function UploadScreen({ route }) {
   };
 
   const loadRecentPhotos = async () => {
+    setLoadingRecent(true);
     try {
-      const assets = await getCameraPhotos(200);
+      // Va actualizando recentPhotos página a página (el contador sube en vivo).
+      const assets = await getCameraPhotos(partial => setRecentPhotos([...partial]));
       setRecentPhotos(assets);
       // Detectar el nivel de acceso de la galería (granted-all vs limited)
       try {
@@ -4098,6 +4101,8 @@ function UploadScreen({ route }) {
       } catch (_) {}
     } catch (e) {
       console.log('Error cargando fotos:', e);
+    } finally {
+      setLoadingRecent(false);
     }
   };
 
@@ -4203,24 +4208,41 @@ function UploadScreen({ route }) {
   // Obtiene EXCLUSIVAMENTE fotos tomadas con la cámara del dispositivo.
   // Filtra por álbum/ruta — no por GPS ni heurísticas de EXIF (más robusto).
   // Si no detecta álbum de cámara, devuelve [] y `setCameraAlbumName(null)`.
-  const getCameraPhotos = async (count = 500) => {
+  // Carga TODAS las fotos de la cámara paginando con endCursor (sin tope artificial
+  // de 200; un viaje puede tener miles). onPage(parcial) permite ir actualizando la
+  // UI a medida que llegan las páginas (estilo "scroll infinito"). PHOTO_LOAD_MAX es
+  // un tope de seguridad para librerías enormes.
+  const PHOTO_LOAD_PAGE = 200;
+  const PHOTO_LOAD_MAX = 10000;
+  const getCameraPhotos = async (onPage) => {
     const cameraAlbum = await findCameraAlbum();
     if (!cameraAlbum) {
       setCameraAlbumName(null);
       return [];
     }
     setCameraAlbumName(cameraAlbum.title);
+    let all = [];
+    let after;
     try {
-      const { assets } = await MediaLibrary.getAssetsAsync({
-        album: cameraAlbum,
-        mediaType: [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video],
-        sortBy: [['creationTime', false]],
-        first: count,
-      });
-      return assets || [];
+      while (all.length < PHOTO_LOAD_MAX) {
+        const page = await MediaLibrary.getAssetsAsync({
+          album: cameraAlbum,
+          mediaType: [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video],
+          sortBy: [['creationTime', false]],
+          first: PHOTO_LOAD_PAGE,
+          after,
+        });
+        const assets = page?.assets || [];
+        if (assets.length === 0) break;
+        all = all.concat(assets);
+        if (onPage) onPage(all);
+        if (!page.hasNextPage) break;
+        after = page.endCursor;
+      }
+      return all;
     } catch (e) {
       console.log('getCameraPhotos error:', e?.message || e);
-      return [];
+      return all;
     }
   };
 
@@ -4245,7 +4267,9 @@ function UploadScreen({ route }) {
         setPreparingPreview(false);
         return;
       }
-      freshPhotos = await getCameraPhotos(200);
+      freshPhotos = await getCameraPhotos((partial) => {
+        setUploadStatus('Cargando fotos de la cámara... (' + partial.length + ')');
+      });
     } catch (e) {
       setUploadStatus('Error al leer fotos: ' + e.message);
       setPreparingPreview(false);
@@ -5568,7 +5592,8 @@ function UploadScreen({ route }) {
       {recentPhotos.length > 0 && (
         <>
           <Text style={styles.recentTitle}>
-            Fotos en tu telefono ({recentPhotos.length})
+            Fotos en tu telefono ({recentPhotos.length}{loadingRecent ? '+' : ''})
+            {loadingRecent ? '  ·  cargando…' : ''}
           </Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{paddingHorizontal: 20, marginBottom: 4}}>
             {recentPhotos.slice(0, 15).map((photo, i) => {
