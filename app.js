@@ -174,6 +174,26 @@ function SignedImage({ path, style, resizeMode }) {
   return <Image source={{ uri }} style={style} resizeMode={resizeMode} />;
 }
 
+// ─── Bloqueo de álbumes privados (estilo Carpeta bloqueada) ───────────────────
+// Store a nivel de módulo: el estado "desbloqueado" se comparte entre pantallas
+// (Home, detalle) sin necesidad de context. Se resetea al mandar la app a
+// segundo plano (ver AppState más abajo) → cada sesión exige la clave de nuevo.
+const AlbumLock = {
+  unlocked: false,
+  listeners: new Set(),
+  set(v) {
+    if (this.unlocked === v) return;
+    this.unlocked = v;
+    this.listeners.forEach(l => { try { l(v); } catch (_) {} });
+  },
+  subscribe(l) { this.listeners.add(l); return () => this.listeners.delete(l); },
+};
+function useAlbumUnlocked() {
+  const [u, setU] = React.useState(AlbumLock.unlocked);
+  React.useEffect(() => AlbumLock.subscribe(setU), []);
+  return u;
+}
+
 // ─── Shared UI components ─────────────────────────────────────────────────────
 
 /**
@@ -202,6 +222,113 @@ function AppToggle({ value, onPress, accessibilityLabel }) {
         shadowOffset: {width: 0, height: 1}, elevation: 2,
       }} />
     </TouchableOpacity>
+  );
+}
+// ─────────────────────────────────────────────────────────────────────────────
+
+/**
+ * Modal de clave de álbumes privados. Cubre 3 flujos con `mode`:
+ *   'unlock' → ingresar la clave para desbloquear la sesión
+ *   'set'    → crear o cambiar la clave (si ya existe, pide la actual)
+ *   'remove' → quitar la clave (pide la actual)
+ * onSuccess() se llama al validar OK.
+ */
+function LockPasswordModal({ visible, mode, onClose, onSuccess }) {
+  const C = useC();
+  const [pwd, setPwd] = React.useState('');
+  const [pwd2, setPwd2] = React.useState('');
+  const [current, setCurrent] = React.useState('');
+  const [hasLock, setHasLock] = React.useState(false);
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+
+  React.useEffect(() => {
+    if (!visible) { setPwd(''); setPwd2(''); setCurrent(''); setErr(''); setBusy(false); return; }
+    if (mode === 'set') {
+      supabase.rpc('has_album_lock').then(({ data }) => setHasLock(!!data)).catch(() => {});
+    }
+  }, [visible, mode]);
+
+  const title = mode === 'unlock' ? '🔒 Álbumes privados'
+    : mode === 'remove' ? 'Quitar clave'
+    : (hasLock ? 'Cambiar clave' : 'Crear clave');
+  const cta = mode === 'unlock' ? 'Desbloquear' : mode === 'remove' ? 'Quitar' : 'Guardar';
+
+  const submit = async () => {
+    setErr(''); setBusy(true);
+    try {
+      if (mode === 'unlock') {
+        const { data, error } = await supabase.rpc('verify_album_lock', { password: pwd });
+        if (error) throw error;
+        if (!data) { setErr('Clave incorrecta'); setBusy(false); return; }
+      } else if (mode === 'set') {
+        if (pwd.length < 4) { setErr('La clave debe tener al menos 4 caracteres'); setBusy(false); return; }
+        if (pwd !== pwd2) { setErr('Las claves no coinciden'); setBusy(false); return; }
+        const { data, error } = await supabase.rpc('set_album_lock', {
+          new_password: pwd,
+          current_password: hasLock ? current : null,
+        });
+        if (error) { setErr(error.message || 'No se pudo guardar'); setBusy(false); return; }
+        if (!data) { setErr('No se pudo guardar'); setBusy(false); return; }
+      } else if (mode === 'remove') {
+        const { data, error } = await supabase.rpc('clear_album_lock', { current_password: current });
+        if (error) throw error;
+        if (!data) { setErr('Clave incorrecta'); setBusy(false); return; }
+      }
+      setBusy(false);
+      onSuccess && onSuccess();
+    } catch (e) {
+      setErr(e?.message || 'Error'); setBusy(false);
+    }
+  };
+
+  const input = (val, setVal, ph) => (
+    <TextInput
+      value={val}
+      onChangeText={setVal}
+      placeholder={ph}
+      placeholderTextColor={C.textFaint}
+      secureTextEntry
+      autoCapitalize="none"
+      style={{
+        backgroundColor: C.surface2, borderRadius: 12, paddingHorizontal: 14,
+        paddingVertical: 12, fontSize: 16, color: C.text, marginBottom: 10,
+        borderWidth: 1, borderColor: C.border,
+      }}
+    />
+  );
+
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+      <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 24 }}>
+        <View style={{ backgroundColor: C.surface, borderRadius: 18, padding: 22 }}>
+          <Text style={{ fontSize: 18, fontFamily: F.semibold, color: C.text, marginBottom: 4 }}>{title}</Text>
+          <Text style={{ fontSize: 13, color: C.textFaint, marginBottom: 16, fontFamily: F.regular }}>
+            {mode === 'unlock' ? 'Ingresá tu clave para ver los álbumes privados.'
+              : mode === 'remove' ? 'Ingresá tu clave actual. Los álbumes dejarán de estar bloqueados.'
+              : (hasLock ? 'Ingresá tu clave actual y la nueva.' : 'Elegí una clave para tus álbumes privados (mínimo 4 caracteres).')}
+          </Text>
+
+          {(mode === 'remove' || (mode === 'set' && hasLock)) && input(current, setCurrent, 'Clave actual')}
+          {(mode === 'unlock') && input(pwd, setPwd, 'Clave')}
+          {(mode === 'set') && input(pwd, setPwd, hasLock ? 'Nueva clave' : 'Clave')}
+          {(mode === 'set') && input(pwd2, setPwd2, 'Repetir clave')}
+
+          {err ? <Text style={{ color: C.error, fontSize: 13, marginBottom: 10, fontFamily: F.medium }}>{err}</Text> : null}
+
+          <View style={{ flexDirection: 'row', gap: 10, marginTop: 6 }}>
+            <TouchableOpacity onPress={onClose} disabled={busy}
+              style={{ flex: 1, paddingVertical: 13, borderRadius: 12, alignItems: 'center', backgroundColor: C.surface2 }}>
+              <Text style={{ color: C.text, fontFamily: F.semibold }}>Cancelar</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={submit} disabled={busy}
+              style={{ flex: 1, paddingVertical: 13, borderRadius: 12, alignItems: 'center', backgroundColor: mode === 'remove' ? C.error : C.brand, opacity: busy ? 0.6 : 1 }}>
+              <Text style={{ color: 'white', fontFamily: F.semibold }}>{busy ? '...' : cta}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
   );
 }
 // ─────────────────────────────────────────────────────────────────────────────
@@ -287,6 +414,7 @@ const dbToAlbum = (row) => {
     ownerId: row.owner_id || null,
     isActive: row.is_active !== false,
     privacy: row.privacy || 'privado',
+    isLocked: row.is_locked === true,
     invite_link: row.invite_link || '',
     created_at: row.created_at,
     cover_url: row.cover_url || null,
@@ -1822,6 +1950,8 @@ function HomeScreen({ navigation }) {
   const [usedBytes, setUsedBytes] = React.useState(0);
   const [user, setUser] = React.useState(null);
   const [sharedCount, setSharedCount] = React.useState(0); // álbumes donde otros también colaboran
+  const unlocked = useAlbumUnlocked();
+  const [unlockModal, setUnlockModal] = React.useState(false);
   const HOME_MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB plan Free
   const fadeAnim = React.useRef(new Animated.Value(0)).current;
   const slideAnim = React.useRef(new Animated.Value(30)).current;
@@ -2012,6 +2142,9 @@ function HomeScreen({ navigation }) {
     </Animated.View>
   );
 
+  const lockedCount = albums.filter(a => a.isLocked).length;
+  const visibleAlbums = unlocked ? albums : albums.filter(a => !a.isLocked);
+
   return (
     <View style={{ flex: 1 }}>
     <ScrollView
@@ -2040,11 +2173,35 @@ function HomeScreen({ navigation }) {
         <FlatList
           horizontal
           showsHorizontalScrollIndicator={false}
-          data={albums.slice(0, 6)}
+          data={visibleAlbums.slice(0, 6)}
           keyExtractor={(a) => a.id}
           renderItem={({item}) => <AlbumCardRail album={item} navigation={navigation} />}
           contentContainerStyle={{paddingHorizontal: 20, gap: 12, paddingBottom: 12}}
         />
+      )}
+
+      {/* ── Carpeta privada: card para desbloquear / bloquear ── */}
+      {lockedCount > 0 && (
+        <TouchableOpacity
+          onPress={() => { if (unlocked) { AlbumLock.set(false); } else { setUnlockModal(true); } }}
+          style={{
+            marginHorizontal: 20, marginBottom: 12, padding: 16, borderRadius: 16,
+            backgroundColor: C.surface2, flexDirection: 'row', alignItems: 'center', gap: 12,
+            borderWidth: 1, borderColor: C.border,
+          }}>
+          <Text style={{ fontSize: 22 }}>{unlocked ? '🔓' : '🔒'}</Text>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 15, fontFamily: F.semibold, color: C.text }}>
+              {unlocked ? 'Álbumes privados visibles' : 'Álbumes privados'}
+            </Text>
+            <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }}>
+              {unlocked
+                ? `${lockedCount} álbum${lockedCount !== 1 ? 'es' : ''} · tocá para bloquear`
+                : `${lockedCount} álbum${lockedCount !== 1 ? 'es' : ''} ocultos · tocá para desbloquear`}
+            </Text>
+          </View>
+          <Text style={{ color: C.textFaint, fontSize: 18 }}>›</Text>
+        </TouchableOpacity>
       )}
 
       <TouchableOpacity style={styles.btnPrimary} onPress={() => navigation.navigate('NewAlbum')}>
@@ -2052,6 +2209,12 @@ function HomeScreen({ navigation }) {
       </TouchableOpacity>
     </ScrollView>
     <RefreshLogo refreshing={refreshing} />
+    <LockPasswordModal
+      visible={unlockModal}
+      mode="unlock"
+      onClose={() => setUnlockModal(false)}
+      onSuccess={() => { setUnlockModal(false); AlbumLock.set(true); }}
+    />
     </View>
   );
 }
@@ -7037,6 +7200,7 @@ function ShareAlbumScreen({ route, navigation }) {
   const styles = useStyles();
   const { album } = route.params;
   const [isPublic, setIsPublic] = React.useState(album?.privacy === 'publico');
+  const [isLocked, setIsLocked] = React.useState(album?.isLocked === true);
   const [savingPrivacy, setSavingPrivacy] = React.useState(false);
   const [currentUserId, setCurrentUserId] = React.useState(null);
 
@@ -7063,6 +7227,34 @@ function ShareAlbumScreen({ route, navigation }) {
       .eq('id', album.id)
       .eq('owner_id', currentUserId);
     setSavingPrivacy(false);
+  };
+
+  const toggleLock = async () => {
+    if (!currentUserId || currentUserId !== album.ownerId) {
+      Alert.alert('Sin permiso', 'Solo el dueño del álbum puede bloquearlo.');
+      return;
+    }
+    const newVal = !isLocked;
+    if (newVal) {
+      // Para bloquear necesitás tener una clave de álbumes privados creada.
+      const { data: has } = await supabase.rpc('has_album_lock');
+      if (!has) {
+        Alert.alert(
+          'Falta tu clave',
+          'Primero creá tu clave de álbumes privados en Perfil → Álbumes privados, y después bloqueá este álbum.'
+        );
+        return;
+      }
+    }
+    setIsLocked(newVal);
+    setSavingPrivacy(true);
+    await supabase
+      .from('albums')
+      .update({ is_locked: newVal })
+      .eq('id', album.id)
+      .eq('owner_id', currentUserId);
+    setSavingPrivacy(false);
+    if (newVal) AlbumLock.set(true); // el dueño acaba de bloquearlo; mantené visible esta sesión
   };
 
   const handleShare = (method) => {
@@ -7110,6 +7302,17 @@ function ShareAlbumScreen({ route, navigation }) {
               </Text>
             </View>
             <AppToggle value={isPublic} onPress={togglePrivacy} accessibilityLabel="Álbum público" />
+          </View>
+          <View style={[styles.configRow, { borderBottomWidth: 0 }]}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.configVal}>🔒 Álbum privado (con clave)</Text>
+              <Text style={styles.notifSettingDesc}>
+                {isLocked
+                  ? 'Oculto del listado; se abre con tu clave de álbumes privados'
+                  : 'Protegelo con tu clave personal (Carpeta privada)'}
+              </Text>
+            </View>
+            <AppToggle value={isLocked} onPress={toggleLock} accessibilityLabel="Álbum privado con clave" />
           </View>
         </View>
         {savingPrivacy && (
@@ -8617,11 +8820,14 @@ function ProfileScreen({ navigation }) {
 
   const MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB plan Free
   const [refreshing, setRefreshing] = React.useState(false);
+  const [hasLock, setHasLock] = React.useState(false);
+  const [lockModal, setLockModal] = React.useState(null); // null | 'set' | 'remove'
 
   const loadProfile = async () => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return;
     setUser(user);
+    supabase.rpc('has_album_lock').then(({ data }) => setHasLock(!!data)).catch(() => {});
     // Álbumes propios + zonas activas
     const { data: ownedAlbums } = await supabase
       .from('albums')
@@ -8714,7 +8920,17 @@ function ProfileScreen({ navigation }) {
 
   const usagePct = Math.min((usedBytes / MAX_BYTES) * 100, 100);
 
+  const openLockOptions = () => {
+    if (!hasLock) { setLockModal('set'); return; }
+    Alert.alert('Álbumes privados', 'Tu clave está activada.', [
+      { text: 'Cambiar clave', onPress: () => setLockModal('set') },
+      { text: 'Quitar clave', style: 'destructive', onPress: () => setLockModal('remove') },
+      { text: 'Cancelar', style: 'cancel' },
+    ]);
+  };
+
   return (
+    <>
     <ScrollView
       style={styles.container}
       contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
@@ -8819,6 +9035,16 @@ function ProfileScreen({ navigation }) {
           <AppToggle value={theme.dark} onPress={() => theme.toggle()} accessibilityLabel="Activar modo oscuro" />
         </View>
 
+        <TouchableOpacity style={styles.profileSettingRow} onPress={openLockOptions}>
+          <View style={{flex:1}}>
+            <Text style={styles.profileSettingLabel}>Álbumes privados</Text>
+            <Text style={styles.profileSettingSub}>
+              {hasLock ? 'Clave activada · tocá para cambiar o quitar' : 'Protegé álbumes con una clave'}
+            </Text>
+          </View>
+          <Text style={{color: C.textFaint, fontSize: 18}}>{hasLock ? '🔒' : '›'}</Text>
+        </TouchableOpacity>
+
         <TouchableOpacity style={styles.profileSettingRow} onPress={() => navigation.navigate('Privacidad')}>
           <View style={{flex:1}}>
             <Text style={styles.profileSettingLabel}>Privacidad</Text>
@@ -8851,6 +9077,19 @@ function ProfileScreen({ navigation }) {
         </Text>
       </TouchableOpacity>
     </ScrollView>
+    <LockPasswordModal
+      visible={lockModal !== null}
+      mode={lockModal || 'set'}
+      onClose={() => setLockModal(null)}
+      onSuccess={() => {
+        const wasRemove = lockModal === 'remove';
+        setLockModal(null);
+        setHasLock(!wasRemove);
+        if (wasRemove) AlbumLock.set(false);
+        Alert.alert('Listo', wasRemove ? 'Quitaste la clave de álbumes privados.' : 'Clave guardada.');
+      }}
+    />
+    </>
   );
 }
 
@@ -9556,6 +9795,9 @@ function App() {
         checkPendingPhotos();
         checkWeeklySummary();
         checkGeoPending();
+      } else {
+        // App a segundo plano/inactiva → re-bloquear los álbumes privados.
+        AlbumLock.set(false);
       }
     });
     // También revisar al arrancar la app
