@@ -19,12 +19,35 @@ import { useColorScheme } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { useFonts, DMSans_400Regular, DMSans_500Medium, DMSans_600SemiBold, DMSans_700Bold } from '@expo-google-fonts/dm-sans';
+import { useFonts } from 'expo-font';
+// ── Fuentes alboom v1 (handoff Claude Design) ──
+import {
+  Newsreader_500Medium,
+  Newsreader_700Bold,
+  Newsreader_500Medium_Italic,
+} from '@expo-google-fonts/newsreader';
+import {
+  Geist_400Regular,
+  Geist_500Medium,
+  Geist_600SemiBold,
+  Geist_700Bold,
+} from '@expo-google-fonts/geist';
+import { JetBrainsMono_400Regular } from '@expo-google-fonts/jetbrains-mono';
+// DM Sans se mantiene como fallback de seguridad durante la transición
+import { DMSans_400Regular, DMSans_500Medium, DMSans_600SemiBold, DMSans_700Bold } from '@expo-google-fonts/dm-sans';
+import { StatusToast } from './src/components/animations/StatusToast';
+import { UploadIndicator } from './src/components/animations/UploadIndicator';
+import { ReactionPicker } from './src/components/animations/ReactionPicker';
+import { RefreshLogo } from './src/components/animations/RefreshLogo';
+import { AnimatedTabBar } from './src/components/animations/AnimatedTabBar';
+import { CopyLinkButton } from './src/components/animations/CopyLinkButton';
+import { WizardSuccessScreen } from './src/components/animations/WizardSuccessScreen';
+import { PhotoActionsRow } from './src/components/PhotoActionsRow';
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
 import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system';
 import { STORE_LINKS, buildInviteMessage } from './src/config/links';
-import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE } from './src/theme';
+import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
 import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtRelative, formatBytes } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
 import { albumDateStart, albumDateEnd, passesDateFilter as assetPassesDateFilter } from './src/utils/dateFilters';
@@ -39,6 +62,7 @@ import {
   sendPushBatch,
   notifyAlbumCollaborators,
 } from './src/services/pushNotifications';
+import { initPurchases, purchaseProduct, restorePurchases, PRODUCT_IDS } from './src/services/payments';
 import {
   enqueuePendingUploads,
   claimPendingUploads,
@@ -49,6 +73,7 @@ import {
   markPendingUploadSucceeded,
   getAssetMediaType,
 } from './src/services/uploadQueue';
+import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled, getPendingGeoUploads, uploadPendingForAlbum, clearPendingGeoUpload } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
 
@@ -62,6 +87,92 @@ TaskManager.defineTask(LOCATION_TASK, async ({ data, error }) => {
 
 // ─── Push Notifications ───────────────────────────────────────────────────────
 setupPushNotificationHandler();
+
+// ─── URLs firmadas para Storage privado ───────────────────────────────────────
+// El bucket 'alubum-photos' es privado: las fotos solo se ven con una URL firmada
+// (válida por tiempo limitado) que únicamente puede generar un miembro del álbum
+// (gateado por RLS). Cacheamos en memoria por storage_path para no re-firmar ni
+// re-descargar en cada render.
+const PHOTO_BUCKET = 'alubum-photos';
+const SIGNED_URL_TTL = 3600; // segundos (1h)
+const _signedUrlCache = new Map(); // storage_path -> { url, exp }
+
+// Acepta un storage_path crudo o una URL pública legacy y devuelve el path limpio.
+function storagePathOf(value) {
+  if (!value || typeof value !== 'string') return null;
+  const marker = '/' + PHOTO_BUCKET + '/';
+  const i = value.indexOf(marker);
+  if (i !== -1) return decodeURIComponent(value.slice(i + marker.length).split('?')[0]);
+  if (value.startsWith('http')) return null; // URL de otro bucket / desconocida
+  return value;
+}
+
+async function signOne(value) {
+  const path = storagePathOf(value);
+  if (!path) return null;
+  const now = Date.now();
+  const hit = _signedUrlCache.get(path);
+  if (hit && hit.exp > now + 60000) return hit.url;
+  const { data, error } = await supabase.storage.from(PHOTO_BUCKET).createSignedUrl(path, SIGNED_URL_TTL);
+  if (error || !data?.signedUrl) return null;
+  _signedUrlCache.set(path, { url: data.signedUrl, exp: now + SIGNED_URL_TTL * 1000 });
+  return data.signedUrl;
+}
+
+// Firma una lista de valores (storage_path o URL legacy) en lote.
+// Devuelve un Map: value_original -> signedUrl.
+async function signMany(values) {
+  const out = new Map();
+  const now = Date.now();
+  const need = []; // { value, path }
+  for (const v of values) {
+    const path = storagePathOf(v);
+    if (!path) continue;
+    const hit = _signedUrlCache.get(path);
+    if (hit && hit.exp > now + 60000) { out.set(v, hit.url); continue; }
+    need.push({ value: v, path });
+  }
+  if (need.length) {
+    const paths = [...new Set(need.map(n => n.path))];
+    const { data } = await supabase.storage.from(PHOTO_BUCKET).createSignedUrls(paths, SIGNED_URL_TTL);
+    const byPath = new Map();
+    if (data) {
+      for (const item of data) {
+        if (item.signedUrl && !item.error) {
+          _signedUrlCache.set(item.path, { url: item.signedUrl, exp: now + SIGNED_URL_TTL * 1000 });
+          byPath.set(item.path, item.signedUrl);
+        }
+      }
+    }
+    for (const n of need) {
+      const url = byPath.get(n.path);
+      if (url) out.set(n.value, url);
+    }
+  }
+  return out;
+}
+
+// Reemplaza el campo `field` de cada fila por una URL firmada (derivada de storage_path).
+async function withSignedPhotoUrls(rows, field = 'public_url', pathField = 'storage_path') {
+  if (!rows?.length) return rows;
+  const map = await signMany(rows.map(r => r[pathField] || r[field]));
+  return rows.map(r => {
+    const signed = map.get(r[pathField] || r[field]);
+    return signed ? { ...r, [field]: signed } : r;
+  });
+}
+
+// <Image> que firma su fuente bajo demanda (para portadas guardadas como storage_path).
+function SignedImage({ path, style, resizeMode }) {
+  const [uri, setUri] = React.useState(null);
+  React.useEffect(() => {
+    let alive = true;
+    signOne(path).then(u => { if (alive) setUri(u); });
+    return () => { alive = false; };
+  }, [path]);
+  if (!uri) return <View style={style} />;
+  return <Image source={{ uri }} style={style} resizeMode={resizeMode} />;
+}
 
 // ─── Shared UI components ─────────────────────────────────────────────────────
 
@@ -130,6 +241,20 @@ const Stack = createNativeStackNavigator();
 const HomeStackNav = createNativeStackNavigator();
 const ProfileStackNav = createNativeStackNavigator();
 
+// Permisos de colaborador. 3 roles + dueño:
+//   'view'   → ver, reaccionar y comentar
+//   'collab' → + subir fotos y borrar las propias
+//   'editor' → + borrar cualquier foto, editar zona/fechas y portada
+//   'owner'  → control total (resuelto aparte comparando con owner_id)
+// Normaliza valores históricos ('viewer' y 'editor' se usaban sin aplicarse).
+const normalizeRole = (r) => {
+  if (r === 'view' || r === 'viewer') return 'view';
+  if (r === 'editor' || r === 'admin') return 'editor';
+  return 'collab'; // default seguro: coincide con el comportamiento previo (subir + borrar propias)
+};
+const roleCanUpload = (role) => role === 'owner' || role === 'editor' || role === 'collab';
+const roleIsEditor = (role) => role === 'owner' || role === 'editor';
+
 // Convierte una fila de Supabase al formato interno del app
 const dbToAlbum = (row) => {
   let polygonPoints = null;
@@ -158,11 +283,13 @@ const dbToAlbum = (row) => {
     maxPhotosPerUser: row.max_photos_per_user ?? null,
     uploadQuality: row.upload_quality || 'media',
     allowCollabInvites: row.allow_collab_invites === true,
+    allowDownload: row.allow_download !== false, // default: descargas permitidas
     ownerId: row.owner_id || null,
     isActive: row.is_active !== false,
     privacy: row.privacy || 'privado',
     invite_link: row.invite_link || '',
     created_at: row.created_at,
+    cover_url: row.cover_url || null,
   };
 };
 
@@ -305,6 +432,292 @@ const autoUploadCheck = async () => {
 
 // ─────────────────────────────────────────────────────────────────────────────
 
+// ── Pantalla para editar un álbum existente ──────────────────────────────
+// Dueño: todos los ajustes. Editor: nombre, emoji, calidad y fechas.
+// No edita la geometría de la zona (eso queda fijo al crear).
+function EditAlbumScreen({ route, navigation }) {
+  const C = useC();
+  const styles = useStyles();
+  const insets = useSafeAreaInsets();
+  const { album } = route.params;
+
+  const presets = [
+    {id: 'cumple',   emoji: '🎂', label: 'Cumpleaños'},
+    {id: 'boda',     emoji: '💍', label: 'Boda'},
+    {id: 'empresa',  emoji: '🏢', label: 'Empresa'},
+    {id: 'viaje',    emoji: '✈️',  label: 'Viaje'},
+    {id: 'festival', emoji: '🎪', label: 'Festival'},
+    {id: 'custom',   emoji: '✏️', label: 'Personalizado'},
+  ];
+
+  // Estados pre-cargados con los datos actuales del álbum
+  const [name, setName] = React.useState(album.name || '');
+  const initialPreset = presets.find(p => p.emoji === album.emoji)?.id || 'custom';
+  const [preset, setPreset] = React.useState(initialPreset);
+  const [privacy, setPrivacy] = React.useState(album.privacy || 'privado');
+  const [allowCollabInvites, setAllowCollabInvites] = React.useState(album.allowCollabInvites === true);
+  const [allowDownload, setAllowDownload] = React.useState(album.allowDownload !== false);
+  const [albumQuality, setAlbumQuality] = React.useState(album.uploadQuality || 'media');
+  const [maxPhotosPerUser, setMaxPhotosPerUser] = React.useState(album.maxPhotosPerUser);
+  const [dateFilter, setDateFilter] = React.useState(album.dateFilter !== false);
+  const [startDate, setStartDate] = React.useState(album.startDate ? new Date(album.startDate) : new Date());
+  const [endDate, setEndDate] = React.useState(album.endDate ? new Date(album.endDate) : new Date(Date.now() + 5*24*60*60*1000));
+  const [showStartDate, setShowStartDate] = React.useState(false);
+  const [showStartTime, setShowStartTime] = React.useState(false);
+  const [showEndDate, setShowEndDate] = React.useState(false);
+  const [showEndTime, setShowEndTime] = React.useState(false);
+  const [saving, setSaving] = React.useState(false);
+  // El dueño ve todos los ajustes; un editor solo nombre, emoji y fechas.
+  const [isOwner, setIsOwner] = React.useState(album.ownerId == null);
+  React.useEffect(() => {
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      setIsOwner(!!user && user.id === album.ownerId);
+    })();
+  }, []);
+
+  const formatDateUI = (date) => date.toLocaleDateString('es-CL', {day: 'numeric', month: 'short', year: 'numeric'});
+  const formatTimeUI = (date) => date.toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit'});
+
+  const handleSave = async () => {
+    setSaving(true);
+    const safeName = sanitizeText(name, 'name');
+    if (!safeName) {
+      Alert.alert('Error', 'El nombre del álbum no es válido.');
+      setSaving(false);
+      return;
+    }
+    const selectedPreset = presets.find(p => p.id === preset);
+    const newEmoji = selectedPreset?.emoji || album.emoji || '📸';
+
+    // Campos que cualquier editor puede cambiar
+    const payload = {
+      name: safeName,
+      emoji: newEmoji,
+      upload_quality: albumQuality,
+      date_filter: dateFilter,
+      start_date: dateFilter ? startDate.toISOString() : null,
+      end_date: dateFilter ? endDate.toISOString() : null,
+    };
+    // Campos reservados al dueño (el trigger del servidor también los protege)
+    if (isOwner) {
+      payload.privacy = privacy;
+      payload.allow_collab_invites = allowCollabInvites;
+      payload.allow_download = allowDownload;
+      payload.max_photos_per_user = maxPhotosPerUser;
+    }
+    const { error } = await supabase.from('albums').update(payload).eq('id', album.id);
+
+    setSaving(false);
+    if (error) {
+      Alert.alert('Error', 'No se pudo guardar: ' + (error.message || ''));
+    } else {
+      Alert.alert('Cambios guardados', 'El álbum se actualizó correctamente.', [
+        { text: 'OK', onPress: () => navigation.goBack() },
+      ]);
+    }
+  };
+
+  const handleDelete = () => {
+    Alert.alert(
+      'Eliminar álbum',
+      `¿Eliminar "${album.name}" permanentemente? Esta acción no se puede deshacer y borrará todas las fotos del álbum.`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Eliminar',
+          style: 'destructive',
+          onPress: async () => {
+            const { error } = await supabase.from('albums').delete().eq('id', album.id);
+            if (error) Alert.alert('Error', error.message);
+            else navigation.navigate('HomeRoot');
+          },
+        },
+      ]
+    );
+  };
+
+  return (
+    <ScrollView style={{flex: 1, backgroundColor: C.bg}} contentContainerStyle={{paddingBottom: insets.bottom + 40}}>
+      {/* Hero header pink */}
+      <View style={styles.editAlbumHero}>
+        <View style={styles.editAlbumHeroTop}>
+          <TouchableOpacity onPress={() => navigation.goBack()} style={styles.albumHeroIconBtn} accessibilityLabel="Volver">
+            <Text style={{fontSize: 18, color: 'white', fontFamily: F.semibold}}>←</Text>
+          </TouchableOpacity>
+        </View>
+        <Text style={styles.editAlbumTitle}>
+          Editar <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>álbum</Text>
+        </Text>
+        <Text style={styles.editAlbumSub}>
+          La zona geográfica no se puede modificar una vez creado el álbum.
+        </Text>
+      </View>
+
+      {/* Form */}
+      <View style={{paddingHorizontal: 22, paddingTop: 24}}>
+        {/* Nombre */}
+        <Text style={styles.editFieldLabel}>NOMBRE DEL ÁLBUM</Text>
+        <TextInput
+          style={styles.editFieldInput}
+          placeholder="Ej: Cumpleaños de Sofía"
+          placeholderTextColor={C.textFaint}
+          value={name}
+          onChangeText={setName}
+          maxLength={80}
+        />
+
+        {/* Tipo de evento */}
+        <Text style={[styles.editFieldLabel, {marginTop: 28}]}>TIPO DE EVENTO</Text>
+        <View style={styles.editPresetGrid}>
+          {presets.map(p => (
+            <TouchableOpacity
+              key={p.id}
+              onPress={() => setPreset(p.id)}
+              style={[styles.editPresetCard, preset === p.id && styles.editPresetCardSelected]}>
+              <Text style={{fontSize: 26}}>{p.emoji}</Text>
+              <Text style={[styles.editPresetLabel, preset === p.id && {color: C.brand, fontFamily: F.semibold}]}>{p.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* Privacidad */}
+        {isOwner && (<>
+        <Text style={[styles.editFieldLabel, {marginTop: 28}]}>PRIVACIDAD</Text>
+        <View style={styles.editTabs}>
+          <TouchableOpacity
+            onPress={() => setPrivacy('privado')}
+            style={[styles.editTab, privacy === 'privado' && styles.editTabActive]}>
+            <Text style={[styles.editTabText, privacy === 'privado' && styles.editTabTextActive]}>Solo invitados</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setPrivacy('publico')}
+            style={[styles.editTab, privacy === 'publico' && styles.editTabActive]}>
+            <Text style={[styles.editTabText, privacy === 'publico' && styles.editTabTextActive]}>Público</Text>
+          </TouchableOpacity>
+        </View>
+        </>)}
+
+        {/* Toggles */}
+        <View style={[styles.configBlock, {marginTop: 20, marginHorizontal: 0}]}>
+          {isOwner && (
+          <View style={styles.configRow}>
+            <View style={{flex: 1}}>
+              <Text style={styles.configLabel}>Permitir invitaciones de colaboradores</Text>
+              <Text style={{fontSize: 11, color: C.textFaint, marginTop: 2, fontFamily: F.regular}}>
+                Los colaboradores pueden invitar a otros
+              </Text>
+            </View>
+            <AppToggle value={allowCollabInvites} onPress={() => setAllowCollabInvites(v => !v)} accessibilityLabel="Permitir invitaciones de colaboradores" />
+          </View>
+          )}
+
+          {isOwner && (
+          <View style={styles.configRow}>
+            <View style={{flex: 1}}>
+              <Text style={styles.configLabel}>Permitir descargar fotos</Text>
+              <Text style={{fontSize: 11, color: C.textFaint, marginTop: 2, fontFamily: F.regular}}>
+                {allowDownload ? 'Todos pueden guardar las fotos del álbum' : 'Solo tú y los editores pueden descargar'}
+              </Text>
+            </View>
+            <AppToggle value={allowDownload} onPress={() => setAllowDownload(v => !v)} accessibilityLabel="Permitir descargar fotos" />
+          </View>
+          )}
+
+          <View style={styles.configRow}>
+            <View style={{flex: 1}}>
+              <Text style={styles.configLabel}>Limitar por fecha y hora</Text>
+              <Text style={{fontSize: 11, color: C.textFaint, marginTop: 2, fontFamily: F.regular}}>
+                Las fotos solo se suben durante el período definido
+              </Text>
+            </View>
+            <AppToggle value={dateFilter} onPress={() => setDateFilter(v => !v)} accessibilityLabel="Limitar por fecha" />
+          </View>
+        </View>
+
+        {/* Date pickers (solo si dateFilter) */}
+        {dateFilter && (
+          <View style={[styles.configBlock, {marginTop: 12, marginHorizontal: 0}]}>
+            <TouchableOpacity style={styles.configRow} onPress={() => setShowStartDate(true)}>
+              <Text style={styles.configLabel}>Inicio</Text>
+              <Text style={{fontFamily: F.medium, color: C.text, fontSize: 14}}>
+                {formatDateUI(startDate)} · {formatTimeUI(startDate)}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]} onPress={() => setShowEndDate(true)}>
+              <Text style={styles.configLabel}>Cierre</Text>
+              <Text style={{fontFamily: F.medium, color: C.text, fontSize: 14}}>
+                {formatDateUI(endDate)} · {formatTimeUI(endDate)}
+              </Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* Calidad de subida */}
+        <Text style={[styles.editFieldLabel, {marginTop: 28}]}>CALIDAD DE SUBIDA</Text>
+        <View style={styles.editTabs}>
+          {[
+            {id: 'alta', label: 'Alta', desc: '1920px · 85%'},
+            {id: 'media', label: 'Media', desc: '1280px · 72%'},
+            {id: 'baja', label: 'Baja', desc: '800px · 50%'},
+          ].map(q => (
+            <TouchableOpacity
+              key={q.id}
+              onPress={() => setAlbumQuality(q.id)}
+              style={[styles.editQualityCard, albumQuality === q.id && styles.editQualityCardSelected]}>
+              <Text style={[styles.editQualityLabel, albumQuality === q.id && {color: 'white'}]}>{q.label}</Text>
+              <Text style={[styles.editQualityDesc, albumQuality === q.id && {color: 'rgba(255,255,255,0.85)'}]}>{q.desc}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {/* Botón guardar */}
+        <TouchableOpacity
+          onPress={handleSave}
+          disabled={saving}
+          style={[styles.btnPrimary, {marginHorizontal: 0, marginTop: 32, marginBottom: 12, opacity: saving ? 0.6 : 1}]}>
+          <Text style={styles.btnText}>{saving ? 'Guardando...' : 'Guardar cambios'}</Text>
+        </TouchableOpacity>
+
+        {/* Eliminar álbum — solo el dueño */}
+        {isOwner && (
+          <TouchableOpacity onPress={handleDelete} style={{paddingVertical: 14, alignItems: 'center', marginTop: 8}}>
+            <Text style={{fontSize: 13, color: C.error, fontFamily: F.medium, textDecorationLine: 'underline'}}>
+              Eliminar álbum permanentemente
+            </Text>
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* Date pickers (nativos) */}
+      {showStartDate && (
+        <DateTimePicker
+          value={startDate} mode="date" display="default"
+          onChange={(e, d) => { setShowStartDate(false); if (d) { setStartDate(d); setShowStartTime(true); } }}
+        />
+      )}
+      {showStartTime && (
+        <DateTimePicker
+          value={startDate} mode="time" display="default"
+          onChange={(e, d) => { setShowStartTime(false); if (d) setStartDate(d); }}
+        />
+      )}
+      {showEndDate && (
+        <DateTimePicker
+          value={endDate} mode="date" display="default"
+          onChange={(e, d) => { setShowEndDate(false); if (d) { setEndDate(d); setShowEndTime(true); } }}
+        />
+      )}
+      {showEndTime && (
+        <DateTimePicker
+          value={endDate} mode="time" display="default"
+          onChange={(e, d) => { setShowEndTime(false); if (d) setEndDate(d); }}
+        />
+      )}
+    </ScrollView>
+  );
+}
+
 function NewAlbumScreen({ navigation }) {
   const C = useC();
   const styles = useStyles();
@@ -321,12 +734,14 @@ function NewAlbumScreen({ navigation }) {
   const [showEndDate, setShowEndDate] = React.useState(false);
   const [showEndTime, setShowEndTime] = React.useState(false);
   const [showShareModal, setShowShareModal] = React.useState(false);
+  const [showSuccess, setShowSuccess] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   // Zona geográfica
   const [dateFilter, setDateFilter] = React.useState(true);
   const [maxPhotosPerUser, setMaxPhotosPerUser] = React.useState(null); // null = ilimitado
   const [albumQuality, setAlbumQuality] = React.useState('media');
   const [allowCollabInvites, setAllowCollabInvites] = React.useState(false);
+  const [allowDownload, setAllowDownload] = React.useState(true);
   const [zoneType, setZoneType] = React.useState('circle');
   const [radiusKm, setRadiusKm] = React.useState(0.5);
   const [circleCenter, setCircleCenter] = React.useState(null);
@@ -440,6 +855,7 @@ function NewAlbumScreen({ navigation }) {
         max_photos_per_user: maxPhotosPerUser,
         upload_quality: albumQuality,
         allow_collab_invites: allowCollabInvites,
+        allow_download: allowDownload,
       }]).select().single();
 
       if (error) {
@@ -460,7 +876,7 @@ function NewAlbumScreen({ navigation }) {
     setSaving(true);
     const data = await saveAlbumToSupabase();
     setSaving(false);
-    if (data) setShowShareModal(true);
+    if (data) setShowSuccess(true);
   };
 
   const shareWhatsApp = () => {
@@ -523,18 +939,18 @@ function NewAlbumScreen({ navigation }) {
     return (
       <View style={{flex: 1, backgroundColor: C.bg}}>
 
-        {/* Header compacto */}
-        <View style={{paddingTop: 52, paddingHorizontal: 20, paddingBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 12}}>
-          <TouchableOpacity onPress={() => setStep(2)} style={styles.backBtn}>
-            <Text style={styles.backText}>← Atrás</Text>
+        {/* ── Hero pink compacto para step 3 ── */}
+        <View style={styles.wizardHeroCompact}>
+          <TouchableOpacity onPress={() => setStep(2)} style={styles.albumHeroIconBtn} accessibilityLabel="Atrás">
+            <Text style={{fontSize: 18, color: 'white', fontFamily: F.semibold}}>←</Text>
           </TouchableOpacity>
-          <View style={{flex: 1}}>
-            <Text style={{fontSize: 17, fontFamily: F.semibold, color: C.text}}>Zona geográfica</Text>
-          </View>
+          <Text style={styles.wizardHeroTitleCompact}>
+            Zona <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>geográfica</Text>
+          </Text>
         </View>
 
         {/* Indicador de pasos — paso 3 */}
-        <View style={{flexDirection:'row', alignItems:'flex-start', paddingHorizontal:28, paddingTop:0, paddingBottom:10}}>
+        <View style={{flexDirection:'row', alignItems:'flex-start', paddingHorizontal:28, paddingTop:14, paddingBottom:10}}>
           {[{n:1,label:'Básico'},{n:2,label:'Detalles'},{n:3,label:'Zona'}].map(({n,label},i) => (
             <React.Fragment key={n}>
               {i > 0 && (
@@ -902,21 +1318,32 @@ function NewAlbumScreen({ navigation }) {
             </View>
           </View>
         </Modal>
+        <WizardSuccessScreen
+          visible={showSuccess}
+          albumName={name}
+          onDone={() => { setShowSuccess(false); setShowShareModal(true); }}
+        />
       </View>
     );
   }
 
   return (
-    <ScrollView style={styles.container} keyboardShouldPersistTaps="handled">
-      <View style={styles.detailHeader}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Text style={styles.backText}>Volver</Text>
+    <ScrollView style={styles.container} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom: 40}}>
+      {/* ── Hero pink con título "Nuevo álbum" italic ── */}
+      <View style={styles.wizardHero}>
+        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.albumHeroIconBtn} accessibilityLabel="Volver">
+          <Text style={{fontSize: 18, color: 'white', fontFamily: F.semibold}}>←</Text>
         </TouchableOpacity>
-        <Text style={styles.detailTitle}>Nuevo album</Text>
+        <Text style={styles.wizardHeroTitle}>
+          Nuevo <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>álbum</Text>
+        </Text>
+        <Text style={styles.wizardHeroSub}>
+          Paso {step} de 3 · {step === 1 ? 'Información básica' : step === 2 ? 'Detalles' : 'Zona geográfica'}
+        </Text>
       </View>
 
       {/* ── Indicador de pasos numerado ── */}
-      <View style={{flexDirection:'row', alignItems:'flex-start', paddingHorizontal:28, paddingTop:4, paddingBottom:18}}>
+      <View style={{flexDirection:'row', alignItems:'flex-start', paddingHorizontal:28, paddingTop:18, paddingBottom:18}}>
         {[{n:1,label:'Básico'},{n:2,label:'Detalles'},{n:3,label:'Zona'}].map(({n,label},i) => (
           <React.Fragment key={n}>
             {i > 0 && (
@@ -1040,7 +1467,7 @@ function NewAlbumScreen({ navigation }) {
               </View>
 
               {/* Colaboradores pueden invitar */}
-              <View style={[styles.configRow, {borderBottomWidth: 0}]}>
+              <View style={styles.configRow}>
                 <View style={{flex: 1}}>
                   <Text style={styles.configLabel}>Colaboradores pueden invitar</Text>
                   <Text style={{fontSize: 11, color: C.textFaint, fontFamily: F.regular, marginTop: 2}}>
@@ -1048,6 +1475,17 @@ function NewAlbumScreen({ navigation }) {
                   </Text>
                 </View>
                 <AppToggle value={allowCollabInvites} onPress={() => setAllowCollabInvites(v => !v)} accessibilityLabel="Permitir que colaboradores inviten" />
+              </View>
+
+              {/* Permitir descargas */}
+              <View style={[styles.configRow, {borderBottomWidth: 0}]}>
+                <View style={{flex: 1}}>
+                  <Text style={styles.configLabel}>Permitir descargar fotos</Text>
+                  <Text style={{fontSize: 11, color: C.textFaint, fontFamily: F.regular, marginTop: 2}}>
+                    {allowDownload ? 'Todos pueden guardar las fotos del álbum' : 'Solo tú y los editores pueden descargar'}
+                  </Text>
+                </View>
+                <AppToggle value={allowDownload} onPress={() => setAllowDownload(v => !v)} accessibilityLabel="Permitir descargar fotos" />
               </View>
 
             </View>
@@ -1247,8 +1685,8 @@ function AlbumCardAnimated({ album, navigation }) {
         {/* COVER 16:9 */}
         <View style={styles.travelCover}>
           {album.cover_url ? (
-            <Image
-              source={{ uri: album.cover_url }}
+            <SignedImage
+              path={album.cover_url}
               style={{ width: '100%', height: '100%' }}
               resizeMode="cover"
             />
@@ -1310,6 +1748,70 @@ function AlbumCardAnimated({ album, navigation }) {
   );
 }
 
+// Album card compacto para el rail horizontal de Home
+// Diseño: cuadrado con cover + name (Newsreader) + meta debajo
+function AlbumCardRail({ album, navigation }) {
+  const C = useC();
+  const styles = useStyles();
+  const scaleAnim = React.useRef(new Animated.Value(1)).current;
+
+  const formatPhotoCount = () => {
+    if (album.photos === 0) return 'Sin fotos aún';
+    return `${album.photos} foto${album.photos !== 1 ? 's' : ''}`;
+  };
+
+  const isLive = () => {
+    if (!album.dateFilter || !album.startDate || !album.endDate) return false;
+    const now = new Date();
+    return now >= new Date(album.startDate) && now <= new Date(album.endDate);
+  };
+
+  // Gradiente de placeholder cuando no hay cover (basado en emoji/nombre)
+  const gradientColors = [
+    ['#F4C2A1', '#C66866'],  // warm peach
+    ['#A8C5E8', '#5F8FB8'],  // calm blue
+    ['#C8A8E8', '#7E5FB8'],  // soft purple
+    ['#A8E8C0', '#5FB888'],  // sage
+    ['#E8B8A8', '#B86F5F'],  // terracotta
+  ];
+  const hash = (album.name || '').split('').reduce((a, c) => a + c.charCodeAt(0), 0);
+  const gradient = gradientColors[hash % gradientColors.length];
+
+  return (
+    <TouchableOpacity
+      activeOpacity={0.92}
+      onPressIn={() => Animated.spring(scaleAnim, {toValue: 0.96, useNativeDriver: true}).start()}
+      onPressOut={() => Animated.spring(scaleAnim, {toValue: 1, useNativeDriver: true}).start()}
+      onPress={() => navigation.navigate('AlbumDetail', {album})}>
+      <Animated.View style={[styles.railCard, {transform: [{scale: scaleAnim}]}]}>
+        {/* COVER cuadrado */}
+        <View style={styles.railCover}>
+          {album.cover_url ? (
+            <SignedImage path={album.cover_url} style={StyleSheet.absoluteFill} resizeMode="cover" />
+          ) : (
+            <View style={[StyleSheet.absoluteFill, {backgroundColor: gradient[0], alignItems: 'center', justifyContent: 'center'}]}>
+              <View style={{position: 'absolute', bottom: 0, left: 0, right: 0, height: '70%', backgroundColor: gradient[1], opacity: 0.5}} />
+              <Text style={{fontSize: 48, opacity: 0.9}}>{album.emoji}</Text>
+            </View>
+          )}
+          {/* Badge EN VIVO si está activo */}
+          {isLive() && (
+            <View style={styles.railBadgeLive}>
+              <View style={styles.railBadgeDot} />
+              <Text style={styles.railBadgeText}>EN VIVO</Text>
+            </View>
+          )}
+        </View>
+        {/* BODY: name + meta */}
+        <View style={styles.railBody}>
+          <Text style={styles.railName} numberOfLines={1}>{album.name}</Text>
+          <Text style={styles.railMeta} numberOfLines={1}>{formatPhotoCount()}</Text>
+        </View>
+      </Animated.View>
+    </TouchableOpacity>
+  );
+}
+
 function HomeScreen({ navigation }) {
   const C = useC();
   const styles = useStyles();
@@ -1318,9 +1820,24 @@ function HomeScreen({ navigation }) {
   const [refreshing, setRefreshing] = React.useState(false);
   const [totalPhotos, setTotalPhotos] = React.useState(0);
   const [usedBytes, setUsedBytes] = React.useState(0);
+  const [user, setUser] = React.useState(null);
+  const [sharedCount, setSharedCount] = React.useState(0); // álbumes donde otros también colaboran
   const HOME_MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB plan Free
   const fadeAnim = React.useRef(new Animated.Value(0)).current;
   const slideAnim = React.useRef(new Animated.Value(30)).current;
+
+  // ── Saludo según hora del día ─────────────────────────────────────────────
+  const getGreeting = () => {
+    const hour = new Date().getHours();
+    if (hour < 12) return 'BUEN DÍA';
+    if (hour < 19) return 'BUENAS TARDES';
+    return 'BUENAS NOCHES';
+  };
+  const getFirstName = () => {
+    if (!user) return '';
+    const fullName = user.user_metadata?.full_name || user.email?.split('@')[0] || '';
+    return fullName.split(' ')[0];
+  };
 
   const animateIn = () => {
     fadeAnim.setValue(0);
@@ -1335,6 +1852,7 @@ function HomeScreen({ navigation }) {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
+      setUser(user);
       // Álbumes propios
       const { data: owned } = await supabase
         .from('albums')
@@ -1365,9 +1883,34 @@ function HomeScreen({ navigation }) {
       }
       const all = [...(owned || []), ...collabAlbums]
         .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-      const normalized = all.map(dbToAlbum);
+      let normalized = all.map(dbToAlbum);
+
+      // Fix bug "Sin fotos aún": contar fotos REALES por álbum (no confiar en photo_count que puede estar desfasado)
+      // También fetch primera foto si no hay cover_url (fallback de auto-cover)
+      const albumIds = normalized.map(a => a.id);
+      if (albumIds.length > 0) {
+        const { data: photosForCount } = await supabase
+          .from('photos')
+          .select('album_id, storage_path, taken_at')
+          .in('album_id', albumIds)
+          .order('taken_at', { ascending: true });
+        const countMap = {};
+        const firstCoverMap = {};
+        for (const p of (photosForCount || [])) {
+          countMap[p.album_id] = (countMap[p.album_id] || 0) + 1;
+          if (!firstCoverMap[p.album_id] && p.storage_path) firstCoverMap[p.album_id] = p.storage_path;
+        }
+        normalized = normalized.map(a => ({
+          ...a,
+          photos: countMap[a.id] ?? 0,
+          cover_url: a.cover_url || firstCoverMap[a.id] || null,
+        }));
+      }
+
       setAlbums(normalized);
       setTotalPhotos(normalized.reduce((sum, a) => sum + (a.photos || 0), 0));
+      // "Compartidos" = álbumes que tienen ≥1 colaborador (excluyendo al dueño)
+      setSharedCount((collabAlbums || []).length + (owned || []).filter(a => a.collaborators?.length > 0).length);
       // Calcular espacio usado
       const { data: photoSizes } = await supabase
         .from('photos').select('file_size').eq('uploaded_by', user.id);
@@ -1405,72 +1948,111 @@ function HomeScreen({ navigation }) {
 
   const HomeHeader = () => (
     <Animated.View style={{opacity: fadeAnim, transform: [{translateY: slideAnim}]}}>
-      <View style={styles.header}>
-        <Text style={styles.logo}>alboom</Text>
-        <Text style={styles.tagline}>Albums compartidos inteligentes</Text>
+      {/* ── Greeting header con avatar ── */}
+      <View style={styles.greetingHeader}>
+        <View style={{flex: 1}}>
+          <Text style={styles.greetingLabel}>{getGreeting()}</Text>
+          <View style={{flexDirection: 'row', alignItems: 'baseline', gap: 8}}>
+            <Text style={styles.greetingName}>{getFirstName() || 'Hola'}</Text>
+            <Text style={{fontSize: 22, color: C.brand}}>★</Text>
+          </View>
+        </View>
+        <TouchableOpacity onPress={() => navigation.navigate('Perfil')} accessibilityLabel="Abrir perfil">
+          <UserAvatar
+            url={user?.user_metadata?.avatar_url || null}
+            name={user?.user_metadata?.full_name}
+            email={user?.email}
+            size={44}
+          />
+        </TouchableOpacity>
       </View>
-      <View style={styles.statsRow}>
-        <View style={styles.statCard}>
-          <Text style={styles.statLabel}>Mis albumes</Text>
+
+      {/* ── Stats 3 columnas (sin cards, estilo editorial) ── */}
+      <View style={styles.statsRowV2}>
+        <View style={styles.statCol}>
           <Text style={styles.statVal}>{albums.length}</Text>
+          <Text style={styles.statLabelV2}>álbumes</Text>
         </View>
-        <View style={styles.statCard}>
-          <Text style={styles.statLabel}>Fotos subidas</Text>
-          <Text style={styles.statVal}>{totalPhotos}</Text>
+        <View style={[styles.statCol, styles.statColDivider]}>
+          <Text style={styles.statVal}>{totalPhotos > 999 ? (totalPhotos/1000).toFixed(1) + 'k' : totalPhotos}</Text>
+          <Text style={styles.statLabelV2}>fotos</Text>
+        </View>
+        <View style={[styles.statCol, styles.statColDivider]}>
+          <Text style={styles.statVal}>{sharedCount}</Text>
+          <Text style={styles.statLabelV2}>compartidos</Text>
         </View>
       </View>
+
       {/* Barra compacta de almacenamiento */}
-      <View style={{ marginHorizontal: 20, marginBottom: 4 }}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 5 }}>
+      <View style={{ marginHorizontal: 20, marginBottom: 18 }}>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
           <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }}>Almacenamiento</Text>
-          <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.medium }}>
+          <Text style={{ fontSize: 12, color: C.textSoft, fontFamily: F.mono }}>
             {formatBytes(usedBytes)} / 5 GB
           </Text>
         </View>
-        <View style={{ height: 5, borderRadius: 3, backgroundColor: C.border, overflow: 'hidden' }}>
+        <View style={{ height: 4, borderRadius: 2, backgroundColor: C.surface2, overflow: 'hidden' }}>
           <View style={{
-            height: 5, borderRadius: 3,
+            height: 4, borderRadius: 2,
             width: Math.min((usedBytes / HOME_MAX_BYTES) * 100, 100) + '%',
             backgroundColor: usedBytes / HOME_MAX_BYTES > 0.85 ? C.error : C.brand,
           }} />
         </View>
       </View>
-      <Text style={styles.sectionTitle}>Albumes recientes</Text>
+
+      {/* ── Sección "Tus álbumes" + link "Ver todos" (solo si > 6) ── */}
+      <View style={styles.sectionTitleRow}>
+        <Text style={styles.sectionTitleV2}>Tus álbumes</Text>
+        {albums.length > 6 && (
+          <TouchableOpacity onPress={() => navigation.navigate('Buscar')}>
+            <Text style={styles.sectionLink}>Ver todos →</Text>
+          </TouchableOpacity>
+        )}
+      </View>
     </Animated.View>
   );
 
   return (
-    <FlatList
+    <View style={{ flex: 1 }}>
+    <ScrollView
       style={styles.container}
-      data={albums}
-      keyExtractor={(a) => a.id}
-      renderItem={({ item }) => <AlbumCardAnimated album={item} navigation={navigation} />}
-      ListHeaderComponent={HomeHeader}
-      ListEmptyComponent={() => (
-        <Animated.View style={{opacity: fadeAnim, marginHorizontal: 20, backgroundColor: C.surface2, borderRadius: 14, padding: 32, alignItems: 'center'}}>
-          <Text style={{fontSize: 32, marginBottom: 10}}>📸</Text>
-          <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text, marginBottom: 6}}>Aun no tienes albums</Text>
-          <Text style={{fontSize: 13, color: C.textFaint, textAlign: 'center'}}>Crea tu primer album y empieza a capturar momentos automaticamente</Text>
-        </Animated.View>
-      )}
-      ListFooterComponent={() => (
-        <TouchableOpacity style={styles.btnPrimary} onPress={() => navigation.navigate('NewAlbum')}>
-          <Text style={styles.btnText}>+ Crear nuevo album</Text>
-        </TouchableOpacity>
-      )}
+      contentContainerStyle={{paddingBottom: 40}}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
           onRefresh={onRefresh}
-          tintColor={C.brand}
-          colors={[C.brand]}
+          tintColor="transparent"
+          colors={['transparent']}
+          progressBackgroundColor="transparent"
         />
-      }
-      windowSize={5}
-      maxToRenderPerBatch={10}
-      initialNumToRender={10}
-      removeClippedSubviews={true}
-    />
+      }>
+      <HomeHeader />
+      {/* ── Rail horizontal de álbumes ── */}
+      {albums.length === 0 ? (
+        <Animated.View style={{opacity: fadeAnim, marginHorizontal: 20, backgroundColor: C.surface2, borderRadius: 18, padding: 32, alignItems: 'center', marginBottom: 12}}>
+          <Text style={{fontSize: 32, marginBottom: 10}}>📸</Text>
+          <Text style={{fontSize: 16, fontFamily: F.display, color: C.text, marginBottom: 6}}>Aún no tienes álbumes</Text>
+          <Text style={{fontSize: 13, color: C.textFaint, textAlign: 'center', lineHeight: 18}}>
+            Crea tu primer álbum y empieza a capturar momentos automáticamente
+          </Text>
+        </Animated.View>
+      ) : (
+        <FlatList
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          data={albums.slice(0, 6)}
+          keyExtractor={(a) => a.id}
+          renderItem={({item}) => <AlbumCardRail album={item} navigation={navigation} />}
+          contentContainerStyle={{paddingHorizontal: 20, gap: 12, paddingBottom: 12}}
+        />
+      )}
+
+      <TouchableOpacity style={styles.btnPrimary} onPress={() => navigation.navigate('NewAlbum')}>
+        <Text style={styles.btnText}>+ Crear nuevo álbum</Text>
+      </TouchableOpacity>
+    </ScrollView>
+    <RefreshLogo refreshing={refreshing} />
+    </View>
   );
 }
 
@@ -1558,11 +2140,23 @@ function SlideshowModal({ photos, visible, onClose, initialIndex = 0 }) {
 // ─── PhotoCell: memoizado para evitar re-renders de toda la grilla ────────────
 const PhotoCell = React.memo(function PhotoCell({
   photo, index, selectionMode, isSelected, C,
-  onPress, onLongPress,
+  onPress, onLongPress, isNew,
 }) {
   const { width } = require('react-native').Dimensions.get('window');
   const cellSize = (width - 40 - 6) / 3; // 20px padding cada lado, 3px gap × 2
+  // Entrada de fotos nuevas: fade + scale-up con stagger
+  const enterOpacity = React.useRef(new Animated.Value(isNew ? 0 : 1)).current;
+  const enterScale = React.useRef(new Animated.Value(isNew ? 0.92 : 1)).current;
+  React.useEffect(() => {
+    if (!isNew) return;
+    const delay = Math.min(index, 6) * 80;
+    Animated.parallel([
+      Animated.timing(enterOpacity, { toValue: 1, duration: 420, delay, useNativeDriver: true }),
+      Animated.timing(enterScale, { toValue: 1, duration: 420, delay, useNativeDriver: true }),
+    ]).start();
+  }, []); // eslint-disable-line
   return (
+    <Animated.View style={{ opacity: enterOpacity, transform: [{ scale: enterScale }] }}>
     <TouchableOpacity
       style={[{
         width: cellSize, height: cellSize,
@@ -1614,6 +2208,7 @@ const PhotoCell = React.memo(function PhotoCell({
         </View>
       )}
     </TouchableOpacity>
+    </Animated.View>
   );
 });
 
@@ -1629,11 +2224,14 @@ function AlbumDetailScreen({ route, navigation }) {
   const [autoUpload, setAutoUpload] = React.useState(album.auto_upload !== false);
   const [isActive, setIsActive] = React.useState(album.isActive !== false);
   const [uploadPaused, setUploadPaused] = React.useState(false);
+  const [myRole, setMyRole] = React.useState(null); // 'owner' | 'editor' | 'collab' | 'view'
   const [currentUserId, setCurrentUserId] = React.useState(null);
   const [deleting, setDeleting] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [uploaderMap, setUploaderMap] = React.useState({});
+  // Colaboradores completos con user_id + nombre (para mostrar avatars y poder eliminar)
+  const [fullCollaborators, setFullCollaborators] = React.useState([]);
   // Ref siempre actualizada para evitar stale closure en callbacks de Supabase Realtime
   const uploaderMapRef = React.useRef({});
   const [showSlideshow, setShowSlideshow] = React.useState(false);
@@ -1655,6 +2253,20 @@ function AlbumDetailScreen({ route, navigation }) {
   // ── Real-time: "alguien está subiendo" ────────────────────────────────────────
   const [rtBanner, setRtBanner] = React.useState(null); // {name, count}
   const rtBannerTimer = React.useRef(null);
+  // ── Animación: zona ──────────────────────────────────────────────────────────
+  const [isUserInZone, setIsUserInZone] = React.useState(false);
+  const [zoneToastVisible, setZoneToastVisible] = React.useState(false);
+  const [zoneToastConfig, setZoneToastConfig] = React.useState({ message: '', dotColor: '#7EB88E' });
+  const prevInZoneRef = React.useRef(null);
+  const haloScale = React.useRef(new Animated.Value(1)).current;
+  const haloOpacity = React.useRef(new Animated.Value(0)).current;
+  const haloLoopRef = React.useRef(null);
+  const dotColor = React.useRef(new Animated.Value(0)).current; // 0 = fuera de zona, 1 = en zona
+  // Fotos recién llegadas (para animar su entrada en la grilla)
+  const [recentlyAddedIds, setRecentlyAddedIds] = React.useState(() => new Set());
+  // Modo captura rápida: cámara que se reabre sola, sube cada foto al instante
+  const [quickCapture, setQuickCapture] = React.useState(false);
+  const [camUploadCount, setCamUploadCount] = React.useState(0);
 
   // Cuenta regresiva del álbum
   const daysRemaining = React.useMemo(() => {
@@ -1679,6 +2291,18 @@ function AlbumDetailScreen({ route, navigation }) {
     await supabase.from('albums').update({ auto_upload: val }).eq('id', album.id);
   };
 
+  // Captura rápida — preferencia local por álbum (no toca la BD)
+  React.useEffect(() => {
+    AsyncStorage.getItem('quickCapture:' + album.id)
+      .then(v => { if (v === 'true') setQuickCapture(true); })
+      .catch(() => {});
+  }, [album.id]);
+
+  const toggleQuickCapture = async (val) => {
+    setQuickCapture(val);
+    try { await AsyncStorage.setItem('quickCapture:' + album.id, val ? 'true' : 'false'); } catch (e) {}
+  };
+
   const toggleAlbumActive = async (val) => {
     setIsActive(val);
     await supabase.from('albums').update({ is_active: val }).eq('id', album.id);
@@ -1692,6 +2316,59 @@ function AlbumDetailScreen({ route, navigation }) {
       .update({ upload_paused: val })
       .eq('album_id', album.id)
       .eq('user_id', user.id);
+  };
+
+  // Carga la lista completa de colaboradores con sus perfiles
+  const loadFullCollaborators = async () => {
+    const { data: rows } = await supabase
+      .from('album_collaborators')
+      .select('user_id')
+      .eq('album_id', album.id);
+    if (!rows?.length) { setFullCollaborators([]); return; }
+    const userIds = rows.map(r => r.user_id);
+    const { data: profiles } = await supabase
+      .from('profiles')
+      .select('id, full_name, email, avatar_url')
+      .in('id', userIds);
+    const list = (profiles || []).map(p => {
+      const name = p.full_name || p.email?.split('@')[0] || 'Usuario';
+      return {
+        userId: p.id,
+        name,
+        email: p.email,
+        avatar_url: p.avatar_url,
+        initials: getInitials(name, p.email),
+      };
+    });
+    setFullCollaborators(list);
+  };
+
+  // Eliminar un colaborador del álbum (solo el owner puede)
+  const removeCollaborator = (collab) => {
+    if (currentUserId !== album.ownerId) return;
+    Alert.alert(
+      `Quitar a ${collab.name}`,
+      `¿Eliminar a ${collab.name} de "${album.name}"? Ya no podrá subir fotos ni ver el álbum.`,
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Quitar del álbum',
+          style: 'destructive',
+          onPress: async () => {
+            const { error } = await supabase
+              .from('album_collaborators')
+              .delete()
+              .eq('album_id', album.id)
+              .eq('user_id', collab.userId);
+            if (error) {
+              Alert.alert('Error', error.message);
+            } else {
+              setFullCollaborators(prev => prev.filter(c => c.userId !== collab.userId));
+            }
+          },
+        },
+      ]
+    );
   };
 
   // ── Mover fotos entre álbumes ──────────────────────────────────────────────
@@ -1839,8 +2516,9 @@ function AlbumDetailScreen({ route, navigation }) {
       return;
     }
     setDownloadingAll(true);
-    const { data: allPhotos } = await supabase
-      .from('photos').select('id, public_url').eq('album_id', album.id);
+    const { data: rawPhotos } = await supabase
+      .from('photos').select('id, public_url, storage_path').eq('album_id', album.id);
+    const allPhotos = await withSignedPhotoUrls(rawPhotos);
     if (!allPhotos?.length) {
       setDownloadingAll(false);
       Alert.alert('Sin fotos', 'No hay fotos en este álbum todavía.');
@@ -1875,6 +2553,45 @@ function AlbumDetailScreen({ route, navigation }) {
   };
 
   // ── Tomar foto con la cámara y subirla al álbum ────────────────────────────
+  // Sube un asset de cámara al álbum: comprime, sube a storage, inserta y notifica.
+  const uploadCameraAsset = async (asset) => {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user) throw new Error('Sin sesión');
+    const fileName = `${Date.now()}_cam.jpg`;
+    const path = `${album.id}/${user.id}/${fileName}`;
+    const manipResult = await ImageManipulator.manipulateAsync(
+      asset.uri, [], { compress: 0.82, format: ImageManipulator.SaveFormat.JPEG }
+    );
+    const arrayBuffer = await fetch(manipResult.uri).then(r => r.arrayBuffer());
+    const { error: uploadError } = await supabase.storage
+      .from('alubum-photos')
+      .upload(path, arrayBuffer, { contentType: 'image/jpeg', upsert: false });
+    if (uploadError) throw uploadError;
+    const { data: { publicUrl } } = supabase.storage.from('alubum-photos').getPublicUrl(path);
+    const { error: insertError } = await supabase.from('photos').insert({
+      album_id: album.id,
+      uploaded_by: user.id,
+      storage_path: path,
+      public_url: publicUrl,
+      file_size: Math.round(arrayBuffer.byteLength),
+      taken_at: new Date().toISOString(),
+    });
+    if (insertError) throw insertError;
+    notifyAlbumCollaborators(
+      album.id, user.id,
+      `📸 ${album.emoji} ${album.name}`,
+      `Nueva foto tomada desde la cámara`,
+      { albumId: album.id }
+    ).catch(() => {});
+  };
+
+  const launchCamera = () =>
+    ImagePicker.launchCameraAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.85,
+      allowsEditing: false,
+    });
+
   const takePhotoAndUpload = async () => {
     if (isAlbumClosed) {
       Alert.alert('Álbum cerrado', 'Este álbum ya no acepta fotos nuevas.');
@@ -1885,52 +2602,39 @@ function AlbumDetailScreen({ route, navigation }) {
       Alert.alert('Permiso denegado', 'Activa el acceso a la cámara en Configuración.');
       return;
     }
-    const result = await ImagePicker.launchCameraAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      quality: 0.85,
-      allowsEditing: false,
-    });
+
+    // ── Modo captura rápida: la cámara se reabre sola tras cada foto ──────────
+    if (quickCapture) {
+      if (albumHasZone(album) && !isUserInZone) {
+        Alert.alert(
+          'Fuera de la zona',
+          'Acércate a la zona del álbum para usar la captura rápida.'
+        );
+        return;
+      }
+      while (true) {
+        const result = await launchCamera();
+        if (result.canceled) break;
+        const asset = result.assets[0];
+        setCamUploadCount(c => c + 1);
+        uploadCameraAsset(asset)
+          .then(() => loadPhotos())
+          .catch(e => Alert.alert('Error', 'No se pudo subir una foto: ' + (e.message || e)))
+          .finally(() => setCamUploadCount(c => Math.max(0, c - 1)));
+      }
+      return;
+    }
+
+    // ── Modo normal: una foto con confirmación ───────────────────────────────
+    const result = await launchCamera();
     if (result.canceled) return;
     setTakingPhoto(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) throw new Error('Sin sesión');
-      const asset = result.assets[0];
-      const uri = asset.uri;
-      const fileName = `${Date.now()}_cam.jpg`;
-      const path = `${album.id}/${user.id}/${fileName}`;
-      // Comprimir si es muy grande
-      const manipResult = await ImageManipulator.manipulateAsync(
-        uri, [], { compress: 0.82, format: ImageManipulator.SaveFormat.JPEG }
-      );
-      const arrayBuffer = await fetch(manipResult.uri).then(r => r.arrayBuffer());
-      const { error: uploadError } = await supabase.storage
-        .from('alubum-photos')
-        .upload(path, arrayBuffer, { contentType: 'image/jpeg', upsert: false });
-      if (uploadError) throw uploadError;
-      const { data: { publicUrl } } = supabase.storage.from('alubum-photos').getPublicUrl(path);
-      const fileSize = Math.round(arrayBuffer.byteLength);
-      const { error: insertError } = await supabase.from('photos').insert({
-        album_id: album.id,
-        uploaded_by: user.id,
-        storage_path: path,
-        public_url: publicUrl,
-        file_size: fileSize,
-        taken_at: new Date().toISOString(),
-      });
-      if (insertError) throw insertError;
-      // Notificar colaboradores
-      notifyAlbumCollaborators(
-        album.id, user.id,
-        `📸 ${album.emoji} ${album.name}`,
-        `Nueva foto tomada desde la cámara`,
-        { albumId: album.id }
-      ).catch(() => {});
-      // Recargar fotos
+      await uploadCameraAsset(result.assets[0]);
       await loadPhotos();
       Alert.alert('✅ Foto subida', 'Tu foto se guardó en el álbum correctamente.');
     } catch (e) {
-      Alert.alert('Error', 'No se pudo subir la foto: ' + e.message);
+      Alert.alert('Error', 'No se pudo subir la foto: ' + (e.message || e));
     }
     setTakingPhoto(false);
   };
@@ -1967,7 +2671,7 @@ function AlbumDetailScreen({ route, navigation }) {
               // 3. Eliminar colaboradores
               await supabase.from('album_collaborators').delete().eq('album_id', album.id);
               // 4. Eliminar notificaciones del álbum
-              await supabase.from('notifications').delete().eq('album_id', album.id);
+              await supabase.from('notifications').delete().eq('data->>album_id', album.id);
               // 5. Eliminar el álbum
               const { error } = await supabase.from('albums').delete().eq('id', album.id);
               if (error) throw error;
@@ -1992,13 +2696,22 @@ function AlbumDetailScreen({ route, navigation }) {
       if (!user) return;
       myUserId = user.id;
       setCurrentUserId(user.id);
-      const { data: collab } = await supabase
-        .from('album_collaborators')
-        .select('upload_paused')
-        .eq('album_id', album.id)
-        .eq('user_id', user.id)
-        .single();
-      if (collab) setUploadPaused(collab.upload_paused === true);
+      if (user.id === album.ownerId) {
+        setMyRole('owner');
+      } else {
+        const { data: collab } = await supabase
+          .from('album_collaborators')
+          .select('upload_paused, role')
+          .eq('album_id', album.id)
+          .eq('user_id', user.id)
+          .maybeSingle();
+        if (collab) {
+          setUploadPaused(collab.upload_paused === true);
+          setMyRole(normalizeRole(collab.role));
+        }
+      }
+      // Cargar lista completa de colaboradores con perfiles (para avatars + eliminar)
+      await loadFullCollaborators();
     })();
 
     // ── Real-time: detectar fotos nuevas de otros colaboradores ──────────────
@@ -2023,9 +2736,15 @@ function AlbumDetailScreen({ route, navigation }) {
           }));
           clearTimeout(rtBannerTimer.current);
           rtBannerTimer.current = setTimeout(() => setRtBanner(null), 5000);
-          // Agregar foto al principio de la lista local
-          setPhotos(prev => [newPhoto, ...prev]);
+          // Agregar foto al principio de la lista local (con URL firmada)
+          const rtSigned = await signOne(newPhoto.storage_path || newPhoto.public_url);
+          setPhotos(prev => [rtSigned ? { ...newPhoto, public_url: rtSigned } : newPhoto, ...prev]);
           setPhotoCount(prev => prev + 1);
+          // Marcar como recién llegada para animar su entrada
+          setRecentlyAddedIds(prev => { const n = new Set(prev); n.add(newPhoto.id); return n; });
+          setTimeout(() => setRecentlyAddedIds(prev => {
+            const n = new Set(prev); n.delete(newPhoto.id); return n;
+          }), 2200);
           await mergeUploaderProfiles([newPhoto]);
         }
       })
@@ -2036,6 +2755,62 @@ function AlbumDetailScreen({ route, navigation }) {
       clearTimeout(rtBannerTimer.current);
     };
   }, []);
+
+  // Pulso del halo cuando el usuario está en zona
+  React.useEffect(() => {
+    // Dot: blanco en zona, gris al salir (fade 240ms)
+    Animated.timing(dotColor, {
+      toValue: isUserInZone ? 1 : 0,
+      duration: 240,
+      useNativeDriver: false,
+    }).start();
+    if (isUserInZone) {
+      haloScale.setValue(1);
+      haloOpacity.setValue(0.6);
+      const loop = Animated.loop(
+        Animated.parallel([
+          Animated.timing(haloScale, { toValue: 2.5, duration: 1200, useNativeDriver: true }),
+          Animated.timing(haloOpacity, { toValue: 0, duration: 1200, useNativeDriver: true }),
+        ])
+      );
+      haloLoopRef.current = loop;
+      loop.start();
+    } else {
+      haloLoopRef.current?.stop();
+      Animated.parallel([
+        Animated.timing(haloScale, { toValue: 1, duration: 240, useNativeDriver: true }),
+        Animated.timing(haloOpacity, { toValue: 0, duration: 240, useNativeDriver: true }),
+      ]).start();
+    }
+    return () => haloLoopRef.current?.stop();
+  }, [isUserInZone]);
+
+  // Detecta entrada/salida de zona en foreground
+  React.useEffect(() => {
+    if (!albumHasZone(album)) return;
+    let sub;
+    (async () => {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') return;
+      sub = await Location.watchPositionAsync(
+        { accuracy: Location.Accuracy.Balanced, distanceInterval: 30 },
+        ({ coords }) => {
+          const inZone = isInZone(coords, album);
+          setIsUserInZone(inZone);
+          if (prevInZoneRef.current === null) { prevInZoneRef.current = inZone; return; }
+          if (!prevInZoneRef.current && inZone) {
+            setZoneToastConfig({ message: 'ESTÁS EN ZONA', dotColor: '#7EB88E' });
+            setZoneToastVisible(true);
+          } else if (prevInZoneRef.current && !inZone) {
+            setZoneToastConfig({ message: 'SALISTE DE LA ZONA', dotColor: '#8A807A' });
+            setZoneToastVisible(true);
+          }
+          prevInZoneRef.current = inZone;
+        }
+      );
+    })();
+    return () => sub?.remove();
+  }, [album.id]);
 
   // Carga perfiles de uploaders y los fusiona en el mapa existente
   // Usa uploaderMapRef para el check de "ya cargado" y evitar stale closure
@@ -2068,11 +2843,12 @@ function AlbumDetailScreen({ route, navigation }) {
         .order('taken_at', { ascending: false })
         .range(0, PAGE_SIZE - 1);
       if (!error && data) {
-        setPhotos(data);
+        const signed = await withSignedPhotoUrls(data);
+        setPhotos(signed);
         setPhotoCount(count ?? data.length);
         setPage(1);
         setHasMore(data.length === PAGE_SIZE);
-        await mergeUploaderProfiles(data);
+        await mergeUploaderProfiles(signed);
       }
     } catch (e) {
       console.log('Error cargando fotos del album:', e);
@@ -2093,10 +2869,11 @@ function AlbumDetailScreen({ route, navigation }) {
         .order('taken_at', { ascending: false })
         .range(from, from + PAGE_SIZE - 1);
       if (!error && data) {
-        setPhotos(prev => [...prev, ...data]);
+        const signed = await withSignedPhotoUrls(data);
+        setPhotos(prev => [...prev, ...signed]);
         setPage(prev => prev + 1);
         setHasMore(data.length === PAGE_SIZE);
-        await mergeUploaderProfiles(data);
+        await mergeUploaderProfiles(signed);
       }
     } catch (e) {
       console.log('Error cargando más fotos:', e);
@@ -2213,6 +2990,7 @@ function AlbumDetailScreen({ route, navigation }) {
         selectionMode={selectionMode}
         isSelected={selectedPhotos.has(item.id)}
         C={C}
+        isNew={recentlyAddedIds.has(item.id)}
         onPress={() => {
           if (selectionMode) { toggleSelectPhoto(item.id); }
           else { navigation.navigate('PhotoDetail', { photo: item, photos: filteredPhotos, initialIndex: index }); }
@@ -2220,50 +2998,118 @@ function AlbumDetailScreen({ route, navigation }) {
         onLongPress={() => enterSelectionMode(item.id)}
       />
     );
-  }, [selectionMode, selectedPhotos, filteredPhotos, viewMode, C, uploaderMap]);  // eslint-disable-line
+  }, [selectionMode, selectedPhotos, filteredPhotos, viewMode, C, uploaderMap, recentlyAddedIds]);  // eslint-disable-line
+
+  // Helpers para el nuevo header
+  const getDayLabel = () => {
+    const days = ['DOMINGO', 'LUNES', 'MARTES', 'MIÉRCOLES', 'JUEVES', 'VIERNES', 'SÁBADO'];
+    const d = album.startDate ? new Date(album.startDate) : new Date();
+    return days[d.getDay()];
+  };
+  // Aplica italic al último (o últimos 2 si empieza con preposición) palabra del nombre
+  const renderTitleWithItalic = () => {
+    const name = album.name || '';
+    const words = name.split(' ');
+    if (words.length === 1) return <Text style={styles.albumHeroTitle}>{name}</Text>;
+    // Si la penúltima es preposición, italic ambas (ej: "Cumple de Tomi" → "Cumple **de Tomi**")
+    const prepositions = ['de', 'del', 'para', 'en', 'con', 'sin', 'a', 'el', 'la', 'los', 'las'];
+    const italicStart = prepositions.includes(words[words.length - 2].toLowerCase()) ? words.length - 2 : words.length - 1;
+    const regular = words.slice(0, italicStart).join(' ');
+    const italic = words.slice(italicStart).join(' ');
+    return (
+      <Text style={styles.albumHeroTitle}>
+        {regular} <Text style={styles.albumHeroTitleItalic}>{italic}</Text>
+      </Text>
+    );
+  };
+
+  // Permisos derivados del rol del usuario en este álbum.
+  // Mientras carga (myRole === null) no ocultamos los controles de subida.
+  const canUpload = myRole == null ? true : roleCanUpload(myRole);
+  const canDownload = roleIsEditor(myRole) || album.allowDownload !== false;
 
   const AlbumHeader = React.useMemo(() => (
     <View>
-      {/* Header principal */}
-      <View style={styles.detailHeader}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Text style={styles.backText}>Volver</Text>
-        </TouchableOpacity>
-        <View style={{flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4, flexWrap: 'wrap'}}>
-          <Text style={styles.detailTitle}>{album.emoji} {album.name}</Text>
-          {isInDateRange() && (
-            <View style={{backgroundColor: C.successBg, borderRadius: 20, paddingHorizontal: 8, paddingVertical: 3}}>
-              <Text style={{fontSize: 11, color: C.success, fontFamily: F.medium}}>Activo</Text>
-            </View>
-          )}
-        </View>
-        <Text style={styles.detailMeta}>
-          {photoCount} foto{photoCount !== 1 ? 's' : ''} · {collaborators.length} colaborador{collaborators.length !== 1 ? 'es' : ''}
-          {formatDateRange() ? ` · ${formatDateRange()}` : ''}
-        </Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
-          <TouchableOpacity onPress={() => navigation.navigate('AlbumStats', {album})} style={styles.statsLink}>
-            <Text style={styles.statsLinkText}>Ver estadísticas →</Text>
+      {/* ── HERO CARD pink con título serif ── */}
+      <View style={styles.albumHero}>
+        {/* Decorative ring rings (subtle) */}
+        <View style={styles.albumHeroRing1} pointerEvents="none" />
+        <View style={styles.albumHeroRing2} pointerEvents="none" />
+
+        {/* Top row: back + edit (solo owner) + share */}
+        <View style={styles.albumHeroTop}>
+          <TouchableOpacity onPress={() => navigation.goBack()} style={styles.albumHeroIconBtn} accessibilityLabel="Volver">
+            <Text style={{fontSize: 18, color: 'white', fontFamily: F.semibold}}>←</Text>
           </TouchableOpacity>
-          {photos.length > 0 && (
+          <View style={{flex: 1}} />
+          {(currentUserId === album.ownerId || myRole === 'editor') && (
             <TouchableOpacity
-              onPress={() => setShowSlideshow(true)}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: C.brandLight, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 }}>
-              <Text style={{ fontSize: 12 }}>▶</Text>
-              <Text style={{ fontSize: 12, color: C.brand, fontFamily: F.medium }}>Slideshow</Text>
+              onPress={() => navigation.navigate('EditAlbum', {album})}
+              style={[styles.albumHeroIconBtn, {marginRight: 8}]}
+              accessibilityLabel="Editar álbum">
+              <Text style={{fontSize: 16, color: 'white'}}>✏</Text>
             </TouchableOpacity>
           )}
-          {photos.length > 0 && (
-            <TouchableOpacity
-              onPress={() => setViewMode(v => v === 'grid' ? 'timeline' : 'grid')}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: viewMode === 'timeline' ? C.brand : C.surface2, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 }}>
-              <Text style={{ fontSize: 12 }}>{viewMode === 'timeline' ? '⊞' : '≡'}</Text>
-              <Text style={{ fontSize: 12, color: viewMode === 'timeline' ? 'white' : C.textSoft, fontFamily: F.medium }}>
-                {viewMode === 'timeline' ? 'Cuadrícula' : 'Timeline'}
-              </Text>
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity onPress={() => navigation.navigate('ShareAlbum', {album})} style={styles.albumHeroIconBtn} accessibilityLabel="Compartir">
+            <Text style={{fontSize: 18, color: 'white'}}>↗</Text>
+          </TouchableOpacity>
         </View>
+
+        {/* EN VIVO pill si el álbum está activo */}
+        {isInDateRange() && (
+          <View style={styles.albumLivePill}>
+            <View style={{ width: 7, height: 7, justifyContent: 'center', alignItems: 'center' }}>
+              {isUserInZone && (
+                <Animated.View style={{
+                  position: 'absolute', width: 7, height: 7, borderRadius: 3.5,
+                  backgroundColor: 'white',
+                  opacity: haloOpacity,
+                  transform: [{ scale: haloScale }],
+                }} />
+              )}
+              <Animated.View style={[styles.albumLiveDot, {
+                backgroundColor: dotColor.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: ['#8A807A', '#FFFFFF'],
+                }),
+              }]} />
+            </View>
+            <Text style={styles.albumLivePillText}>EN VIVO · {photoCount}</Text>
+          </View>
+        )}
+
+        {/* Title block */}
+        <View style={styles.albumTitleBlock}>
+          <Text style={styles.albumDayLabel}>{getDayLabel()}</Text>
+          {renderTitleWithItalic()}
+          <Text style={styles.albumHeroMeta}>
+            {photoCount} foto{photoCount !== 1 ? 's' : ''} · {collaborators.length} colaborador{collaborators.length !== 1 ? 'es' : ''}
+            {formatDateRange() ? ` · ${formatDateRange()}` : ''}
+          </Text>
+        </View>
+      </View>
+
+      {/* Acciones secundarias (fuera del hero) */}
+      <View style={styles.albumActionsRow}>
+        <TouchableOpacity onPress={() => navigation.navigate('AlbumStats', {album})} style={styles.albumActionChip}>
+          <Text style={styles.albumActionChipText}>Ver estadísticas →</Text>
+        </TouchableOpacity>
+        {photos.length > 0 && (
+          <TouchableOpacity
+            onPress={() => setShowSlideshow(true)}
+            style={styles.albumActionChip}>
+            <Text style={styles.albumActionChipText}>▶ Slideshow</Text>
+          </TouchableOpacity>
+        )}
+        {photos.length > 0 && (
+          <TouchableOpacity
+            onPress={() => setViewMode(v => v === 'grid' ? 'timeline' : 'grid')}
+            style={[styles.albumActionChip, viewMode === 'timeline' && {backgroundColor: C.brand}]}>
+            <Text style={[styles.albumActionChipText, viewMode === 'timeline' && {color: 'white'}]}>
+              {viewMode === 'timeline' ? '⊞ Cuadrícula' : '≡ Timeline'}
+            </Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* Banner álbum cerrado */}
@@ -2356,9 +3202,11 @@ function AlbumDetailScreen({ route, navigation }) {
           </View>
           {/* Fila inferior: acciones */}
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
-            <TouchableOpacity onPress={batchDownloadPhotos} disabled={batchDownloading || selectedPhotos.size === 0} accessibilityLabel="Descargar fotos seleccionadas" style={{flex: 1, backgroundColor: C.brandLight, borderRadius: 10, paddingVertical: 7, alignItems: 'center'}}>
-              <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.brand}}>{batchDownloading ? '⏳' : '⬇ Descargar'}</Text>
-            </TouchableOpacity>
+            {canDownload && (
+              <TouchableOpacity onPress={batchDownloadPhotos} disabled={batchDownloading || selectedPhotos.size === 0} accessibilityLabel="Descargar fotos seleccionadas" style={{flex: 1, backgroundColor: C.brandLight, borderRadius: 10, paddingVertical: 7, alignItems: 'center'}}>
+                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.brand}}>{batchDownloading ? '⏳' : '⬇ Descargar'}</Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity onPress={openMoveModal} disabled={batchMoving || selectedPhotos.size === 0} accessibilityLabel="Mover fotos a otro álbum" style={{flex: 1, backgroundColor: C.surface2, borderRadius: 10, paddingVertical: 7, alignItems: 'center'}}>
               <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>{batchMoving ? '⏳' : '📂 Mover'}</Text>
             </TouchableOpacity>
@@ -2383,7 +3231,7 @@ function AlbumDetailScreen({ route, navigation }) {
   ), [album, photoCount, collaborators, C, isAlbumClosed, daysRemaining, photos.length, loadingPhotos,
       isInDateRange, formatDateRange, searchQuery, rtBanner, selectionMode, selectedPhotos.size,
       batchDownloading, batchDeleting, batchMoving, currentUserId, uploadPaused, autoUpload,
-      viewMode, setViewMode]); // eslint-disable-line
+      viewMode, setViewMode, isUserInZone, canDownload, myRole]); // eslint-disable-line
 
   const AlbumFooter = (
     <View>
@@ -2409,8 +3257,18 @@ function AlbumDetailScreen({ route, navigation }) {
       {/* Colaboradores */}
       <Text style={styles.sectionTitle}>Colaboradores</Text>
       <View style={styles.collaboratorsRow}>
-        {collaborators.map((initials, i) => (
-          <View key={i} style={styles.avatar}><Text style={styles.avatarText}>{initials}</Text></View>
+        {fullCollaborators.map((c) => (
+          <TouchableOpacity
+            key={c.userId}
+            onLongPress={() => currentUserId === album.ownerId && removeCollaborator(c)}
+            delayLongPress={500}
+            accessibilityLabel={`Colaborador ${c.name}${currentUserId === album.ownerId ? ' — mantén presionado para quitar' : ''}`}>
+            {c.avatar_url ? (
+              <Image source={{uri: c.avatar_url}} style={[styles.avatar, {backgroundColor: C.surface2}]} />
+            ) : (
+              <View style={styles.avatar}><Text style={styles.avatarText}>{c.initials}</Text></View>
+            )}
+          </TouchableOpacity>
         ))}
         {(album.allowCollabInvites || currentUserId === album.ownerId) && (
           <TouchableOpacity style={[styles.avatar, styles.avatarAdd]} onPress={() => navigation.navigate('Invite', { album })}>
@@ -2418,8 +3276,14 @@ function AlbumDetailScreen({ route, navigation }) {
           </TouchableOpacity>
         )}
       </View>
+      {currentUserId === album.ownerId && fullCollaborators.length > 0 && (
+        <Text style={{fontSize: 11, color: C.textFaint, paddingHorizontal: 22, marginTop: -12, marginBottom: 16, fontFamily: F.regular}}>
+          Mantén presionado un avatar para quitarlo del álbum
+        </Text>
+      )}
 
-      {/* Controles del álbum */}
+      {/* Controles del álbum — solo para quien puede subir */}
+      {canUpload && (
       <View style={[styles.configBlock, {marginHorizontal: 20, marginBottom: 12}]}>
         {currentUserId === album.ownerId && (
           <View style={styles.configRow}>
@@ -2443,7 +3307,7 @@ function AlbumDetailScreen({ route, navigation }) {
             <AppToggle value={!uploadPaused} onPress={() => toggleMyUploadPaused(!uploadPaused)} accessibilityLabel="Activar subida de fotos" />
           </View>
         )}
-        <View style={[styles.configRow, {borderBottomWidth: 0}]}>
+        <View style={styles.configRow}>
           <View style={{flex:1}}>
             <Text style={[styles.configLabel, {fontSize: 14}]}>Subida automática</Text>
             <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
@@ -2452,10 +3316,22 @@ function AlbumDetailScreen({ route, navigation }) {
           </View>
           <AppToggle value={autoUpload} onPress={() => toggleAutoUpload(!autoUpload)} accessibilityLabel="Activar subida automática" />
         </View>
+        <View style={[styles.configRow, {borderBottomWidth: 0}]}>
+          <View style={{flex:1}}>
+            <Text style={[styles.configLabel, {fontSize: 14}]}>Captura rápida</Text>
+            <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
+              {quickCapture
+                ? 'La cámara se reabre sola y cada foto sube al instante'
+                : 'Desactivado — la cámara toma una foto a la vez'}
+            </Text>
+          </View>
+          <AppToggle value={quickCapture} onPress={() => toggleQuickCapture(!quickCapture)} accessibilityLabel="Activar captura rápida" />
+        </View>
       </View>
+      )}
 
       {/* Subida manual */}
-      {!autoUpload && !isAlbumClosed && (
+      {canUpload && !autoUpload && !isAlbumClosed && (
         <TouchableOpacity style={[styles.btnPrimary, {marginHorizontal: 20, marginBottom: 12}]} onPress={() => navigation.navigate('Subir', { albumId: album.id })}>
           <Text style={styles.btnText}>📤 Subir fotos manualmente</Text>
         </TouchableOpacity>
@@ -2466,7 +3342,7 @@ function AlbumDetailScreen({ route, navigation }) {
         <TouchableOpacity style={styles.btnGhost} onPress={() => navigation.navigate('ShareAlbum', {album})}>
           <Text style={styles.btnGhostText}>Compartir link</Text>
         </TouchableOpacity>
-        {!isAlbumClosed ? (
+        {!canUpload ? null : !isAlbumClosed ? (
           <TouchableOpacity style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginLeft: 8}]} onPress={() => navigation.navigate('Subir', { albumId: album.id })}>
             <Text style={styles.btnText}>⬆ Subir fotos</Text>
           </TouchableOpacity>
@@ -2478,19 +3354,20 @@ function AlbumDetailScreen({ route, navigation }) {
       </View>
 
       {/* Acciones secundarias: cámara + descarga completa */}
+      {(((!isAlbumClosed && canUpload)) || (photos.length > 0 && canDownload)) && (
       <View style={[styles.actionRow, { marginTop: 0, marginBottom: 12 }]}>
-        {!isAlbumClosed && (
+        {!isAlbumClosed && canUpload && (
           <TouchableOpacity
             style={[styles.btnGhost, { flex: 1, marginHorizontal: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }]}
             onPress={takePhotoAndUpload}
             disabled={takingPhoto}
             accessibilityLabel="Tomar foto con cámara">
-            <Text style={styles.btnGhostText}>{takingPhoto ? '⏳' : '📷 Cámara'}</Text>
+            <Text style={styles.btnGhostText}>{takingPhoto ? '⏳' : (quickCapture ? '📷 Captura rápida' : '📷 Cámara')}</Text>
           </TouchableOpacity>
         )}
-        {photos.length > 0 && (
+        {photos.length > 0 && canDownload && (
           <TouchableOpacity
-            style={[styles.btnGhost, { flex: 1, marginHorizontal: 0, marginLeft: isAlbumClosed ? 0 : 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }]}
+            style={[styles.btnGhost, { flex: 1, marginHorizontal: 0, marginLeft: (isAlbumClosed || !canUpload) ? 0 : 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }]}
             onPress={downloadAllPhotos}
             disabled={downloadingAll}
             accessibilityLabel="Descargar todas las fotos">
@@ -2498,6 +3375,7 @@ function AlbumDetailScreen({ route, navigation }) {
           </TouchableOpacity>
         )}
       </View>
+      )}
 
       {/* Eliminar álbum */}
       {currentUserId === album.ownerId && (
@@ -2509,7 +3387,7 @@ function AlbumDetailScreen({ route, navigation }) {
   );
 
   return (
-    <>
+    <View style={{ flex: 1 }}>
       {/* Slideshow Modal (fuera del FlatList para no re-renderizar la grilla) */}
       <SlideshowModal photos={photos} visible={showSlideshow} onClose={() => setShowSlideshow(false)} />
 
@@ -2522,7 +3400,7 @@ function AlbumDetailScreen({ route, navigation }) {
         numColumns={viewMode === 'grid' ? 3 : 1}
         keyExtractor={(item) => item.id || item.id}
         renderItem={renderPhotoItem}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.brand} colors={[C.brand]} />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="transparent" colors={['transparent']} progressBackgroundColor="transparent" />}
         onEndReached={viewMode === 'grid' ? loadMorePhotos : undefined}
         onEndReachedThreshold={0.4}
         windowSize={10}
@@ -2586,7 +3464,15 @@ function AlbumDetailScreen({ route, navigation }) {
           </View>
         </View>
       </Modal>
-    </>
+      <StatusToast
+        visible={zoneToastVisible}
+        message={zoneToastConfig.message}
+        dotColor={zoneToastConfig.dotColor}
+        onHide={() => setZoneToastVisible(false)}
+      />
+      <RefreshLogo refreshing={refreshing} />
+      <UploadIndicator count={camUploadCount} />
+    </View>
   );
 }
 
@@ -2597,6 +3483,7 @@ function HomeStack() {
       <HomeStackNav.Screen name="HomeMain" component={HomeScreen} />
       <HomeStackNav.Screen name="AlbumDetail" component={AlbumDetailScreen} />
       <HomeStackNav.Screen name="NewAlbum" component={NewAlbumScreen} />
+      <HomeStackNav.Screen name="EditAlbum" component={EditAlbumScreen} />
       <HomeStackNav.Screen name="PhotoDetail" component={PhotoDetailScreen} />
       <HomeStackNav.Screen name="NotifSettings" component={NotifSettingsScreen} />
       <HomeStackNav.Screen name="Invite" component={InviteScreen} />
@@ -2823,6 +3710,33 @@ function UploadScreen({ route }) {
   const [queueSummary, setQueueSummary] = React.useState({ queued: 0, processing: 0, retrying: 0, failed: 0, total: 0, lastError: null });
   const [queueItems, setQueueItems] = React.useState([]);
   const queueProcessingRef = React.useRef(false);
+  // Contador animado de fotos en cola de subida
+  const [uploadRemaining, setUploadRemaining] = React.useState(0);
+  // Tamaño de thumbnail en el grid de preview (2 columnas)
+  const previewThumb = (Dimensions.get('window').width - 30) / 2;
+
+  // Subida en segundo plano (geofencing)
+  const [bgUploadOn, setBgUploadOn] = React.useState(false);
+  React.useEffect(() => {
+    isBackgroundUploadEnabled().then(setBgUploadOn).catch(() => {});
+  }, []);
+  const handleEnableBgUpload = async () => {
+    const res = await enableBackgroundUpload();
+    if (res.ok) {
+      setBgUploadOn(true);
+      Alert.alert('✓ Activado', 'Tus fotos se subirán solas al salir de la zona de un álbum, aunque la app esté cerrada.');
+    } else if (res.reason === 'foreground' || res.reason === 'background') {
+      Alert.alert(
+        'Permiso necesario',
+        'Para subir en segundo plano necesitás dar permiso de ubicación en modo "Permitir siempre" desde los ajustes del teléfono.'
+      );
+    } else {
+      Alert.alert(
+        'Sin zonas configuradas',
+        'Ninguno de tus álbumes tiene una zona geográfica. Creá un álbum con zona para usar esta función.'
+      );
+    }
+  };
 
   const findActiveAlbum = (coords, albumList) => {
     const now = new Date();
@@ -2944,14 +3858,25 @@ function UploadScreen({ route }) {
       type: 'upload_success',
       title: uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + ' correctamente',
       body: albums.find(a => a.id === albumId)?.name || '',
-      album_id: albumId,
+      data: { album_id: albumId },
       read: false,
     }));
 
     await Promise.all([
       ...affectedAlbumIdList.map(async albumId => {
         const { count } = await supabase.from('photos').select('*', { count: 'exact', head: true }).eq('album_id', albumId);
-        await supabase.from('albums').update({ photo_count: count }).eq('id', albumId);
+        // Auto-cover: si el álbum no tiene cover_url, settearla con la primera foto
+        const { data: albumRow } = await supabase.from('albums').select('cover_url').eq('id', albumId).maybeSingle();
+        const updates = { photo_count: count };
+        if (!albumRow?.cover_url) {
+          const { data: firstPhoto } = await supabase
+            .from('photos').select('storage_path')
+            .eq('album_id', albumId)
+            .order('taken_at', { ascending: true })
+            .limit(1).maybeSingle();
+          if (firstPhoto?.storage_path) updates.cover_url = firstPhoto.storage_path;
+        }
+        await supabase.from('albums').update(updates).eq('id', albumId);
       }),
       supabase.from('notifications').insert(mySuccessNotifs),
     ]);
@@ -2972,7 +3897,7 @@ function UploadScreen({ route }) {
         type: 'new_photo',
         title: pushTitle,
         body: 'Album: ' + (album?.name || ''),
-        album_id: c.album_id,
+        data: { album_id: c.album_id },
         read: false,
       };
     });
@@ -3344,11 +4269,35 @@ function UploadScreen({ route }) {
       } catch (e) { /* sin GPS */ }
     }
 
-    // Modo manual: todas las fotos recientes → álbum específico
+    // Modo manual: todas las fotos recientes → álbum específico.
+    // Si el álbum tiene zona, las fotos fuera del radio quedan VISIBLES pero
+    // sin tildar — el usuario puede subirlas igual si quiere, pero no se
+    // auto-seleccionan para evitar subir fotos de otros lugares por accidente.
     if (manualAlbumId && activeAlbum) {
-      const candidates = freshPhotos.map(asset => ({
-        id: asset.id, asset, targetAlbums: [activeAlbum], selected: true,
-      }));
+      const hasZone = albumHasZone(activeAlbum);
+      const candidates = [];
+      for (const asset of freshPhotos) {
+        // Leer GPS de la foto (EXIF o MediaLibrary)
+        let assetLocation = asset._exifLocation || null;
+        if (!asset._fromPicker && !assetLocation) {
+          try {
+            const info = await MediaLibrary.getAssetInfoAsync(asset, { shouldDownloadFromNetwork: false });
+            const loc = info?.location;
+            if (loc && loc.latitude != null && loc.longitude != null) {
+              assetLocation = { latitude: Number(loc.latitude), longitude: Number(loc.longitude) };
+            }
+          } catch {}
+        }
+        const inZone = !hasZone || (!!assetLocation && isInZone(assetLocation, activeAlbum));
+        candidates.push({
+          id: asset.id, asset,
+          targetAlbums: [activeAlbum],
+          selected: inZone,
+          noGps: hasZone && !assetLocation,
+          noMatch: hasZone && !!assetLocation && !inZone,
+          gpsCoords: assetLocation,
+        });
+      }
       setPreviewCandidates(candidates);
       setShowPreview(true);
       setPreparingPreview(false);
@@ -3358,11 +4307,18 @@ function UploadScreen({ route }) {
     // Modo auto: cada foto → álbumes cuya zona coincide con GPS de la foto (EXIF)
     const { data: collabPaused } = await supabase
       .from('album_collaborators')
-      .select('album_id, upload_paused')
+      .select('album_id, upload_paused, role')
       .eq('user_id', user.id);
     const pausedIds = new Set((collabPaused || []).filter(r => r.upload_paused).map(r => r.album_id));
+    // Álbumes donde solo soy "invitado" (view): no puedo subir
+    const viewOnlyIds = new Set(
+      (collabPaused || []).filter(r => normalizeRole(r.role) === 'view').map(r => r.album_id)
+    );
 
-    const activeAlbums = albums.filter(a => a.isActive !== false && !pausedIds.has(a.id));
+    const activeAlbums = albums.filter(a =>
+      a.isActive !== false && !pausedIds.has(a.id) &&
+      (a.ownerId === user.id || !viewOnlyIds.has(a.id))
+    );
     if (activeAlbums.length === 0) {
       setUploadStatus('No hay álbumes activos disponibles.');
       setPreparingPreview(false);
@@ -3378,14 +4334,18 @@ function UploadScreen({ route }) {
     const { data: uploadedPhotos } = await supabase
       .from('photos')
       .select('taken_at, album_id, file_size, file_name')
-      .eq('uploaded_by', user.id)
-      .in('album_id', activeAlbumIds);
+      .eq('uploaded_by', user.id);
 
     // Clave robusta: redondear a segundos (no milisegundos) para tolerar diferencias
     // de precisión entre creationTime de MediaLibrary y taken_at en la BD
     const tsKey = (ms) => Math.floor(ms / 1000);
     const uploadedSet = new Set(
       (uploadedPhotos || []).map(p => tsKey(new Date(p.taken_at).getTime()) + '|' + p.album_id)
+    );
+    // Set global: timestamps de fotos que el usuario YA subió a cualquier álbum.
+    // Independiente de AsyncStorage → sobrevive a reinstalaciones de la app.
+    const uploadedTimestamps = new Set(
+      (uploadedPhotos || []).map(p => tsKey(new Date(p.taken_at).getTime()))
     );
     const wasUploaded = (asset, albumId) =>
       uploadedSet.has(tsKey(new Date(asset.creationTime).getTime()) + '|' + albumId);
@@ -3413,6 +4373,12 @@ function UploadScreen({ route }) {
       if (dismissedIds.has(asset.id)) { dismissedCount++; continue; }
       // Saltar fotos ya subidas (cache local) — capa adicional de seguridad
       if (uploadedAssetIds.has(String(asset.id))) { alreadyUploadedCount++; continue; }
+      // Saltar fotos ya subidas a cualquier álbum (chequeo global por timestamp en BD).
+      // Se omite solo si el usuario pidió explícitamente "Mostrar todas".
+      if (!showAllPhotos && uploadedTimestamps.has(tsKey(new Date(asset.creationTime).getTime()))) {
+        alreadyUploadedCount++;
+        continue;
+      }
       // Para assets del picker la ubicación viene del EXIF directamente
       let assetLocation = asset._exifLocation || null;
       if (!asset._fromPicker && !assetLocation) {
@@ -3600,6 +4566,7 @@ function UploadScreen({ route }) {
     setAutoUploadActive(true);
     setUploading(true);
     setProgress(0);
+    setUploadRemaining(toUpload.length);
 
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) { setUploading(false); setAutoUploadActive(false); return; }
@@ -3673,6 +4640,7 @@ function UploadScreen({ route }) {
         if (asset?.id) successfulAssetIds.push(String(asset.id));
       } catch (e) { lastError = e?.message || String(e); failed++; }
       setProgress(Math.round(((i + 1) / toUpload.length) * 100));
+      setUploadRemaining(toUpload.length - (i + 1));
     }
 
     // Persistir los IDs en AsyncStorage para que no vuelvan a aparecer
@@ -3690,10 +4658,20 @@ function UploadScreen({ route }) {
       body: albums.find(a => a.id === albumId)?.name || '', album_id: albumId, read: false,
     }));
     await Promise.all([
-      // a) actualizar photo_count en todos los álbumes afectados
+      // a) actualizar photo_count + auto-cover en todos los álbumes afectados
       ...affectedAlbumIdList.map(async albumId => {
         const { count } = await supabase.from('photos').select('*', { count: 'exact', head: true }).eq('album_id', albumId);
-        await supabase.from('albums').update({ photo_count: count }).eq('id', albumId);
+        const { data: albumRow } = await supabase.from('albums').select('cover_url').eq('id', albumId).maybeSingle();
+        const updates = { photo_count: count };
+        if (!albumRow?.cover_url) {
+          const { data: firstPhoto } = await supabase
+            .from('photos').select('storage_path')
+            .eq('album_id', albumId)
+            .order('taken_at', { ascending: true })
+            .limit(1).maybeSingle();
+          if (firstPhoto?.storage_path) updates.cover_url = firstPhoto.storage_path;
+        }
+        await supabase.from('albums').update(updates).eq('id', albumId);
       }),
       // b) notificación de éxito al propio usuario (batch)
       mySuccessNotifs.length > 0
@@ -3932,13 +4910,23 @@ function UploadScreen({ route }) {
       setSavedBytes(totalOriginalBytes - totalCompressedBytes);
     }
 
-    // Actualizar photo_count en el album
+    // Actualizar photo_count + auto-cover en el album
     if (uploaded > 0) {
       const { count } = await supabase
         .from('photos')
         .select('*', { count: 'exact', head: true })
         .eq('album_id', activeAlbum.id);
-      await supabase.from('albums').update({ photo_count: count }).eq('id', activeAlbum.id);
+      const { data: albumRow } = await supabase.from('albums').select('cover_url').eq('id', activeAlbum.id).maybeSingle();
+      const updates = { photo_count: count };
+      if (!albumRow?.cover_url) {
+        const { data: firstPhoto } = await supabase
+          .from('photos').select('storage_path')
+          .eq('album_id', activeAlbum.id)
+          .order('taken_at', { ascending: true })
+          .limit(1).maybeSingle();
+        if (firstPhoto?.storage_path) updates.cover_url = firstPhoto.storage_path;
+      }
+      await supabase.from('albums').update(updates).eq('id', activeAlbum.id);
 
       // Insertar notificación de subida exitosa para el propio usuario
       await supabase.from('notifications').insert({
@@ -3946,7 +4934,7 @@ function UploadScreen({ route }) {
         type: 'upload_success',
         title: uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + ' correctamente',
         body: activeAlbum.name,
-        album_id: activeAlbum.id,
+        data: { album_id: activeAlbum.id },
         read: false,
       });
 
@@ -3969,7 +4957,7 @@ function UploadScreen({ route }) {
           type: 'new_photo',
           title: pushTitle,
           body: pushBody,
-          album_id: activeAlbum.id,
+          data: { album_id: activeAlbum.id },
           read: false,
         }));
         await supabase.from('notifications').insert(notifRows);
@@ -4022,6 +5010,7 @@ function UploadScreen({ route }) {
   };
 
   return (
+    <View style={{ flex: 1 }}>
     <ScrollView
       style={styles.container}
       contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
@@ -4035,6 +5024,30 @@ function UploadScreen({ route }) {
           </Text>
         )}
       </View>
+
+      {/* Subida en segundo plano (geofencing) */}
+      {!manualAlbumId && (
+        <View style={[styles.configBlock, { marginHorizontal: 20, marginBottom: 12, padding: 16 }]}>
+          <Text style={{ fontSize: 14, fontFamily: F.semibold, color: C.text, marginBottom: 4 }}>
+            📍 Subida en segundo plano
+          </Text>
+          <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginBottom: 12, lineHeight: 17 }}>
+            {bgUploadOn
+              ? 'Activado. Al salir de la zona de un álbum, las fotos que tomaste se suben solas — aunque la app esté cerrada.'
+              : 'Activala para que las fotos del evento se suban automáticamente cuando salgas de la zona, sin abrir la app.'}
+          </Text>
+          {bgUploadOn ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: C.success }} />
+              <Text style={{ fontSize: 12, fontFamily: F.semibold, color: C.success }}>Activado</Text>
+            </View>
+          ) : (
+            <TouchableOpacity style={[styles.btnPrimary, { marginHorizontal: 0, marginTop: 0, marginBottom: 0 }]} onPress={handleEnableBgUpload}>
+              <Text style={styles.btnText}>Activar subida en segundo plano</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
 
       {/* ── Banner de diagnóstico de permisos ────────────────────────────── */}
       {mediaAccessLevel === 'limited' && (
@@ -4369,7 +5382,7 @@ function UploadScreen({ route }) {
                   <Image
                     source={{uri: c.asset.uri}}
                     style={{
-                      width: 100, height: 100, borderRadius: 10,
+                      width: previewThumb, height: previewThumb, borderRadius: 10,
                       opacity: c.selected ? 1 : 0.35,
                       borderWidth: (c.noGps || c.noMatch) && !c.selected ? 2 : c.selected ? 2 : 0,
                       borderColor: (c.noGps || c.noMatch) && !c.selected ? '#FFB300' : C.brand,
@@ -4587,40 +5600,189 @@ function UploadScreen({ route }) {
         </>
       )}
     </ScrollView>
+    <UploadIndicator count={uploadRemaining} />
+    </View>
   );
 }
 
 function PlansScreen({ navigation }) {
   const C = useC();
   const styles = useStyles();
-  const PAYMENT_URL_PERSONAL = 'https://alboom.app/planes/personal';
-  const CONTACT_URL = 'mailto:ventas@alboom.app?subject=Plan%20Business%20alboom';
+  const insets = useSafeAreaInsets();
+  const [selectedPlan, setSelectedPlan] = React.useState('plus'); // 'plus' | 'pro'
+  const [purchasing, setPurchasing] = React.useState(false);
+  const [restoring, setRestoring] = React.useState(false);
+  // ── Animación: selección de plan ──────────────────────────────────────────────
+  const cardAnims = React.useRef({
+    plus: { scale: new Animated.Value(1.03), opacity: new Animated.Value(1) },
+    pro: { scale: new Animated.Value(0.98), opacity: new Animated.Value(0.5) },
+  }).current;
+  const ctaOpacity = React.useRef(new Animated.Value(1)).current;
+  const didMountRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!didMountRef.current) { didMountRef.current = true; return; }
+    ['plus', 'pro'].forEach(key => {
+      const sel = key === selectedPlan;
+      Animated.parallel([
+        Animated.spring(cardAnims[key].scale, { toValue: sel ? 1.03 : 0.98, damping: 14, stiffness: 200, useNativeDriver: true }),
+        Animated.timing(cardAnims[key].opacity, { toValue: sel ? 1 : 0.5, duration: 240, useNativeDriver: true }),
+      ]).start();
+    });
+    Animated.sequence([
+      Animated.timing(ctaOpacity, { toValue: 0.2, duration: 60, useNativeDriver: true }),
+      Animated.timing(ctaOpacity, { toValue: 1, duration: 60, useNativeDriver: true }),
+    ]).start();
+  }, [selectedPlan]);
+
+  const plans = {
+    plus: {
+      name: 'Plus',
+      storage: '50 GB',
+      price: '5',
+      cycle: '/mes',
+      tagline: 'Para tu familia',
+      productId: PRODUCT_IDS.plus_monthly,
+    },
+    pro: {
+      name: 'Pro',
+      storage: '500 GB',
+      price: '20',
+      cycle: '/mes',
+      tagline: 'Para todo: viajes, fotos RAW, video',
+      productId: PRODUCT_IDS.pro_monthly,
+    },
+  };
+
+  const features = [
+    { icon: '🖼️', label: 'Calidad original sin compresión' },
+    { icon: '👥', label: 'Colaboradores ilimitados' },
+    { icon: '🔒', label: 'Backup encriptado y privado' },
+    { icon: '🗺️', label: 'Polígonos personalizados de zona' },
+  ];
+
+  const handleSubscribe = async () => {
+    setPurchasing(true);
+    const productId = plans[selectedPlan].productId;
+    const result = await purchaseProduct(productId);
+    setPurchasing(false);
+    if (result.success) {
+      Alert.alert(
+        '¡Bienvenido a Premium! 🎉',
+        `Tu plan ${plans[selectedPlan].name} está activo. Ahora tienes ${plans[selectedPlan].storage} de espacio.`,
+        [{ text: 'Genial', onPress: () => navigation.goBack() }]
+      );
+    } else if (result.cancelled) {
+      // El usuario canceló — no mostrar error
+    } else {
+      Alert.alert(
+        'No se completó la compra',
+        result.error || 'Intenta de nuevo en unos minutos.',
+        [{ text: 'OK' }]
+      );
+    }
+  };
+
+  const handleRestore = async () => {
+    setRestoring(true);
+    const result = await restorePurchases();
+    setRestoring(false);
+    if (result.success) {
+      Alert.alert('Compra restaurada ✓', 'Tu suscripción Premium está activa.');
+    } else {
+      Alert.alert('Sin compras previas', 'No encontramos suscripciones previas en esta cuenta.');
+    }
+  };
+
   return (
-    <ScrollView style={styles.container}>
-      <View style={styles.detailHeader}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Text style={styles.backText}>Volver</Text>
+    <ScrollView style={{flex: 1, backgroundColor: C.bg}} contentContainerStyle={{paddingBottom: insets.bottom + 100}}>
+      {/* Top bar con close */}
+      <View style={styles.paywallTopBar}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Cerrar">
+          <Text style={{fontSize: 24, color: C.text}}>✕</Text>
         </TouchableOpacity>
-        <Text style={styles.detailTitle}>Planes</Text>
       </View>
-      <View style={styles.planCard}>
-        <Text style={styles.planTier}>Free</Text>
-        <Text style={styles.planPrice}>$0</Text>
-        <Text style={styles.planDesc}>5 GB 3 albumes Radio basico</Text>
-        <TouchableOpacity style={styles.btnGhost}><Text style={styles.btnGhostText}>Plan actual</Text></TouchableOpacity>
+
+      {/* Aviso de uso */}
+      <View style={styles.paywallUsagePill}>
+        <Text style={styles.paywallUsageBold}>0 MB / 5 GB</Text>
+        <Text style={styles.paywallUsageSub}>  Usás 0,002% — pronto se te acaba</Text>
       </View>
-      <View style={[styles.planCard, styles.planFeatured]}>
-        <Text style={styles.planPopular}>Mas popular</Text>
-        <Text style={styles.planTier}>Personal</Text>
-        <Text style={styles.planPrice}>$4.990</Text>
-        <Text style={styles.planDesc}>50 GB Ilimitados Poligono Offline</Text>
-        <TouchableOpacity style={styles.btnPrimary} onPress={() => Linking.openURL(PAYMENT_URL_PERSONAL)}><Text style={styles.btnText}>Comenzar ahora</Text></TouchableOpacity>
+
+      {/* Título serif */}
+      <View style={{paddingHorizontal: 22, marginBottom: 12}}>
+        <Text style={styles.paywallTitle}>
+          Más espacio{'\n'}para tus <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>momentos.</Text>
+        </Text>
+        <Text style={styles.paywallSub}>
+          Súmate a Premium y guardá las fotos de cada zona y evento sin pensar en el espacio.
+        </Text>
       </View>
-      <View style={styles.planCard}>
-        <Text style={styles.planTier}>Business</Text>
-        <Text style={styles.planPrice}>$19.990</Text>
-        <Text style={styles.planDesc}>500 GB Backoffice Branding propio</Text>
-        <TouchableOpacity style={styles.btnGhost} onPress={() => Linking.openURL(CONTACT_URL)}><Text style={styles.btnGhostText}>Contactar ventas</Text></TouchableOpacity>
+
+      {/* Plan cards */}
+      <View style={{paddingHorizontal: 22, gap: 12, marginBottom: 28}}>
+        {['plus', 'pro'].map(key => {
+          const plan = plans[key];
+          const isSelected = selectedPlan === key;
+          return (
+            <Animated.View
+              key={key}
+              style={{ transform: [{ scale: cardAnims[key].scale }], opacity: cardAnims[key].opacity }}>
+              <TouchableOpacity
+                onPress={() => setSelectedPlan(key)}
+                style={[styles.paywallPlanCard, isSelected && styles.paywallPlanCardSelected]}>
+                <View style={[styles.paywallPlanRadio, isSelected && styles.paywallPlanRadioOn]}>
+                  {isSelected && <View style={styles.paywallPlanRadioDot} />}
+                </View>
+                <View style={{flex: 1}}>
+                  <Text style={styles.paywallPlanStorage}>{plan.storage}</Text>
+                  <Text style={styles.paywallPlanTagline}>{plan.tagline}</Text>
+                </View>
+                <View style={{alignItems: 'flex-end'}}>
+                  <Text style={styles.paywallPlanPrice}>
+                    <Text style={{fontSize: 13, color: C.textFaint}}>$</Text>{plan.price}
+                    <Text style={{fontSize: 13, color: C.textFaint}}>{plan.cycle}</Text>
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            </Animated.View>
+          );
+        })}
+      </View>
+
+      {/* Features incluidas en ambos planes */}
+      <View style={{paddingHorizontal: 22}}>
+        <Text style={styles.paywallFeaturesLabel}>INCLUIDO EN AMBOS</Text>
+        <View style={{gap: 14}}>
+          {features.map(f => (
+            <View key={f.label} style={styles.paywallFeatureRow}>
+              <View style={styles.paywallFeatureIcon}>
+                <Text style={{fontSize: 16}}>{f.icon}</Text>
+              </View>
+              <Text style={styles.paywallFeatureText}>{f.label}</Text>
+            </View>
+          ))}
+        </View>
+      </View>
+
+      {/* CTA Activar Premium */}
+      <View style={{paddingHorizontal: 22, marginTop: 32, marginBottom: 10}}>
+        <TouchableOpacity
+          onPress={handleSubscribe}
+          disabled={purchasing}
+          style={[styles.paywallCTA, purchasing && {opacity: 0.7}]}>
+          <Animated.Text style={[styles.paywallCTAText, { opacity: ctaOpacity }]}>
+            {purchasing ? 'Procesando...' : `Activar Premium  ${plans[selectedPlan].storage}  →`}
+          </Animated.Text>
+        </TouchableOpacity>
+        <View style={{flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginTop: 14}}>
+          <Text style={styles.paywallLegal}>Cancelá cuando quieras  ·  </Text>
+          <TouchableOpacity onPress={handleRestore} disabled={restoring}>
+            <Text style={[styles.paywallLegal, {textDecorationLine: 'underline'}]}>
+              {restoring ? 'Restaurando...' : 'Restaurar compra'}
+            </Text>
+          </TouchableOpacity>
+        </View>
       </View>
     </ScrollView>
   );
@@ -4781,8 +5943,10 @@ function PhotoDetailScreen({ route, navigation }) {
   const [sendingComment, setSendingComment] = React.useState(false);
   const [currentUserId, setCurrentUserId] = React.useState(null);
   const [albumOwnerId, setAlbumOwnerId] = React.useState(null);
+  const [myRole, setMyRole] = React.useState(null);          // 'owner' | 'editor' | 'collab' | 'view'
+  const [allowDownload, setAllowDownload] = React.useState(true);
   const [deleting, setDeleting] = React.useState(false);
-  const [reactions, setReactions] = React.useState({ '❤️': 0, '🔥': 0, '😂': 0, '😍': 0 });
+  const [reactions, setReactions] = React.useState({ '❤️': 0, '😂': 0, '😍': 0, '🔥': 0, '🥹': 0, '👏': 0 });
   const [myReaction, setMyReaction] = React.useState(null);
   const [showReactionPicker, setShowReactionPicker] = React.useState(false);
   // Animación de feedback al reaccionar
@@ -4819,11 +5983,23 @@ function PhotoDetailScreen({ route, navigation }) {
 
       const albumId = initialPhoto?.album_id;
 
-      // Metadatos del álbum (owner + nombre)
+      // Metadatos del álbum (owner + nombre + descargas) y rol del usuario
       if (albumId) {
         const { data } = await supabase
-          .from('albums').select('owner_id, name').eq('id', albumId).single();
-        if (data) { setAlbumOwnerId(data.owner_id); setAlbumName(data.name || ''); }
+          .from('albums').select('owner_id, name, allow_download').eq('id', albumId).single();
+        if (data) {
+          setAlbumOwnerId(data.owner_id);
+          setAlbumName(data.name || '');
+          setAllowDownload(data.allow_download !== false);
+          if (user && data.owner_id === user.id) {
+            setMyRole('owner');
+          } else if (user) {
+            const { data: collab } = await supabase
+              .from('album_collaborators').select('role')
+              .eq('album_id', albumId).eq('user_id', user.id).maybeSingle();
+            setMyRole(normalizeRole(collab?.role));
+          }
+        }
       }
 
       // Perfiles de uploaders en una sola query
@@ -4873,7 +6049,18 @@ function PhotoDetailScreen({ route, navigation }) {
       .select('*')
       .eq('photo_id', photoId)
       .order('created_at', { ascending: true });
-    if (!error && data) setComments(data);
+    if (error || !data) return;
+    // La tabla no guarda iniciales; las derivamos del perfil de cada autor.
+    const authorIds = [...new Set(data.map(c => c.user_id).filter(Boolean))];
+    let initialsById = {};
+    if (authorIds.length > 0) {
+      const { data: profs } = await supabase
+        .from('profiles').select('id, full_name, email').in('id', authorIds);
+      if (profs) {
+        for (const p of profs) initialsById[p.id] = getInitials(p.full_name, p.email);
+      }
+    }
+    setComments(data.map(c => ({ ...c, user_initials: initialsById[c.user_id] || '??' })));
   };
 
   const loadReactions = async (photoId) => {
@@ -4883,7 +6070,7 @@ function PhotoDetailScreen({ route, navigation }) {
       .select('user_id, reaction_type')
       .eq('photo_id', photoId);
     if (allReactions) {
-      const counts = { '❤️': 0, '🔥': 0, '😂': 0, '😍': 0 };
+      const counts = { '❤️': 0, '😂': 0, '😍': 0, '🔥': 0, '🥹': 0, '👏': 0 };
       let mine = null;
       for (const r of allReactions) {
         const emoji = r.reaction_type || '❤️';
@@ -4939,7 +6126,7 @@ function PhotoDetailScreen({ route, navigation }) {
             title: c.user_id === currentPhoto.uploaded_by
               ? name + ' reaccionó ' + emoji + ' a tu foto'
               : name + ' reaccionó ' + emoji + ' a una foto' + albumLabel,
-            body: '', album_id: currentPhoto.album_id, photo_id: currentPhoto.id, read: false,
+            body: '', data: { album_id: currentPhoto.album_id, photo_id: currentPhoto.id }, read: false,
           }));
           await supabase.from('notifications').insert(notifRows);
           // Batch: distintos títulos según si el collab es el fotógrafo o no
@@ -5053,12 +6240,16 @@ function PhotoDetailScreen({ route, navigation }) {
     setShowMentionPicker(false);
     setSendingComment(true);
     const { data: { user } } = await supabase.auth.getUser();
+    if (!user) {
+      setSendingComment(false);
+      Alert.alert('Sesión expirada', 'Iniciá sesión de nuevo para comentar.');
+      return;
+    }
     const commentText = sanitizeText(comment, 'comment');
     if (!commentText) { setSendingComment(false); return; }
     const { error } = await supabase.from('photo_comments').insert({
       photo_id: currentPhoto.id,
       user_id: user.id,
-      user_initials: userInitials,
       text: commentText,
     });
     if (!error) {
@@ -5087,8 +6278,7 @@ function PhotoDetailScreen({ route, navigation }) {
               ? commenterName + ' comentó tu foto'
               : commenterName + ' comentó una foto' + albumLabel,
             body: shortText,
-            album_id: currentPhoto.album_id,
-            photo_id: currentPhoto.id,
+            data: notifData,
             read: false,
           }));
           await supabase.from('notifications').insert(notifRows);
@@ -5113,28 +6303,35 @@ function PhotoDetailScreen({ route, navigation }) {
             await supabase.from('notifications').insert({
               user_id: mentioned.id, type: 'comment',
               title: commenterName + ' te mencionó en un comentario',
-              body: shortText, album_id: currentPhoto.album_id, photo_id: currentPhoto.id, read: false,
+              body: shortText, data: notifData, read: false,
             });
             await sendPushToUser(mentioned.id, commenterName + ' te mencionó 💬', shortText, notifData);
           }
         }
       }
+    } else {
+      Alert.alert('No se pudo enviar', error.message || 'Revisá tu conexión e intentá de nuevo.');
     }
     setSendingComment(false);
   };
 
+  // Editor/owner pueden borrar cualquier foto; el resto solo las suyas.
   const canDelete = currentUserId && (
     currentUserId === currentPhoto?.uploaded_by ||
-    currentUserId === albumOwnerId
+    roleIsEditor(myRole)
   );
 
-  const canSetCover = currentUserId && currentUserId === albumOwnerId && currentPhoto?.public_url;
+  // Portada: solo owner/editor.
+  const canSetCover = roleIsEditor(myRole) && currentPhoto?.public_url;
+
+  // Descarga: owner/editor siempre; el resto solo si el álbum lo permite.
+  const canDownload = roleIsEditor(myRole) || allowDownload;
 
   const setAsCover = async () => {
-    if (!currentPhoto?.album_id || !currentPhoto?.public_url) return;
+    if (!currentPhoto?.album_id || !currentPhoto?.storage_path) return;
     const { error } = await supabase
       .from('albums')
-      .update({ cover_url: currentPhoto.public_url })
+      .update({ cover_url: currentPhoto.storage_path })
       .eq('id', currentPhoto.album_id);
     if (error) {
       Alert.alert('Error', 'No se pudo actualizar la portada.');
@@ -5159,7 +6356,7 @@ function PhotoDetailScreen({ route, navigation }) {
                 await supabase.storage.from('alubum-photos').remove([currentPhoto.storage_path]);
               }
               await supabase.from('photo_comments').delete().eq('photo_id', currentPhoto.id);
-              await supabase.from('notifications').delete().eq('photo_id', currentPhoto.id);
+              await supabase.from('notifications').delete().eq('data->>photo_id', currentPhoto.id);
               const { error } = await supabase.from('photos').delete().eq('id', currentPhoto.id);
               if (error) throw error;
               // Si quedan fotos, ir a la siguiente; si no, volver
@@ -5195,14 +6392,15 @@ function PhotoDetailScreen({ route, navigation }) {
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={{ paddingBottom: 24 }}
     >
-      {/* Header */}
-      <View style={styles.detailHeader}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backBtn}>
-          <Text style={styles.backText}>Volver</Text>
+      {/* Header limpio: back + counter centrado */}
+      <View style={styles.photoDetailHeader}>
+        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.photoDetailBackBtn} accessibilityLabel="Volver">
+          <Text style={styles.photoDetailBackText}>←</Text>
         </TouchableOpacity>
-        <Text style={styles.detailTitle}>
+        <Text style={styles.photoDetailCounter}>
           {photosList.length > 1 ? `${currentIndex + 1} / ${photosList.length}` : 'Foto'}
         </Text>
+        <View style={{width: 40}} />
       </View>
 
       {/* Carrusel horizontal de fotos */}
@@ -5223,8 +6421,8 @@ function PhotoDetailScreen({ route, navigation }) {
         removeClippedSubviews={true}
         style={{ marginBottom: 0 }}
         renderItem={({ item }) => (
-          <View style={{ width: SCREEN_W, height: 320, paddingHorizontal: 20 }}>
-            <View style={{ flex: 1, borderRadius: 20, overflow: 'hidden', backgroundColor: C.surface2 }}>
+          <View style={{ width: SCREEN_W, height: 420, paddingHorizontal: 16 }}>
+            <View style={{ flex: 1, borderRadius: 22, overflow: 'hidden', backgroundColor: C.surface2, ...shadow.md }}>
               {item.public_url ? (
                 (item.media_type === 'video' || isVideoFile(item.public_url)) ? (
                   <Video
@@ -5286,29 +6484,29 @@ function PhotoDetailScreen({ route, navigation }) {
           : null;
         return (
           <View style={{
-            marginHorizontal: 20, marginTop: 12, marginBottom: 4,
-            backgroundColor: C.surface, borderRadius: 14, padding: 14,
+            marginHorizontal: 16, marginTop: 16, marginBottom: 6,
+            backgroundColor: C.surface, borderRadius: 18, padding: 16,
             flexDirection: 'row', alignItems: 'center', gap: 12,
             ...C.shadowSm,
           }}>
             {/* Avatar del uploader */}
             <View style={{
-              width: 40, height: 40, borderRadius: 20,
+              width: 44, height: 44, borderRadius: 22,
               backgroundColor: C.brandLight, alignItems: 'center', justifyContent: 'center',
             }}>
-              <Text style={{ fontSize: 14, fontFamily: F.semibold, color: C.brand }}>{initials}</Text>
+              <Text style={{ fontSize: 15, fontFamily: F.bold, color: C.brand }}>{initials}</Text>
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 13, fontFamily: F.semibold, color: C.text }}>
+              <Text style={{ fontSize: 17, fontFamily: F.display, color: C.text, letterSpacing: -0.2, marginBottom: 2 }}>
                 {uploaderName}
               </Text>
               {takenDate && (
-                <Text style={{ fontSize: 12, color: C.textFaint, marginTop: 2, textTransform: 'capitalize' }}>
-                  📅 {takenDate} · {takenTime}
+                <Text style={{ fontSize: 12, color: C.textSoft, fontFamily: F.regular, textTransform: 'capitalize' }}>
+                  {takenDate} · {takenTime}
                 </Text>
               )}
               {currentPhoto.lat && currentPhoto.lon && (
-                <Text style={{ fontSize: 11, color: C.textFaint, marginTop: 1 }}>
+                <Text style={{ fontSize: 11, color: C.textFaint, fontFamily: F.mono, marginTop: 2 }}>
                   📍 {currentPhoto.lat.toFixed(4)}, {currentPhoto.lon.toFixed(4)}
                 </Text>
               )}
@@ -5318,73 +6516,42 @@ function PhotoDetailScreen({ route, navigation }) {
       })()}
 
       {/* Acciones */}
-      <View style={[styles.photoDetailActions, {marginTop: 12}]}>
-        {/* Botón de reacción: tap → ❤️/quitar, long press → picker */}
-        <TouchableOpacity
-          style={styles.photoActionBtn}
-          onPress={() => addReaction(myReaction || '❤️')}
-          onLongPress={() => setShowReactionPicker(true)}
-          delayLongPress={400}>
-          <Animated.Text style={[styles.photoActionEmoji, { transform: [{ scale: likeScaleAnim }] }]}>
-            {myReaction || '🤍'}
-          </Animated.Text>
-          <Text style={[styles.photoActionText, { color: myReaction ? C.brand : undefined }]}>
-            {Object.values(reactions).reduce((a, b) => a + b, 0) || 'Reaccionar'}
-          </Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={styles.photoActionBtn}
-          onPress={() => {
-            scrollViewRef.current?.scrollToEnd({ animated: true });
-            setTimeout(() => commentInputRef.current?.focus(), 350);
-          }}>
-          <Text style={styles.photoActionEmoji}>💬</Text>
-          <Text style={styles.photoActionText}>{comments.length > 0 ? comments.length : 'Comentar'}</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.photoActionBtn} onPress={saveToGallery} disabled={savingPhoto}>
-          <Text style={styles.photoActionEmoji}>{savingPhoto ? '⏳' : '⬇️'}</Text>
-          <Text style={styles.photoActionText}>{savingPhoto ? 'Guardando' : 'Guardar'}</Text>
-        </TouchableOpacity>
-        <TouchableOpacity style={styles.photoActionBtn} onPress={sharePhoto}>
-          <Text style={styles.photoActionEmoji}>↗️</Text>
-          <Text style={styles.photoActionText}>Compartir</Text>
-        </TouchableOpacity>
-        {canSetCover && (
-          <TouchableOpacity style={styles.photoActionBtn} onPress={setAsCover}>
-            <Text style={styles.photoActionEmoji}>⭐</Text>
-            <Text style={styles.photoActionText}>Portada</Text>
-          </TouchableOpacity>
-        )}
-        {canDelete && (
-          <TouchableOpacity
-            style={styles.photoActionBtn}
-            onPress={deletePhoto}
-            disabled={deleting}
-            accessibilityLabel="Eliminar foto">
-            <Text style={styles.photoActionEmoji}>{deleting ? '⏳' : '🗑️'}</Text>
-            <Text style={[styles.photoActionText, {color: C.error}]}>
-              {deleting ? '...' : 'Eliminar'}
-            </Text>
-          </TouchableOpacity>
-        )}
-      </View>
+      <PhotoActionsRow
+        reacted={!!myReaction}
+        saving={savingPhoto}
+        deleting={deleting}
+        canSetCover={!!canSetCover}
+        canDelete={!!canDelete}
+        canDownload={canDownload}
+        reactScale={likeScaleAnim}
+        onReact={() => addReaction(myReaction || '❤️')}
+        onReactLongPress={() => setShowReactionPicker(true)}
+        onComment={() => {
+          scrollViewRef.current?.scrollToEnd({ animated: true });
+          setTimeout(() => commentInputRef.current?.focus(), 350);
+        }}
+        onSave={saveToGallery}
+        onShare={sharePhoto}
+        onSetCover={setAsCover}
+        onDelete={deletePhoto}
+      />
 
       {/* Badges de reacciones */}
       {Object.entries(reactions).some(([, c]) => c > 0) && (
-        <View style={{ flexDirection: 'row', gap: 6, paddingHorizontal: 20, marginBottom: 8, flexWrap: 'wrap' }}>
+        <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: 22, marginBottom: 10, flexWrap: 'wrap' }}>
           {Object.entries(reactions).filter(([, c]) => c > 0).map(([emoji, count]) => (
             <TouchableOpacity
               key={emoji}
               onPress={() => addReaction(emoji)}
               style={{
-                flexDirection: 'row', alignItems: 'center', gap: 4,
-                backgroundColor: myReaction === emoji ? C.brandLight : C.surface2,
-                borderRadius: 14, paddingHorizontal: 10, paddingVertical: 5,
-                borderWidth: myReaction === emoji ? 1 : 0,
-                borderColor: C.brand,
+                flexDirection: 'row', alignItems: 'center', gap: 6,
+                backgroundColor: myReaction === emoji ? C.brandLight : C.surface,
+                borderRadius: 9999, paddingHorizontal: 12, paddingVertical: 6,
+                borderWidth: 1.5,
+                borderColor: myReaction === emoji ? C.brand : C.border,
               }}>
-              <Text style={{ fontSize: 15 }}>{emoji}</Text>
-              <Text style={{ fontSize: 13, fontFamily: F.medium, color: myReaction === emoji ? C.brand : C.textSoft }}>
+              <Text style={{ fontSize: 16 }}>{emoji}</Text>
+              <Text style={{ fontSize: 13, fontFamily: F.semibold, color: myReaction === emoji ? C.brand : C.textSoft }}>
                 {count}
               </Text>
             </TouchableOpacity>
@@ -5392,25 +6559,13 @@ function PhotoDetailScreen({ route, navigation }) {
         </View>
       )}
 
-      {/* Modal selector de reacciones */}
-      <Modal visible={showReactionPicker} transparent animationType="fade" onRequestClose={() => setShowReactionPicker(false)}>
-        <TouchableOpacity style={{ flex: 1, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.3)' }}
-          activeOpacity={1} onPress={() => setShowReactionPicker(false)}>
-          <View style={{ flexDirection: 'row', gap: 12, backgroundColor: 'white', borderRadius: 32, paddingHorizontal: 20, paddingVertical: 14, ...C.shadow }}>
-            {['❤️', '🔥', '😂', '😍'].map(emoji => (
-              <TouchableOpacity
-                key={emoji}
-                onPress={() => addReaction(emoji)}
-                style={{ alignItems: 'center', gap: 4, transform: [{ scale: myReaction === emoji ? 1.25 : 1 }] }}>
-                <Text style={{ fontSize: 34 }}>{emoji}</Text>
-                {myReaction === emoji && (
-                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: C.brand }} />
-                )}
-              </TouchableOpacity>
-            ))}
-          </View>
-        </TouchableOpacity>
-      </Modal>
+      {/* Selector animado de reacciones */}
+      <ReactionPicker
+        visible={showReactionPicker}
+        myReaction={myReaction}
+        onSelect={addReaction}
+        onClose={() => setShowReactionPicker(false)}
+      />
 
       {/* Comentarios */}
       <Text style={styles.sectionTitle}>Comentarios {comments.length > 0 ? `(${comments.length})` : ''}</Text>
@@ -5944,12 +7099,7 @@ function ShareAlbumScreen({ route, navigation }) {
         <Text style={styles.newAlbumLabel}>Link del album</Text>
         <View style={[styles.inviteLinkBox, { marginBottom: 10, opacity: isPublic ? 1 : 0.45 }]}>
           <Text style={[styles.inviteLinkText, { flex: 1 }]} numberOfLines={1}>{inviteLink}</Text>
-          <TouchableOpacity
-            style={styles.inviteLinkCopy}
-            onPress={() => handleShare('link')}
-            disabled={!isPublic}>
-            <Text style={styles.inviteLinkCopyText}>Copiar</Text>
-          </TouchableOpacity>
+          <CopyLinkButton onPress={() => handleShare('link')} disabled={!isPublic} />
         </View>
         {!isPublic && (
           <View style={styles.shareWarning}>
@@ -6288,6 +7438,7 @@ function InviteScreen({ route, navigation }) {
   const [search, setSearch] = React.useState('');
   const [results, setResults] = React.useState([]);
   const [selected, setSelected] = React.useState([]);
+  const [inviteRole, setInviteRole] = React.useState('collab'); // 'view' | 'collab' | 'editor'
   const [existingIds, setExistingIds] = React.useState([]);
   const [currentUserId, setCurrentUserId] = React.useState(null);
   const [searching, setSearching] = React.useState(false);
@@ -6329,14 +7480,11 @@ function InviteScreen({ route, navigation }) {
       // Sanitizar: eliminar caracteres con significado especial en la sintaxis de
       // filtros PostgREST para evitar inyección de filtros (coma divide condiciones,
       // paréntesis agrupan, % es wildcard ilimitado, \ permite escapes).
-      const q = search.trim().toLowerCase().replace(/[,()\\%]/g, '');
+      const q = search.trim();
       if (q.length < 2) { setResults([]); setSearching(false); return; }
-      const { data, error } = await supabase
-        .from('profiles')
-        .select('id, full_name, email')
-        .or(`full_name.ilike.%${q}%,email.ilike.%${q}%`)
-        .neq('id', currentUserId)
-        .limit(20);
+      // RPC server-side: profiles_select ya no permite leer usuarios ajenos.
+      // search_users NO devuelve email (anti-harvesting), solo id/nombre/avatar.
+      const { data, error } = await supabase.rpc('search_users', { search_term: q });
       setResults(error ? [] : (data || []));
       setSearching(false);
     }, 300);
@@ -6375,11 +7523,9 @@ function InviteScreen({ route, navigation }) {
         setContactsLoading(false);
         return;
       }
-      // Buscar cuáles están registrados en alubum
-      const { data: profiles } = await supabase
-        .from('profiles')
-        .select('id, full_name, email')
-        .in('email', allEmails);
+      // Buscar cuáles están registrados en alubum (RPC: confirma solo los
+      // emails que ya tenemos en la agenda, sin exponer el resto del padrón).
+      const { data: profiles } = await supabase.rpc('match_contacts', { emails: allEmails });
 
       const registeredEmails = new Set((profiles || []).map(p => p.email?.toLowerCase()));
       const onApp = (profiles || []).filter(p => p.id !== currentUserId);
@@ -6421,7 +7567,7 @@ function InviteScreen({ route, navigation }) {
         .upsert({
           album_id: album.id,
           user_id: invitee.id,
-          role: 'editor',
+          role: inviteRole,
           invited_by: user?.id,
           joined_at: new Date().toISOString(),
         }, { onConflict: 'album_id,user_id' });
@@ -6437,7 +7583,7 @@ function InviteScreen({ route, navigation }) {
           type: 'new_collaborator',
           title: notifTitle,
           body: notifBody,
-          album_id: album.id,
+          data: { album_id: album.id },
           read: false,
         });
         // Push notification al dispositivo del invitado
@@ -6497,7 +7643,7 @@ function InviteScreen({ route, navigation }) {
         </View>
         <View style={{ flex: 1 }}>
           <Text style={styles.searchResultName}>{u.full_name || u.email?.split('@')[0] || 'Usuario'}</Text>
-          <Text style={styles.searchResultMeta}>{alreadyIn ? '✓ Ya es colaborador' : u.email}</Text>
+          <Text style={styles.searchResultMeta}>{alreadyIn ? '✓ Ya es colaborador' : (u.email || 'Tocar para invitar')}</Text>
         </View>
         {!alreadyIn && (
           <View style={[styles.inviteCheck, sel && styles.inviteCheckOn]}>
@@ -6679,6 +7825,45 @@ function InviteScreen({ route, navigation }) {
           Solo funciona si el destinatario tiene alboom instalado
         </Text>
       </View>
+
+      {/* Selector de permiso para los invitados seleccionados */}
+      {selected.length > 0 && (
+        <View style={styles.newAlbumSection}>
+          <Text style={styles.newAlbumLabel}>Permiso</Text>
+          {[
+            ['view',   'Invitado',    'Puede ver, reaccionar y comentar'],
+            ['collab', 'Colaborador', 'También puede subir fotos y borrar las suyas'],
+            ['editor', 'Editor',      'Además puede borrar cualquier foto y editar zona y fechas'],
+          ].map(([value, title, desc]) => {
+            const on = inviteRole === value;
+            return (
+              <TouchableOpacity
+                key={value}
+                onPress={() => setInviteRole(value)}
+                activeOpacity={0.8}
+                style={{
+                  flexDirection: 'row', alignItems: 'center', gap: 12,
+                  paddingVertical: 12, paddingHorizontal: 14, marginBottom: 8,
+                  borderRadius: 12, borderWidth: 1.5,
+                  borderColor: on ? C.brand : C.neutralBorder,
+                  backgroundColor: on ? C.brandLight : C.surface,
+                }}>
+                <View style={{
+                  width: 20, height: 20, borderRadius: 10, borderWidth: 2,
+                  borderColor: on ? C.brand : C.textFaint,
+                  alignItems: 'center', justifyContent: 'center',
+                }}>
+                  {on && <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: C.brand }} />}
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 14, fontFamily: F.semibold, color: on ? C.brand : C.text }}>{title}</Text>
+                  <Text style={{ fontSize: 11.5, fontFamily: F.regular, color: C.textFaint, marginTop: 2 }}>{desc}</Text>
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      )}
 
       {/* Botón enviar invitaciones */}
       {selected.length > 0 && (
@@ -7182,6 +8367,48 @@ const NOTIF_TYPE_META = {
   upload_success:    { emoji: '✅', color: COLORS_LIGHT.successBg   },
 };
 
+// Fila de notificación. Si isNew, entra deslizándose desde arriba + highlight pink.
+function NotifRow({ n, isNew, onPress }) {
+  const C = useC();
+  const styles = useStyles();
+  const meta = NOTIF_TYPE_META[n.type] || { emoji: '🔔', color: C.surface2 };
+  const translateY = React.useRef(new Animated.Value(isNew ? -80 : 0)).current;
+  const highlight = React.useRef(new Animated.Value(isNew ? 1 : 0)).current;
+
+  React.useEffect(() => {
+    if (!isNew) return;
+    Animated.spring(translateY, { toValue: 0, damping: 18, stiffness: 200, useNativeDriver: true }).start();
+    Animated.timing(highlight, { toValue: 0, duration: 1400, useNativeDriver: true }).start();
+  }, []); // eslint-disable-line
+
+  return (
+    <Animated.View style={{ transform: [{ translateY }] }}>
+      {isNew && (
+        <Animated.View
+          style={[StyleSheet.absoluteFill, { backgroundColor: C.brandLight, opacity: highlight }]}
+          pointerEvents="none"
+        />
+      )}
+      <TouchableOpacity
+        style={[styles.notifItemV2, !isNew && !n.read && styles.notifItemV2Unread]}
+        onPress={onPress}
+        activeOpacity={0.75}>
+        <View style={[styles.notifIconV2, { backgroundColor: meta.color }]}>
+          <Text style={{ fontSize: 18 }}>{meta.emoji}</Text>
+          {!n.read && <View style={styles.notifUnreadDot} />}
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text style={[styles.notifTitleV2, !n.read && { fontFamily: F.semibold, color: C.text }]} numberOfLines={2}>
+            {n.title}
+          </Text>
+          {!!n.body && <Text style={styles.notifSubV2} numberOfLines={1}>{n.body}</Text>}
+        </View>
+        <Text style={styles.notifTimeV2}>{fmtRelative(n.created_at)}</Text>
+      </TouchableOpacity>
+    </Animated.View>
+  );
+}
+
 function NotificationsScreen({ navigation }) {
   const C = useC();
   const styles = useStyles();
@@ -7190,11 +8417,12 @@ function NotificationsScreen({ navigation }) {
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
   const [activeFilter, setActiveFilter] = React.useState('Todas');
+  const [recentNotifIds, setRecentNotifIds] = React.useState(() => new Set());
 
-  const FILTERS = ['Todas', 'Fotos', 'Comentarios', 'Geo'];
+  const FILTERS = ['Todas', 'Fotos', 'Personas', 'Geo'];
   const FILTER_TYPES = {
     'Fotos': ['new_photo', 'upload_success'],
-    'Comentarios': ['comment'],
+    'Personas': ['comment', 'like', 'new_collaborator', 'invite_accepted'],
     'Geo': ['geo_nearby'],
   };
 
@@ -7233,6 +8461,32 @@ function NotificationsScreen({ navigation }) {
     }, [loadNotifs])
   );
 
+  // Realtime: notificaciones nuevas entran animadas
+  React.useEffect(() => {
+    let channel;
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      channel = supabase
+        .channel('notif-screen-' + user.id)
+        .on('postgres_changes', {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'notifications',
+          filter: 'user_id=eq.' + user.id,
+        }, (payload) => {
+          const n = payload.new;
+          setNotifs(prev => prev.some(x => x.id === n.id) ? prev : [n, ...prev]);
+          setRecentNotifIds(prev => new Set(prev).add(n.id));
+          setTimeout(() => setRecentNotifIds(prev => {
+            const s = new Set(prev); s.delete(n.id); return s;
+          }), 2200);
+        })
+        .subscribe();
+    })();
+    return () => { if (channel) supabase.removeChannel(channel); };
+  }, []);
+
   const filteredNotifs = React.useMemo(() => {
     if (activeFilter === 'Todas') return notifs;
     const types = FILTER_TYPES[activeFilter] || [];
@@ -7240,7 +8494,7 @@ function NotificationsScreen({ navigation }) {
   }, [notifs, activeFilter]);
 
   const handleTap = async (n) => {
-    if (!n.album_id) return;
+    if (!n.data?.album_id) return;
     // Obtener nombre real del álbum — evitar usar n.body (texto del comentario) como nombre
     let albumName = 'Álbum';
     let albumEmoji = '📸';
@@ -7248,13 +8502,13 @@ function NotificationsScreen({ navigation }) {
       const { data: row } = await supabase
         .from('albums')
         .select('name, emoji')
-        .eq('id', n.album_id)
+        .eq('id', n.data?.album_id)
         .maybeSingle();
       if (row) { albumName = row.name; albumEmoji = row.emoji || '📸'; }
     } catch (_) {}
     navigation.navigate('Inicio', {
       screen: 'AlbumDetail',
-      params: { album: { id: n.album_id, name: albumName, emoji: albumEmoji } },
+      params: { album: { id: n.data?.album_id, name: albumName, emoji: albumEmoji } },
     });
   };
 
@@ -7265,52 +8519,30 @@ function NotificationsScreen({ navigation }) {
     setNotifs(prev => prev.filter(n => !n.read));
   };
 
-  const renderNotif = ({ item: n }) => {
-    const meta = NOTIF_TYPE_META[n.type] || { emoji: '🔔', color: C.surface2 };
-    return (
-      <TouchableOpacity
-        key={n.id}
-        style={[styles.notifItem, !n.read && { backgroundColor: '#fff8fb' }]}
-        onPress={() => handleTap(n)}
-        activeOpacity={0.75}>
-        <View style={[styles.notifIcon, { backgroundColor: meta.color }]}>
-          <Text style={{ fontSize: 18 }}>{meta.emoji}</Text>
-          {!n.read && (
-            <View style={{
-              position: 'absolute', top: -2, right: -2,
-              width: 8, height: 8, borderRadius: 4,
-              backgroundColor: C.brand, borderWidth: 1.5, borderColor: '#fff',
-            }} />
-          )}
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.notifTitle, !n.read && { fontFamily: F.semibold }]}>{n.title}</Text>
-          {!!n.body && <Text style={styles.notifSub}>{n.body}</Text>}
-        </View>
-        <Text style={styles.notifTime}>{fmtRelative(n.created_at)}</Text>
-      </TouchableOpacity>
-    );
-  };
+  const renderNotif = ({ item: n }) => (
+    <NotifRow n={n} isNew={recentNotifIds.has(n.id)} onPress={() => handleTap(n)} />
+  );
 
   return (
     <View style={styles.container}>
-      <View style={[styles.uploadHeader, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }]}>
-        <Text style={styles.uploadTitle}>Notificaciones</Text>
+      {/* Header v2: "Avisos" Newsreader display + "Marcar todo" link */}
+      <View style={styles.notifHeaderV2}>
+        <Text style={styles.notifTitleHero}>Avisos</Text>
         {notifs.some(n => n.read) && (
-          <TouchableOpacity onPress={clearReadNotifs} style={{ paddingHorizontal: 8, paddingVertical: 4 }}>
-            <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.medium }}>Limpiar leídas</Text>
+          <TouchableOpacity onPress={clearReadNotifs} style={{ paddingHorizontal: 4, paddingVertical: 6 }}>
+            <Text style={styles.notifClearLink}>Limpiar leídas</Text>
           </TouchableOpacity>
         )}
       </View>
 
-      {/* Filtros */}
-      <View style={styles.filterRow}>
+      {/* Filtros — chips estilo pill */}
+      <View style={styles.notifFilterRow}>
         {FILTERS.map(f => (
           <TouchableOpacity
             key={f}
-            style={[styles.filterChip, activeFilter === f && styles.filterChipOn]}
+            style={[styles.notifFilterChip, activeFilter === f && styles.notifFilterChipOn]}
             onPress={() => setActiveFilter(f)}>
-            <Text style={activeFilter === f ? styles.filterChipTextOn : styles.filterChipText}>{f}</Text>
+            <Text style={[styles.notifFilterChipText, activeFilter === f && styles.notifFilterChipTextOn]}>{f}</Text>
           </TouchableOpacity>
         ))}
       </View>
@@ -7334,6 +8566,7 @@ function NotificationsScreen({ navigation }) {
           data={filteredNotifs}
           keyExtractor={n => n.id}
           renderItem={renderNotif}
+          extraData={recentNotifIds}
           contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
           refreshControl={
             <RefreshControl refreshing={refreshing} onRefresh={() => loadNotifs(true)} tintColor={C.brand} />
@@ -7353,6 +8586,8 @@ function ProfileScreen({ navigation }) {
   const [loggingOut, setLoggingOut] = React.useState(false);
   const [autoUploadOn, setAutoUploadOn] = React.useState(true);
   const [albumCount, setAlbumCount] = React.useState(0);
+  const [photoCount, setPhotoCount] = React.useState(0);
+  const [zoneCount, setZoneCount] = React.useState(0);
   const [usedBytes, setUsedBytes] = React.useState(0);
 
   const MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB plan Free
@@ -7362,18 +8597,27 @@ function ProfileScreen({ navigation }) {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return;
     setUser(user);
-    const { count } = await supabase
+    // Álbumes propios + zonas activas
+    const { data: ownedAlbums } = await supabase
       .from('albums')
-      .select('id', { count: 'exact', head: true })
+      .select('id, zones, lat')
       .eq('owner_id', user.id);
-    setAlbumCount(count || 0);
+    setAlbumCount((ownedAlbums || []).length);
+    const zones = (ownedAlbums || []).filter(a => {
+      try {
+        const z = typeof a.zones === 'string' ? JSON.parse(a.zones) : a.zones;
+        return (Array.isArray(z) && z.length > 0) || a.lat != null;
+      } catch { return a.lat != null; }
+    });
+    setZoneCount(zones.length);
+    // Fotos subidas
     const { data: photos } = await supabase
       .from('photos')
       .select('file_size')
       .eq('uploaded_by', user.id);
     if (photos) {
-      const total = photos.reduce((sum, p) => sum + (p.file_size || 0), 0);
-      setUsedBytes(total);
+      setPhotoCount(photos.length);
+      setUsedBytes(photos.reduce((sum, p) => sum + (p.file_size || 0), 0));
     }
   };
 
@@ -7443,82 +8687,127 @@ function ProfileScreen({ navigation }) {
     );
   };
 
+  const usagePct = Math.min((usedBytes / MAX_BYTES) * 100, 100);
+
   return (
     <ScrollView
       style={styles.container}
       contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={async () => { setRefreshing(true); await loadProfile(); setRefreshing(false); }} tintColor={C.brand} colors={[C.brand]} />}
     >
-      <View style={styles.profileHeader}>
-        <TouchableOpacity onPress={() => navigation.navigate('EditProfile')} style={{ marginBottom: 10 }}>
+      {/* Header v2: "Perfil" Newsreader + edit icon */}
+      <View style={styles.profileHeaderV2}>
+        <Text style={styles.profileHeroTitle}>Perfil</Text>
+        <TouchableOpacity onPress={() => navigation.navigate('EditProfile')} style={styles.profileEditIcon} accessibilityLabel="Editar perfil">
+          <Text style={{fontSize: 16, color: C.text}}>✏</Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* User card */}
+      <View style={styles.profileUserCard}>
+        <TouchableOpacity onPress={() => navigation.navigate('EditProfile')} accessibilityLabel="Cambiar foto">
           <UserAvatar
             url={user?.user_metadata?.avatar_url || null}
             name={user?.user_metadata?.full_name}
             email={user?.email}
-            size={72}
+            size={64}
           />
-          <View style={{
-            position: 'absolute', bottom: 0, right: 0,
-            backgroundColor: C.brand, borderRadius: 12, width: 24, height: 24,
-            alignItems: 'center', justifyContent: 'center',
-            borderWidth: 2, borderColor: C.bg,
-          }}>
-            <Text style={{ fontSize: 11 }}>✏️</Text>
+        </TouchableOpacity>
+        <View style={{flex: 1}}>
+          <Text style={styles.profileUserName}>{getDisplayName()}</Text>
+          <Text style={styles.profileUserEmail}>{user?.email ?? ''}</Text>
+          {getMemberSince() && (
+            <Text style={styles.profileUserMeta}>Miembro desde {getMemberSince()}</Text>
+          )}
+        </View>
+      </View>
+
+      {/* Plan card — destacada, BLACK con CTA pink */}
+      <View style={styles.profilePlanCard}>
+        <View style={{flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between'}}>
+          <Text style={styles.profilePlanLabel}>TU PLAN</Text>
+          <Text style={styles.profilePlanQuota}>5 GB</Text>
+        </View>
+        <Text style={styles.profilePlanName}>
+          alboom <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>Gratis</Text>
+        </Text>
+        {/* Progress bar */}
+        <View style={styles.profilePlanProgressBg}>
+          <View style={[styles.profilePlanProgressFill, {width: usagePct + '%'}]} />
+        </View>
+        <View style={{flexDirection: 'row', justifyContent: 'space-between', marginTop: 8, marginBottom: 16}}>
+          <Text style={styles.profilePlanUsage}>{formatBytes(usedBytes)} usados</Text>
+          <Text style={styles.profilePlanUsage}>{usagePct.toFixed(1)}%</Text>
+        </View>
+        <TouchableOpacity onPress={() => navigation.navigate('Planes')} style={styles.profilePlanCTA}>
+          <View style={{flex: 1}}>
+            <Text style={styles.profilePlanCTAText}>
+              Pasate a <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>Plus</Text>
+            </Text>
+            <Text style={styles.profilePlanCTASub}>50 GB · USD 5/mes</Text>
           </View>
+          <Text style={{color: 'white', fontSize: 18}}>→</Text>
         </TouchableOpacity>
-        <Text style={styles.profileName}>{getDisplayName()}</Text>
-        <Text style={styles.profileEmail}>{user?.email ?? ''}</Text>
-        <View style={styles.profileBadge}>
-          <Text style={styles.profileBadgeText}>Plan Free</Text>
+      </View>
+
+      {/* Stats row 3 columnas */}
+      <View style={styles.profileStatsRow}>
+        <View style={styles.profileStatCol}>
+          <Text style={styles.profileStatVal}>{albumCount}</Text>
+          <Text style={styles.profileStatLabel}>álbumes</Text>
+        </View>
+        <View style={[styles.profileStatCol, styles.profileStatColDivider]}>
+          <Text style={styles.profileStatVal}>
+            {photoCount > 999 ? (photoCount/1000).toFixed(1) + 'k' : photoCount}
+          </Text>
+          <Text style={styles.profileStatLabel}>fotos</Text>
+        </View>
+        <View style={[styles.profileStatCol, styles.profileStatColDivider]}>
+          <Text style={styles.profileStatVal}>{zoneCount}</Text>
+          <Text style={styles.profileStatLabel}>zonas</Text>
         </View>
       </View>
-      <View style={styles.configBlock}>
-        <View style={styles.configRow}>
-          <Text style={styles.configLabel}>Almacenamiento</Text>
-          <Text style={styles.configVal}>{formatBytes(usedBytes)} / 5 GB</Text>
-        </View>
-        <View style={styles.configRow}>
-          <Text style={styles.configLabel}>Albums activos</Text>
-          <Text style={styles.configVal}>{albumCount} / 3</Text>
-        </View>
-        <View style={[styles.configRow, {borderBottomWidth: 0}]}>
-          <Text style={styles.configLabel}>Miembro desde</Text>
-          <Text style={styles.configVal}>{getMemberSince()}</Text>
-        </View>
-      </View>
-      <View style={styles.storageBarWrap}>
-        <View style={styles.storageBarBg}>
-          <View style={[styles.storageBarFill, {width: Math.min((usedBytes / MAX_BYTES) * 100, 100) + '%'}]} />
-        </View>
-        <Text style={styles.storageBarLabel}>{formatBytes(usedBytes)} de 5 GB usados</Text>
-      </View>
-      <TouchableOpacity style={styles.btnPrimary} onPress={() => navigation.navigate('Planes')}>
-        <Text style={styles.btnText}>Ampliar a Premium</Text>
-      </TouchableOpacity>
-      <Text style={styles.sectionTitle}>Configuracion</Text>
-      <View style={styles.configBlock}>
-        <TouchableOpacity style={styles.configRow} onPress={() => navigation.navigate('NotifSettings')}>
-          <Text style={styles.configLabel}>Notificaciones</Text>
-          <Text style={{color: C.brand, fontSize: 16}}>›</Text>
-        </TouchableOpacity>
-        <View style={styles.configRow}>
+
+      {/* Settings rows (estilo "list row" simple, no en card) */}
+      <View style={styles.profileSettingsBlock}>
+        <TouchableOpacity style={styles.profileSettingRow} onPress={() => navigation.navigate('NotifSettings')}>
           <View style={{flex:1}}>
-            <Text style={styles.configLabel}>Subida automática de fotos</Text>
-            <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>Sube fotos al estar en la zona del álbum</Text>
+            <Text style={styles.profileSettingLabel}>Notificaciones</Text>
+            <Text style={styles.profileSettingSub}>Personalizado</Text>
           </View>
-          <AppToggle value={autoUploadOn} onPress={() => toggleAutoUpload(!autoUploadOn)} accessibilityLabel="Activar subida automática global" />
+          <Text style={{color: C.textFaint, fontSize: 18}}>›</Text>
+        </TouchableOpacity>
+
+        <View style={styles.profileSettingRow}>
+          <View style={{flex:1}}>
+            <Text style={styles.profileSettingLabel}>Subida automática</Text>
+            <Text style={styles.profileSettingSub}>Sube fotos al estar en la zona</Text>
+          </View>
+          <AppToggle value={autoUploadOn} onPress={() => toggleAutoUpload(!autoUploadOn)} accessibilityLabel="Activar subida automática" />
         </View>
-        <View style={styles.configRow}>
-          <Text style={styles.configLabel}>Modo oscuro</Text>
+
+        <View style={styles.profileSettingRow}>
+          <View style={{flex:1}}>
+            <Text style={styles.profileSettingLabel}>Modo oscuro</Text>
+            <Text style={styles.profileSettingSub}>{theme.dark ? 'Activado' : 'Desactivado'}</Text>
+          </View>
           <AppToggle value={theme.dark} onPress={() => theme.toggle()} accessibilityLabel="Activar modo oscuro" />
         </View>
-        <TouchableOpacity style={styles.configRow} onPress={() => navigation.navigate('Privacidad')}>
-          <Text style={styles.configLabel}>Privacidad</Text>
-          <Text style={{color: C.brand, fontSize: 16}}>›</Text>
+
+        <TouchableOpacity style={styles.profileSettingRow} onPress={() => navigation.navigate('Privacidad')}>
+          <View style={{flex:1}}>
+            <Text style={styles.profileSettingLabel}>Privacidad</Text>
+            <Text style={styles.profileSettingSub}>Política de privacidad</Text>
+          </View>
+          <Text style={{color: C.textFaint, fontSize: 18}}>›</Text>
         </TouchableOpacity>
-        <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]} onPress={() => navigation.navigate('Ayuda')}>
-          <Text style={styles.configLabel}>Ayuda</Text>
-          <Text style={{color: C.brand, fontSize: 16}}>›</Text>
+
+        <TouchableOpacity style={[styles.profileSettingRow, {borderBottomWidth: 0}]} onPress={() => navigation.navigate('Ayuda')}>
+          <View style={{flex:1}}>
+            <Text style={styles.profileSettingLabel}>Ayuda y soporte</Text>
+            <Text style={styles.profileSettingSub}>FAQ, contacto, tutoriales</Text>
+          </View>
+          <Text style={{color: C.textFaint, fontSize: 18}}>›</Text>
         </TouchableOpacity>
       </View>
       <TouchableOpacity
@@ -7700,6 +8989,29 @@ function LoginScreen({ navigation }) {
   const [successMsg, setSuccessMsg] = React.useState('');
   const [isRegister, setIsRegister] = React.useState(false);
   const [showForgot, setShowForgot] = React.useState(false);
+  const [mode, setMode] = React.useState('choice'); // 'choice' | 'email'
+
+  const handleGoogleSignIn = async () => {
+    try {
+      const { error: authError } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: 'alboom://auth-callback' },
+      });
+      if (authError) {
+        Alert.alert(
+          'Próximamente',
+          'El inicio de sesión con Google estará disponible pronto. Por ahora, puedes usar tu email.',
+          [{ text: 'Continuar con email', onPress: () => setMode('email') }, { text: 'OK', style: 'cancel' }],
+        );
+      }
+    } catch (e) {
+      Alert.alert(
+        'Próximamente',
+        'El inicio de sesión con Google estará disponible pronto. Por ahora, puedes usar tu email.',
+        [{ text: 'Continuar con email', onPress: () => setMode('email') }, { text: 'OK', style: 'cancel' }],
+      );
+    }
+  };
 
   const handleLogin = async () => {
     if (!email || !password) { setError('Ingresa tu email y contraseña'); return; }
@@ -7752,11 +9064,65 @@ function LoginScreen({ navigation }) {
 
   const switchMode = () => { setIsRegister(!isRegister); setError(''); setSuccessMsg(''); setName(''); };
 
+  // ── MODO "CHOICE": hero stack + 2 botones principales ──────────────────
+  if (mode === 'choice') {
+    return (
+      <View style={styles.loginV2Container}>
+        {/* Hero: stack de cards de colores flotando */}
+        <View style={styles.loginHeroStack}>
+          <View style={[styles.loginHeroCard, {backgroundColor: '#F4C2A1', transform: [{rotate: '-8deg'}, {translateX: -30}, {translateY: 10}]}]} />
+          <View style={[styles.loginHeroCard, {backgroundColor: '#C8A8E8', transform: [{rotate: '4deg'}, {translateX: 0}, {translateY: -8}]}]} />
+          <View style={[styles.loginHeroCard, {backgroundColor: '#A8C5E8', transform: [{rotate: '12deg'}, {translateX: 30}, {translateY: 6}]}]} />
+        </View>
+
+        {/* Wordmark + tagline */}
+        <View style={styles.loginV2Header}>
+          <Text style={styles.loginV2Wordmark}>alboom</Text>
+          <Text style={styles.loginV2Tagline}>
+            Tus momentos, <Text style={styles.loginV2TaglineItalic}>organizados solos.</Text>
+          </Text>
+        </View>
+
+        {/* Botones principales */}
+        <View style={styles.loginV2BtnGroup}>
+          <TouchableOpacity style={styles.loginV2BtnGoogle} onPress={handleGoogleSignIn}>
+            <Text style={styles.loginV2BtnGoogleG}>G</Text>
+            <Text style={styles.loginV2BtnGoogleText}>Continuar con Google</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.loginV2BtnEmail} onPress={() => setMode('email')}>
+            <Text style={styles.loginV2BtnEmailText}>Continuar con email</Text>
+          </TouchableOpacity>
+
+          <Text style={styles.loginV2Legal}>
+            Al continuar, aceptas los <Text style={styles.loginV2LegalLink}>Términos</Text> y la <Text style={styles.loginV2LegalLink}>Privacidad</Text>.
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  // ── MODO "EMAIL": formulario refinado, sin wordmark redundante ──────────
   return (
-    <ScrollView style={styles.loginContainer} contentContainerStyle={{flexGrow: 1, justifyContent: 'center'}} keyboardShouldPersistTaps="handled">
-      <View style={styles.loginContent}>
-        <Text style={styles.loginLogo}>alboom</Text>
-        <Text style={styles.loginTagline}>Albums compartidos inteligentes</Text>
+    <ScrollView style={styles.loginContainer} contentContainerStyle={{flexGrow: 1, paddingTop: 60, paddingBottom: 40}} keyboardShouldPersistTaps="handled">
+      <View style={styles.loginEmailContent}>
+        <TouchableOpacity onPress={() => setMode('choice')} style={styles.loginBackBtn}>
+          <Text style={styles.loginBackText}>← Atrás</Text>
+        </TouchableOpacity>
+
+        <View style={styles.loginEmailHeader}>
+          <Text style={styles.loginEmailTitle}>
+            {isRegister ? (
+              <>Crea tu <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>cuenta</Text></>
+            ) : (
+              <>Bienvenido <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>de vuelta</Text></>
+            )}
+          </Text>
+          <Text style={styles.loginEmailSub}>
+            {isRegister ? 'Solo necesitamos tu email y un nombre.' : 'Ingresa con tu email y contraseña.'}
+          </Text>
+        </View>
+
         <View style={styles.loginForm}>
 
           {successMsg !== '' && (
@@ -7847,9 +9213,12 @@ function LoginScreen({ navigation }) {
             </Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.loginBtnGhost} onPress={switchMode}>
-            <Text style={styles.loginBtnGhostText}>
-              {isRegister ? '¿Ya tienes cuenta? Ingresar' : 'Crear cuenta gratis'}
+          <TouchableOpacity style={styles.loginSwitchLink} onPress={switchMode}>
+            <Text style={styles.loginSwitchLinkText}>
+              {isRegister ? '¿Ya tienes cuenta? ' : '¿No tienes cuenta? '}
+              <Text style={styles.loginSwitchLinkBold}>
+                {isRegister ? 'Ingresar' : 'Crear una gratis'}
+              </Text>
             </Text>
           </TouchableOpacity>
         </View>
@@ -7942,67 +9311,15 @@ function HomeTabs() {
     };
   }, []);
 
-  const tabIcon = (name, focused, badge = false) => (
-    <View style={{position: 'relative', alignItems: 'center', justifyContent: 'center'}}>
-      <Ionicons
-        name={focused ? name : name + '-outline'}
-        size={24}
-        color={focused ? C.brand : C.textFaint}
-      />
-      {badge && unreadCount > 0 && (
-        <View style={{
-          position: 'absolute', top: -3, right: -8,
-          backgroundColor: C.brand, borderRadius: 8,
-          minWidth: 16, height: 16, alignItems: 'center', justifyContent: 'center',
-          paddingHorizontal: 3, borderWidth: 1.5, borderColor: C.surface,
-        }}>
-          <Text style={{color: '#fff', fontSize: 9, fontFamily: F.bold}}>
-            {unreadCount > 99 ? '99+' : unreadCount}
-          </Text>
-        </View>
-      )}
-    </View>
-  );
-
   return (
     <Tab.Navigator
-      screenOptions={({ route }) => ({
-        headerShown: false,
-        tabBarStyle: {
-          backgroundColor: C.surface,
-          borderTopColor: C.border,
-          borderTopWidth: 1,
-          height: 56 + insets.bottom,
-          paddingBottom: insets.bottom || 8,
-          paddingTop: 8,
-          ...C.shadowSm,
-        },
-        tabBarActiveTintColor: C.brand,
-        tabBarInactiveTintColor: C.textFaint,
-        tabBarLabelStyle: {fontSize: 11, fontFamily: F.medium, marginTop: 2},
-      })}>
-      <Tab.Screen name="Inicio" component={HomeStack}
-        options={{tabBarIcon: ({focused}) => tabIcon('home', focused)}} />
-      <Tab.Screen name="Buscar" component={SearchScreen}
-        options={{tabBarIcon: ({focused}) => tabIcon('search', focused)}} />
-      <Tab.Screen name="Subir" component={UploadScreen}
-        options={{
-          tabBarIcon: ({focused}) => (
-            <View style={{
-              width: 44, height: 44, borderRadius: 22,
-              backgroundColor: C.brand, alignItems: 'center', justifyContent: 'center',
-              marginTop: -12, ...C.shadow,
-            }}>
-              <Ionicons name="arrow-up" size={22} color="#fff" />
-            </View>
-          ),
-          tabBarLabel: () => null,
-        }}
-      />
-      <Tab.Screen name="Avisos" component={NotificationsScreen}
-        options={{tabBarIcon: ({focused}) => tabIcon('notifications', focused, true)}} />
-      <Tab.Screen name="Perfil" component={ProfileStack}
-        options={{tabBarIcon: ({focused}) => tabIcon('person', focused)}} />
+      screenOptions={{ headerShown: false }}
+      tabBar={props => <AnimatedTabBar {...props} unreadCount={unreadCount} />}>
+      <Tab.Screen name="Inicio" component={HomeStack} />
+      <Tab.Screen name="Buscar" component={SearchScreen} />
+      <Tab.Screen name="Subir" component={UploadScreen} />
+      <Tab.Screen name="Avisos" component={NotificationsScreen} />
+      <Tab.Screen name="Perfil" component={ProfileStack} />
     </Tab.Navigator>
   );
 }
@@ -8053,6 +9370,16 @@ function App() {
   const theme = {dark, toggle: () => toggleDark(!dark), colors: dark ? COLORS_DARK : COLORS_LIGHT};
 
   const [fontsLoaded, fontError] = useFonts({
+    // ── Nuevas fuentes alboom v1 ──
+    Geist_400Regular,
+    Geist_500Medium,
+    Geist_600SemiBold,
+    Geist_700Bold,
+    Newsreader_500Medium,
+    Newsreader_700Bold,
+    Newsreader_500Medium_Italic,
+    JetBrainsMono_400Regular,
+    // ── DM Sans legacy (fallback de seguridad durante transición) ──
     DMSans_400Regular, DMSans_500Medium, DMSans_600SemiBold, DMSans_700Bold,
   });
   const fontsReady = fontsLoaded || !!fontError;
@@ -8069,7 +9396,11 @@ function App() {
         clearTimeout(sessionTimeout);
         setInitialRoute(session ? 'Main' : 'Onboarding');
         setAuthChecked(true);
-        if (session) registerForPushNotifications().then(token => savePushToken(token));
+        if (session) {
+          registerForPushNotifications().then(token => savePushToken(token));
+          initPurchases(session.user.id);
+          registerGeofences().catch(() => {});
+        }
       })
       .catch(() => {
         clearTimeout(sessionTimeout);
@@ -8123,7 +9454,7 @@ function App() {
         if (!user) return;
         // Verificar preferencia del usuario
         const { data: notifPrefs } = await supabase
-          .from('notif_settings').select('weekly_summary').eq('user_id', user.id).single();
+          .from('notification_settings').select('weekly_summary').eq('user_id', user.id).single();
         if (notifPrefs?.weekly_summary === false) return;
         // Throttle: solo una vez por semana
         const lastStr = await AsyncStorage.getItem(WEEKLY_SUMMARY_KEY);
@@ -8162,14 +9493,49 @@ function App() {
       } catch (e) { /* silencioso */ }
     };
 
+    // Pendientes detectados por geofencing: pregunta al usuario si subir todas o elegir
+    const checkGeoPending = async () => {
+      try {
+        const pending = await getPendingGeoUploads();
+        if (pending.length === 0) return;
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) return;
+        const entry = pending[0]; // mostrar uno a la vez; los demás aparecen luego
+        const n = entry.assetIds?.length || 0;
+        if (n === 0) { await clearPendingGeoUpload(entry.albumId); return; }
+        Alert.alert(
+          (entry.albumEmoji || '📸') + ' ' + entry.albumName,
+          'Tomaste ' + n + ' foto' + (n !== 1 ? 's' : '') + ' en este lugar. ¿Cómo querés subirlas?',
+          [
+            { text: 'Más tarde', style: 'cancel' },
+            {
+              text: 'Elegir cuáles',
+              onPress: async () => {
+                await clearPendingGeoUpload(entry.albumId);
+                navigationRef.current?.navigate('Subir', { albumId: entry.albumId });
+              },
+            },
+            {
+              text: 'Subir todas (' + n + ')',
+              onPress: () => {
+                uploadPendingForAlbum(entry.albumId, user.id).catch(() => {});
+              },
+            },
+          ]
+        );
+      } catch (e) { /* silencioso */ }
+    };
+
     const appStateSub = AppState.addEventListener('change', nextState => {
       if (nextState === 'active') {
         checkPendingPhotos();
         checkWeeklySummary();
+        checkGeoPending();
       }
     });
     // También revisar al arrancar la app
     checkWeeklySummary();
+    checkGeoPending();
 
     // Deep links: manejar alubum://join/ALBUM_ID
     const handleDeepLink = async ({ url }) => {
@@ -8225,7 +9591,7 @@ function App() {
             onPress: async () => {
               // Unir al usuario como colaborador
               await supabase.from('album_collaborators').upsert(
-                { album_id: album.id, user_id: user.id, role: 'viewer' },
+                { album_id: album.id, user_id: user.id, role: 'collab' },
                 { onConflict: 'album_id,user_id' }
               );
               if (navigationRef.current) {
@@ -8251,6 +9617,8 @@ function App() {
         navigationRef.current?.reset({ index: 0, routes: [{ name: 'Login' }] });
       } else if (event === 'SIGNED_IN') {
         registerForPushNotifications().then(token => savePushToken(token));
+        if (session?.user?.id) initPurchases(session.user.id);
+        registerGeofences().catch(() => {});
         if (navigationRef.current) {
           const currentRoute = navigationRef.current.getCurrentRoute()?.name;
           if (currentRoute === 'Login' || currentRoute === 'Onboarding') {
@@ -8301,6 +9669,11 @@ function App() {
     const responseListener = Notifications.addNotificationResponseReceivedListener(response => {
       const data = response.notification.request.content.data || {};
       if (!navigationRef.current) return;
+      if (data.kind === 'geofence-pending') {
+        // Dar tiempo a que la nav esté lista, después abrir el modal
+        setTimeout(() => checkGeoPending(), 400);
+        return;
+      }
       if (data.album_id) {
         navigateToAlbumFromNotif(data, 400);
       } else {
@@ -8313,6 +9686,10 @@ function App() {
     Notifications.getLastNotificationResponseAsync().then(response => {
       if (!response || !navigationRef.current) return;
       const data = response.notification.request.content.data || {};
+      if (data.kind === 'geofence-pending') {
+        setTimeout(() => checkGeoPending(), 1000);
+        return;
+      }
       if (data.album_id) navigateToAlbumFromNotif(data, 1000);
     });
 
@@ -8364,22 +9741,144 @@ function makeStyles(C) {
 
   // ── HomeScreen header ────────────────────────────────────────────────────────
   header:             {paddingTop: 60, paddingBottom: 20, paddingHorizontal: 20},
-  logo:               {fontSize: 34, fontFamily: F.semibold, color: C.brand, letterSpacing: -1},
-  tagline:            {fontSize: 14, fontFamily: F.regular, color: C.textFaint, marginTop: 2},
+  logo:               {fontSize: 42, fontFamily: F.displayBold, color: C.brand, letterSpacing: -1.2, lineHeight: 44},
+  tagline:            {fontSize: 14, fontFamily: F.regular, color: C.textSoft, marginTop: 4, letterSpacing: 0.05},
+
+  // ── Greeting header v2 (con avatar) ──────────────────────────────────────────
+  greetingHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 56,
+    paddingBottom: 24,
+    paddingHorizontal: 22,
+  },
+  greetingLabel: {
+    fontSize: 11,
+    fontFamily: F.bold,
+    color: C.textFaint,
+    textTransform: 'uppercase',
+    letterSpacing: 1.2,
+    marginBottom: 4,
+  },
+  greetingName: {
+    fontSize: 32,
+    fontFamily: F.displayBold,
+    color: C.text,
+    letterSpacing: -0.8,
+    lineHeight: 36,
+  },
+
+  // ── Stats row v2 (3 columnas, sin cards) ─────────────────────────────────────
+  statsRowV2: {
+    flexDirection: 'row',
+    paddingHorizontal: 22,
+    marginBottom: 24,
+  },
+  statCol: {
+    flex: 1,
+    paddingHorizontal: 8,
+  },
+  statColDivider: {
+    borderLeftWidth: 1,
+    borderLeftColor: C.border,
+  },
+  statLabelV2: {
+    fontSize: 12,
+    fontFamily: F.regular,
+    color: C.textFaint,
+    marginTop: 2,
+  },
+
+  // ── Sección "Tus álbumes" + link ─────────────────────────────────────────────
+  sectionTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    paddingHorizontal: 22,
+    marginBottom: 14,
+    marginTop: 4,
+  },
+  sectionTitleV2: {
+    fontSize: 18,
+    fontFamily: F.display,
+    color: C.text,
+    letterSpacing: -0.2,
+  },
+  sectionLink: {
+    fontSize: 13,
+    fontFamily: F.medium,
+    color: C.brand,
+  },
+
+  // ── Album card rail (horizontal scroll) ──────────────────────────────────────
+  railCard: {
+    width: 160,
+    backgroundColor: 'transparent',
+  },
+  railCover: {
+    width: 160,
+    height: 200,
+    borderRadius: 18,
+    backgroundColor: C.surface2,
+    overflow: 'hidden',
+    position: 'relative',
+    ...shadow.md,
+  },
+  railBadgeLive: {
+    position: 'absolute',
+    top: 10,
+    left: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: C.brand,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 9999,
+  },
+  railBadgeDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: 'white',
+  },
+  railBadgeText: {
+    fontSize: 9,
+    fontFamily: F.bold,
+    color: 'white',
+    letterSpacing: 0.8,
+  },
+  railBody: {
+    paddingTop: 10,
+    paddingHorizontal: 2,
+  },
+  railName: {
+    fontSize: 16,
+    fontFamily: F.display,
+    color: C.text,
+    letterSpacing: -0.2,
+    marginBottom: 2,
+  },
+  railMeta: {
+    fontSize: 12,
+    fontFamily: F.regular,
+    color: C.textFaint,
+  },
 
   // ── Stat cards ───────────────────────────────────────────────────────────────
   statsRow:           {flexDirection: 'row', gap: 10, paddingHorizontal: 20, marginBottom: 24},
-  statCard:           {flex: 1, backgroundColor: C.surface, borderRadius: 16, padding: 16, ...C.shadowSm},
-  statLabel:          {fontSize: 11, fontFamily: F.medium, color: C.textFaint, marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.4},
-  statVal:            {fontSize: 28, fontFamily: F.semibold, color: C.text},
+  statCard:           {flex: 1, backgroundColor: C.surface, borderRadius: 18, padding: 20, ...C.shadowSm},
+  statLabel:          {fontSize: 10, fontFamily: F.bold, color: C.textFaint, marginBottom: 4, textTransform: 'uppercase', letterSpacing: 0.8},
+  statVal:            {fontSize: 44, fontFamily: F.display, color: C.text, letterSpacing: -1, lineHeight: 48},
 
   // ── Section title ────────────────────────────────────────────────────────────
-  sectionTitle:       {fontSize: 17, fontFamily: F.semibold, color: C.text, paddingHorizontal: 20, marginBottom: 14},
+  sectionTitle:       {fontSize: 13, fontFamily: F.bold, color: C.textSoft, paddingHorizontal: 20, marginBottom: 12, marginTop: 8, textTransform: 'uppercase', letterSpacing: 0.8},
 
   // ── Album card (lista) ────────────────────────────────────────────────────────
-  albumCard:          {flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, marginHorizontal: 20, marginBottom: 10, borderRadius: 16, padding: 16, ...C.shadowSm},
+  albumCard:          {flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, marginHorizontal: 20, marginBottom: 10, borderRadius: 18, padding: 18, ...shadow.md},
   albumEmoji:         {fontSize: 30},
-  albumName:          {fontSize: 15, fontFamily: F.semibold, color: C.text, marginBottom: 3},
+  albumName:          {fontSize: 18, fontFamily: F.display, color: C.text, marginBottom: 3, letterSpacing: -0.3},
   albumMeta:          {fontSize: 12, fontFamily: F.regular, color: C.textFaint},
 
   // ── Travel card ("ficha de viaje") ────────────────────────────────────────────
@@ -8455,8 +9954,8 @@ function makeStyles(C) {
   },
 
   // ── Botones principales ───────────────────────────────────────────────────────
-  btnPrimary:         {backgroundColor: C.brand, marginHorizontal: 20, marginTop: 16, marginBottom: 20, padding: 16, borderRadius: 14, alignItems: 'center', ...C.shadow},
-  btnText:            {color: 'white', fontSize: 15, fontFamily: F.semibold},
+  btnPrimary:         {backgroundColor: C.brand, marginHorizontal: 20, marginTop: 16, marginBottom: 20, padding: 18, borderRadius: 14, alignItems: 'center', ...shadow.brand},
+  btnText:            {color: 'white', fontSize: 15, fontFamily: F.semibold, letterSpacing: 0.2},
   btnGhost:           {borderWidth: 1.5, borderColor: C.border, marginHorizontal: 20, marginTop: 12, marginBottom: 8, padding: 14, borderRadius: 14, alignItems: 'center'},
   btnGhostText:       {color: C.textSoft, fontSize: 14, fontFamily: F.medium},
 
@@ -8470,6 +9969,730 @@ function makeStyles(C) {
   // ── Grilla de fotos ───────────────────────────────────────────────────────────
   photoGrid:          {flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 20, gap: 3, marginBottom: 24},
   photoCell:          {width: '31%', aspectRatio: 1, backgroundColor: C.surface2, borderRadius: 10, alignItems: 'center', justifyContent: 'center', overflow: 'hidden'},
+
+  // ── AlbumDetail HERO CARD (pink, serif title con italic) ─────────────────────
+  albumHero: {
+    backgroundColor: C.brand,
+    paddingTop: 56,
+    paddingHorizontal: 22,
+    paddingBottom: 28,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+    marginBottom: 16,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  albumHeroRing1: {
+    position: 'absolute',
+    top: -60,
+    right: -60,
+    width: 200,
+    height: 200,
+    borderRadius: 100,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.15)',
+  },
+  albumHeroRing2: {
+    position: 'absolute',
+    top: -30,
+    right: -30,
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255,255,255,0.10)',
+  },
+  albumHeroTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 24,
+    zIndex: 2,
+  },
+  albumHeroIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  albumLivePill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: 'rgba(255,255,255,0.22)',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 9999,
+    marginBottom: 12,
+    zIndex: 2,
+  },
+  albumLiveDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+    backgroundColor: 'white',
+  },
+  albumLivePillText: {
+    fontSize: 10,
+    fontFamily: F.bold,
+    color: 'white',
+    letterSpacing: 1,
+  },
+  albumTitleBlock: {
+    zIndex: 2,
+  },
+  albumDayLabel: {
+    fontSize: 11,
+    fontFamily: F.bold,
+    color: 'rgba(255,255,255,0.75)',
+    letterSpacing: 1.5,
+    marginBottom: 6,
+    textTransform: 'uppercase',
+  },
+  albumHeroTitle: {
+    fontSize: 36,
+    fontFamily: F.displayBold,
+    color: 'white',
+    letterSpacing: -1,
+    lineHeight: 40,
+    marginBottom: 10,
+  },
+  albumHeroTitleItalic: {
+    fontFamily: F.displayItalic,
+    fontStyle: 'italic',
+  },
+  albumHeroMeta: {
+    fontSize: 13,
+    fontFamily: F.regular,
+    color: 'rgba(255,255,255,0.85)',
+    letterSpacing: 0.1,
+  },
+
+  // ── Paywall (PlansScreen) v2 ─────────────────────────────────────────────────
+  paywallTopBar: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    paddingTop: 52,
+    paddingHorizontal: 22,
+    paddingBottom: 12,
+  },
+  paywallUsagePill: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: C.brand,
+    borderRadius: 9999,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    marginHorizontal: 22,
+    marginBottom: 18,
+  },
+  paywallUsageBold: {
+    fontSize: 12,
+    fontFamily: F.bold,
+    color: 'white',
+  },
+  paywallUsageSub: {
+    fontSize: 11,
+    fontFamily: F.regular,
+    color: 'rgba(255,255,255,0.85)',
+  },
+  paywallTitle: {
+    fontSize: 36,
+    fontFamily: F.displayBold,
+    color: C.text,
+    letterSpacing: -1,
+    lineHeight: 40,
+    marginBottom: 12,
+  },
+  paywallSub: {
+    fontSize: 14,
+    fontFamily: F.regular,
+    color: C.textSoft,
+    lineHeight: 20,
+    marginBottom: 4,
+  },
+  // Plan cards (radio button + storage + price)
+  paywallPlanCard: {
+    backgroundColor: C.surface,
+    borderRadius: 18,
+    paddingVertical: 18,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    borderWidth: 2,
+    borderColor: C.border,
+  },
+  paywallPlanCardSelected: {
+    borderColor: C.brand,
+  },
+  paywallPlanRadio: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    borderWidth: 2,
+    borderColor: C.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  paywallPlanRadioOn: {
+    borderColor: C.brand,
+    backgroundColor: C.brand,
+  },
+  paywallPlanRadioDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: 'white',
+  },
+  paywallPlanStorage: {
+    fontSize: 20,
+    fontFamily: F.displayBold,
+    color: C.text,
+    letterSpacing: -0.3,
+    marginBottom: 2,
+  },
+  paywallPlanTagline: {
+    fontSize: 12,
+    fontFamily: F.regular,
+    color: C.textFaint,
+  },
+  paywallPlanPrice: {
+    fontSize: 22,
+    fontFamily: F.displayBold,
+    color: C.text,
+    letterSpacing: -0.3,
+  },
+  // Features
+  paywallFeaturesLabel: {
+    fontSize: 11,
+    fontFamily: F.bold,
+    color: C.textFaint,
+    letterSpacing: 1,
+    marginBottom: 16,
+  },
+  paywallFeatureRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  paywallFeatureIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: C.brandLight,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  paywallFeatureText: {
+    fontSize: 14,
+    fontFamily: F.regular,
+    color: C.text,
+  },
+  // CTA
+  paywallCTA: {
+    backgroundColor: C.brand,
+    borderRadius: 14,
+    paddingVertical: 18,
+    alignItems: 'center',
+    ...shadow.brand,
+  },
+  paywallCTAText: {
+    fontSize: 16,
+    fontFamily: F.semibold,
+    color: 'white',
+    letterSpacing: 0.2,
+  },
+  paywallLegal: {
+    fontSize: 11,
+    fontFamily: F.regular,
+    color: C.textFaint,
+    textAlign: 'center',
+    marginTop: 14,
+  },
+
+  // ── ProfileScreen v2 ─────────────────────────────────────────────────────────
+  profileHeaderV2: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    paddingTop: 56,
+    paddingHorizontal: 22,
+    paddingBottom: 20,
+  },
+  profileHeroTitle: {
+    fontSize: 34,
+    fontFamily: F.displayBold,
+    color: C.text,
+    letterSpacing: -0.8,
+    lineHeight: 38,
+  },
+  profileEditIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    backgroundColor: C.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...C.shadowSm,
+  },
+  profileUserCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    paddingHorizontal: 22,
+    marginBottom: 24,
+  },
+  profileUserName: {
+    fontSize: 20,
+    fontFamily: F.display,
+    color: C.text,
+    letterSpacing: -0.3,
+    marginBottom: 2,
+  },
+  profileUserEmail: {
+    fontSize: 12,
+    fontFamily: F.regular,
+    color: C.textFaint,
+    marginBottom: 4,
+  },
+  profileUserMeta: {
+    fontSize: 11,
+    fontFamily: F.regular,
+    color: C.textFaint,
+  },
+  // Plan card BLACK destacada
+  profilePlanCard: {
+    backgroundColor: '#1A1614',
+    borderRadius: 22,
+    padding: 22,
+    marginHorizontal: 22,
+    marginBottom: 28,
+  },
+  profilePlanLabel: {
+    fontSize: 10,
+    fontFamily: F.bold,
+    color: 'rgba(255,255,255,0.55)',
+    letterSpacing: 1.2,
+  },
+  profilePlanQuota: {
+    fontSize: 11,
+    fontFamily: F.mono,
+    color: 'rgba(255,255,255,0.55)',
+  },
+  profilePlanName: {
+    fontSize: 24,
+    fontFamily: F.displayBold,
+    color: 'white',
+    letterSpacing: -0.4,
+    marginTop: 8,
+    marginBottom: 16,
+  },
+  profilePlanProgressBg: {
+    height: 6,
+    backgroundColor: 'rgba(255,255,255,0.15)',
+    borderRadius: 3,
+    overflow: 'hidden',
+  },
+  profilePlanProgressFill: {
+    height: 6,
+    backgroundColor: C.brand,
+    borderRadius: 3,
+  },
+  profilePlanUsage: {
+    fontSize: 12,
+    fontFamily: F.regular,
+    color: 'rgba(255,255,255,0.65)',
+  },
+  profilePlanCTA: {
+    backgroundColor: C.brand,
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 18,
+    flexDirection: 'row',
+    alignItems: 'center',
+    ...shadow.brand,
+  },
+  profilePlanCTAText: {
+    fontSize: 15,
+    fontFamily: F.semibold,
+    color: 'white',
+    marginBottom: 2,
+  },
+  profilePlanCTASub: {
+    fontSize: 11,
+    fontFamily: F.regular,
+    color: 'rgba(255,255,255,0.78)',
+  },
+  // Stats row 3 cols
+  profileStatsRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 22,
+    marginBottom: 24,
+  },
+  profileStatCol: {
+    flex: 1,
+    paddingHorizontal: 8,
+  },
+  profileStatColDivider: {
+    borderLeftWidth: 1,
+    borderLeftColor: C.border,
+  },
+  profileStatVal: {
+    fontSize: 32,
+    fontFamily: F.display,
+    color: C.text,
+    letterSpacing: -0.6,
+    lineHeight: 36,
+  },
+  profileStatLabel: {
+    fontSize: 12,
+    fontFamily: F.regular,
+    color: C.textFaint,
+    marginTop: 2,
+  },
+  // Settings list (no card, solo separadores)
+  profileSettingsBlock: {
+    paddingHorizontal: 22,
+    marginBottom: 24,
+  },
+  profileSettingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: C.border,
+  },
+  profileSettingLabel: {
+    fontSize: 15,
+    fontFamily: F.medium,
+    color: C.text,
+    marginBottom: 2,
+  },
+  profileSettingSub: {
+    fontSize: 12,
+    fontFamily: F.regular,
+    color: C.textFaint,
+  },
+
+  // ── Notifications v2 (Avisos) ────────────────────────────────────────────────
+  notifHeaderV2: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    paddingTop: 56,
+    paddingHorizontal: 22,
+    paddingBottom: 20,
+  },
+  notifTitleHero: {
+    fontSize: 34,
+    fontFamily: F.displayBold,
+    color: C.text,
+    letterSpacing: -0.8,
+    lineHeight: 38,
+  },
+  notifClearLink: {
+    fontSize: 13,
+    fontFamily: F.medium,
+    color: C.brand,
+  },
+  notifFilterRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingHorizontal: 22,
+    marginBottom: 20,
+    flexWrap: 'wrap',
+  },
+  notifFilterChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 9999,
+    backgroundColor: C.surface,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  notifFilterChipOn: {
+    backgroundColor: C.brand,
+    borderColor: C.brand,
+  },
+  notifFilterChipText: {
+    fontSize: 13,
+    fontFamily: F.medium,
+    color: C.textSoft,
+  },
+  notifFilterChipTextOn: {
+    color: 'white',
+    fontFamily: F.semibold,
+  },
+  notifItemV2: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 22,
+    paddingVertical: 14,
+    backgroundColor: 'transparent',
+  },
+  notifItemV2Unread: {
+    backgroundColor: C.brandLight,
+  },
+  notifIconV2: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  notifUnreadDot: {
+    position: 'absolute',
+    top: -2,
+    right: -2,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: C.brand,
+    borderWidth: 2,
+    borderColor: C.bg,
+  },
+  notifTitleV2: {
+    fontSize: 14,
+    fontFamily: F.regular,
+    color: C.textSoft,
+    lineHeight: 19,
+  },
+  notifSubV2: {
+    fontSize: 12,
+    fontFamily: F.regular,
+    color: C.textFaint,
+    marginTop: 2,
+    lineHeight: 16,
+  },
+  notifTimeV2: {
+    fontSize: 11,
+    fontFamily: F.medium,
+    color: C.textFaint,
+    alignSelf: 'flex-start',
+    marginTop: 4,
+  },
+
+  // ── PhotoDetail header limpio (no pink, no toma protagonismo) ───────────────
+  photoDetailHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 56,
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+  },
+  photoDetailBackBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: C.surface,
+    alignItems: 'center',
+    justifyContent: 'center',
+    ...C.shadowSm,
+  },
+  photoDetailBackText: {
+    fontSize: 20,
+    fontFamily: F.semibold,
+    color: C.text,
+  },
+  photoDetailCounter: {
+    fontSize: 14,
+    fontFamily: F.mono,
+    color: C.textSoft,
+    letterSpacing: 0.2,
+  },
+
+  // ── Wizard NewAlbum hero (consistente con EditAlbum) ─────────────────────────
+  wizardHero: {
+    backgroundColor: C.brand,
+    paddingTop: 56,
+    paddingHorizontal: 22,
+    paddingBottom: 28,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+    marginBottom: 4,
+  },
+  wizardHeroTitle: {
+    fontSize: 34,
+    fontFamily: F.displayBold,
+    color: 'white',
+    letterSpacing: -0.8,
+    lineHeight: 38,
+    marginTop: 20,
+    marginBottom: 6,
+  },
+  wizardHeroSub: {
+    fontSize: 13,
+    fontFamily: F.regular,
+    color: 'rgba(255,255,255,0.85)',
+    letterSpacing: 0.1,
+  },
+  wizardHeroCompact: {
+    backgroundColor: C.brand,
+    paddingTop: 52,
+    paddingHorizontal: 22,
+    paddingBottom: 20,
+    borderBottomLeftRadius: 20,
+    borderBottomRightRadius: 20,
+  },
+  wizardHeroTitleCompact: {
+    fontSize: 26,
+    fontFamily: F.displayBold,
+    color: 'white',
+    letterSpacing: -0.6,
+    lineHeight: 30,
+    marginTop: 12,
+  },
+
+  // ── EditAlbumScreen ──────────────────────────────────────────────────────────
+  editAlbumHero: {
+    backgroundColor: C.brand,
+    paddingTop: 56,
+    paddingHorizontal: 22,
+    paddingBottom: 32,
+    borderBottomLeftRadius: 24,
+    borderBottomRightRadius: 24,
+  },
+  editAlbumHeroTop: {
+    flexDirection: 'row',
+    marginBottom: 20,
+  },
+  editAlbumTitle: {
+    fontSize: 34,
+    fontFamily: F.displayBold,
+    color: 'white',
+    letterSpacing: -0.8,
+    lineHeight: 38,
+    marginBottom: 8,
+  },
+  editAlbumSub: {
+    fontSize: 13,
+    fontFamily: F.regular,
+    color: 'rgba(255,255,255,0.85)',
+    lineHeight: 18,
+  },
+  editFieldLabel: {
+    fontSize: 11,
+    fontFamily: F.bold,
+    color: C.textFaint,
+    letterSpacing: 1,
+    marginBottom: 10,
+    textTransform: 'uppercase',
+  },
+  editFieldInput: {
+    backgroundColor: C.surface,
+    borderRadius: 14,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    fontSize: 15,
+    fontFamily: F.regular,
+    color: C.text,
+    borderWidth: 1,
+    borderColor: C.border,
+  },
+  editPresetGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  editPresetCard: {
+    width: '31%',
+    aspectRatio: 1,
+    backgroundColor: C.surface,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderColor: C.border,
+    gap: 4,
+  },
+  editPresetCardSelected: {
+    borderColor: C.brand,
+    backgroundColor: C.brandLight,
+  },
+  editPresetLabel: {
+    fontSize: 11,
+    fontFamily: F.regular,
+    color: C.textSoft,
+    marginTop: 4,
+  },
+  editTabs: {
+    flexDirection: 'row',
+    backgroundColor: C.surface2,
+    borderRadius: 14,
+    padding: 4,
+    gap: 4,
+  },
+  editTab: {
+    flex: 1,
+    paddingVertical: 12,
+    alignItems: 'center',
+    borderRadius: 10,
+  },
+  editTabActive: {
+    backgroundColor: C.surface,
+    ...C.shadowSm,
+  },
+  editTabText: {
+    fontSize: 13,
+    fontFamily: F.medium,
+    color: C.textFaint,
+  },
+  editTabTextActive: {
+    color: C.text,
+    fontFamily: F.semibold,
+  },
+  editQualityCard: {
+    flex: 1,
+    backgroundColor: C.surface,
+    borderRadius: 14,
+    padding: 14,
+    borderWidth: 1.5,
+    borderColor: C.border,
+    alignItems: 'center',
+  },
+  editQualityCardSelected: {
+    backgroundColor: C.brand,
+    borderColor: C.brand,
+  },
+  editQualityLabel: {
+    fontSize: 16,
+    fontFamily: F.bold,
+    color: C.text,
+    marginBottom: 4,
+  },
+  editQualityDesc: {
+    fontSize: 11,
+    fontFamily: F.regular,
+    color: C.textFaint,
+  },
+
+  // ── Action chips outside hero ────────────────────────────────────────────────
+  albumActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    paddingHorizontal: 22,
+    marginBottom: 12,
+  },
+  albumActionChip: {
+    backgroundColor: C.surface,
+    borderRadius: 9999,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    ...C.shadowSm,
+  },
+  albumActionChipText: {
+    fontSize: 12,
+    fontFamily: F.medium,
+    color: C.textSoft,
+  },
 
   // ── Colaboradores ─────────────────────────────────────────────────────────────
   collaboratorsRow:   {flexDirection: 'row', paddingHorizontal: 20, gap: 8, marginBottom: 20},
@@ -8534,17 +10757,174 @@ function makeStyles(C) {
   filterChipText:     {fontSize: 13, fontFamily: F.medium, color: C.textFaint},
   filterChipTextOn:   {fontSize: 13, fontFamily: F.semibold, color: 'white'},
 
-  // ── Login ────────────────────────────────────────────────────────────────────
+  // ── Login v2 — modo "choice" con hero stack ───────────────────────────────
+  loginV2Container: {
+    flex: 1,
+    backgroundColor: C.bg,
+    paddingTop: 80,
+    paddingHorizontal: 24,
+    paddingBottom: 40,
+    justifyContent: 'space-between',
+  },
+  loginHeroStack: {
+    height: 200,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+    marginTop: 40,
+  },
+  loginHeroCard: {
+    position: 'absolute',
+    width: 110,
+    height: 140,
+    borderRadius: 14,
+    shadowColor: '#1A1614',
+    shadowOpacity: 0.18,
+    shadowRadius: 16,
+    shadowOffset: {width: 0, height: 8},
+    elevation: 6,
+  },
+  loginV2Header: {
+    alignItems: 'center',
+    marginTop: 16,
+  },
+  loginV2Wordmark: {
+    fontSize: 52,
+    fontFamily: F.displayBold,
+    color: C.brand,
+    letterSpacing: -1.8,
+    lineHeight: 56,
+    marginBottom: 14,
+  },
+  loginV2Tagline: {
+    fontSize: 18,
+    fontFamily: F.display,
+    color: C.text,
+    textAlign: 'center',
+    lineHeight: 26,
+    letterSpacing: -0.2,
+    maxWidth: 320,
+  },
+  loginV2TaglineItalic: {
+    fontFamily: F.displayItalic,
+    fontStyle: 'italic',
+  },
+  loginV2BtnGroup: {
+    width: '100%',
+    paddingBottom: 8,
+  },
+  loginV2BtnGoogle: {
+    backgroundColor: '#1A1614',
+    borderRadius: 14,
+    paddingVertical: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+    marginBottom: 10,
+  },
+  loginV2BtnGoogleG: {
+    fontSize: 16,
+    fontFamily: F.bold,
+    color: 'white',
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    width: 24,
+    height: 24,
+    textAlign: 'center',
+    lineHeight: 24,
+    borderRadius: 4,
+  },
+  loginV2BtnGoogleText: {
+    fontSize: 15,
+    fontFamily: F.medium,
+    color: 'white',
+    letterSpacing: 0.2,
+  },
+  loginV2BtnEmail: {
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: C.brand,
+    paddingVertical: 16,
+    alignItems: 'center',
+    marginBottom: 18,
+  },
+  loginV2BtnEmailText: {
+    fontSize: 15,
+    fontFamily: F.medium,
+    color: C.brand,
+    letterSpacing: 0.2,
+  },
+  loginV2Legal: {
+    fontSize: 11,
+    fontFamily: F.regular,
+    color: C.textFaint,
+    textAlign: 'center',
+    lineHeight: 16,
+  },
+  loginV2LegalLink: {
+    textDecorationLine: 'underline',
+    color: C.textSoft,
+  },
+
+  // ── Login (modo email refinado) ───────────────────────────────────────────
   loginContainer:     {flex: 1, backgroundColor: C.bg},
   loginContent:       {paddingHorizontal: 28, paddingVertical: 40},
-  loginLogo:          {fontSize: 52, fontFamily: F.bold, color: C.brand, letterSpacing: -2, textAlign: 'center', marginBottom: 8},
+  loginLogo:          {fontSize: 52, fontFamily: F.displayBold, color: C.brand, letterSpacing: -2, textAlign: 'center', marginBottom: 8},
   loginTagline:       {fontSize: 14, fontFamily: F.regular, color: C.textFaint, textAlign: 'center', marginBottom: 48},
+
+  // Email mode — más limpio, sin wordmark redundante
+  loginEmailContent: {
+    paddingHorizontal: 28,
+  },
+  loginBackBtn: {
+    alignSelf: 'flex-start',
+    marginBottom: 32,
+    paddingVertical: 4,
+    paddingRight: 12,
+  },
+  loginBackText: {
+    fontSize: 14,
+    color: C.brand,
+    fontFamily: F.medium,
+  },
+  loginEmailHeader: {
+    marginBottom: 36,
+  },
+  loginEmailTitle: {
+    fontSize: 34,
+    fontFamily: F.displayBold,
+    color: C.text,
+    letterSpacing: -0.8,
+    lineHeight: 38,
+    marginBottom: 8,
+  },
+  loginEmailSub: {
+    fontSize: 14,
+    fontFamily: F.regular,
+    color: C.textSoft,
+    letterSpacing: 0.05,
+    lineHeight: 20,
+  },
+  loginSwitchLink: {
+    paddingVertical: 14,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  loginSwitchLinkText: {
+    fontSize: 14,
+    fontFamily: F.regular,
+    color: C.textSoft,
+  },
+  loginSwitchLinkBold: {
+    fontFamily: F.semibold,
+    color: C.brand,
+  },
   loginForm:          {width: '100%'},
   inputWrap:          {marginBottom: 16},
-  inputLabel:         {fontSize: 12, fontFamily: F.semibold, color: C.textSoft, marginBottom: 7, textTransform: 'uppercase', letterSpacing: 0.4},
-  inputField:         {backgroundColor: C.surface, borderRadius: 14, padding: 16, borderWidth: 1, borderColor: C.border},
+  inputLabel:         {fontSize: 11, fontFamily: F.bold, color: C.textFaint, marginBottom: 8, textTransform: 'uppercase', letterSpacing: 1},
+  inputField:         {backgroundColor: C.surface, borderRadius: 14, padding: 16, borderWidth: 1, borderColor: C.border, fontSize: 15, fontFamily: F.regular},
   inputPlaceholder:   {fontSize: 15, fontFamily: F.regular, color: C.textFaint},
-  loginBtn:           {backgroundColor: C.brand, borderRadius: 14, padding: 16, alignItems: 'center', marginTop: 8, marginBottom: 10, ...C.shadow},
+  loginBtn:           {backgroundColor: C.brand, borderRadius: 14, paddingVertical: 17, alignItems: 'center', marginTop: 12, marginBottom: 8, ...shadow.brand},
   loginBtnText:       {color: 'white', fontSize: 16, fontFamily: F.semibold},
   loginBtnGhost:      {borderWidth: 1.5, borderColor: C.brand, borderRadius: 14, padding: 14, alignItems: 'center', marginBottom: 24},
   loginBtnGhostText:  {color: C.brand, fontSize: 15, fontFamily: F.medium},
@@ -8554,19 +10934,21 @@ function makeStyles(C) {
   socialBtnText:      {color: C.textSoft, fontSize: 14, fontFamily: F.medium},
 
   // ── Formulario nuevo album / secciones ───────────────────────────────────────
-  newAlbumSection:    {paddingHorizontal: 20, marginBottom: 24},
-  newAlbumLabel:      {fontSize: 12, fontFamily: F.semibold, color: C.textSoft, marginBottom: 10, textTransform: 'uppercase', letterSpacing: 0.5},
+  newAlbumSection:    {paddingHorizontal: 22, marginBottom: 24},
+  newAlbumLabel:      {fontSize: 11, fontFamily: F.bold, color: C.textFaint, marginBottom: 10, textTransform: 'uppercase', letterSpacing: 1},
+  // Preset grid — alineado con EditAlbum
   presetGrid:         {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
-  presetCard:         {width: '30%', backgroundColor: C.surface, borderRadius: 14, padding: 14, alignItems: 'center', ...C.shadowSm},
-  presetCardOn:       {backgroundColor: C.brandLight, borderWidth: 1.5, borderColor: C.brand},
-  presetEmoji:        {fontSize: 26, marginBottom: 6},
-  presetLabel:        {fontSize: 11, fontFamily: F.regular, color: C.textFaint, textAlign: 'center'},
+  presetCard:         {width: '31%', aspectRatio: 1, backgroundColor: C.surface, borderRadius: 14, alignItems: 'center', justifyContent: 'center', borderWidth: 1.5, borderColor: C.border, gap: 4},
+  presetCardOn:       {borderColor: C.brand, backgroundColor: C.brandLight},
+  presetEmoji:        {fontSize: 26, marginBottom: 4},
+  presetLabel:        {fontSize: 11, fontFamily: F.regular, color: C.textSoft, textAlign: 'center'},
   presetLabelOn:      {fontFamily: F.semibold, color: C.brand},
-  privacyRow:         {flexDirection: 'row', gap: 10},
-  privacyBtn:         {flex: 1, padding: 13, borderRadius: 12, borderWidth: 1, borderColor: C.border, alignItems: 'center', backgroundColor: C.surface},
-  privacyBtnOn:       {backgroundColor: C.brandLight, borderColor: C.brand},
-  privacyBtnText:     {fontSize: 13, fontFamily: F.medium, color: C.textSoft},
-  privacyBtnTextOn:   {fontFamily: F.semibold, color: C.brand},
+  // Privacy tabs — alineado con EditAlbum (estilo tab cápsula con sombra activo)
+  privacyRow:         {flexDirection: 'row', backgroundColor: C.surface2, borderRadius: 14, padding: 4, gap: 4},
+  privacyBtn:         {flex: 1, paddingVertical: 12, alignItems: 'center', borderRadius: 10},
+  privacyBtnOn:       {backgroundColor: C.surface, ...C.shadowSm},
+  privacyBtnText:     {fontSize: 13, fontFamily: F.medium, color: C.textFaint},
+  privacyBtnTextOn:   {color: C.text, fontFamily: F.semibold},
 
   // ── Notifications ────────────────────────────────────────────────────────────
   notifItem:          {flexDirection: 'row', alignItems: 'center', gap: 12, marginHorizontal: 20, marginBottom: 8, padding: 14, backgroundColor: C.surface, borderRadius: 14, ...C.shadowSm},
@@ -8607,10 +10989,6 @@ function makeStyles(C) {
   // ── Photo detail ─────────────────────────────────────────────────────────────
   photoDetailBig:     {backgroundColor: C.surface2, marginHorizontal: 20, borderRadius: 20, height: 300, alignItems: 'center', justifyContent: 'center', marginBottom: 16, overflow: 'hidden'},
   photoDetailEmoji:   {fontSize: 100},
-  photoDetailActions: {flexDirection: 'row', justifyContent: 'space-around', marginHorizontal: 20, marginBottom: 24, backgroundColor: C.surface, borderRadius: 16, padding: 16, ...C.shadowSm},
-  photoActionBtn:     {alignItems: 'center', gap: 6},
-  photoActionEmoji:   {fontSize: 22},
-  photoActionText:    {fontSize: 11, fontFamily: F.medium, color: C.textFaint},
 
   // ── Comments ─────────────────────────────────────────────────────────────────
   commentItem:        {flexDirection: 'row', gap: 10, paddingHorizontal: 20, marginBottom: 12, alignItems: 'flex-start'},

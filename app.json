@@ -11,7 +11,7 @@
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#1A0F1A"
+      "backgroundColor": "#D4537E"
     },
     "assetBundlePatterns": ["**/*"],
     "ios": {
@@ -24,7 +24,9 @@
         "NSPhotoLibraryAddUsageDescription": "alboom necesita permiso para guardar fotos descargadas en tu galería.",
         "NSCameraUsageDescription": "alboom usa la cámara para tomar fotos directamente desde la app.",
         "NSLocationWhenInUseUsageDescription": "alboom usa tu ubicación para sugerir el álbum correcto cuando estás en la zona de un evento.",
-        "NSContactsUsageDescription": "alboom puede mostrarte qué de tus contactos ya usan la app, para invitarlos a tus álbumes."
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "alboom usa tu ubicación en segundo plano para subir automáticamente las fotos del evento cuando salís de la zona del álbum.",
+        "NSContactsUsageDescription": "alboom puede mostrarte qué de tus contactos ya usan la app, para invitarlos a tus álbumes.",
+        "UIBackgroundModes": ["location"]
       }
     },
     "android": {
@@ -43,13 +45,15 @@
       "permissions": [
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
         "READ_MEDIA_IMAGES",
         "READ_MEDIA_VIDEO",
         "READ_CONTACTS",
         "ACCESS_MEDIA_LOCATION"
       ],
       "blockedPermissions": [
-        "ACCESS_BACKGROUND_LOCATION",
         "READ_EXTERNAL_STORAGE",
         "WRITE_EXTERNAL_STORAGE"
       ]
@@ -64,7 +68,8 @@
       [
         "expo-notifications",
         {
-          "color": "#C94B75",
+          "icon": "./assets/notification-icon.png",
+          "color": "#D4537E",
           "sounds": []
         }
       ],
@@ -80,8 +85,9 @@
         "expo-location",
         {
           "locationWhenInUsePermission": "alboom usa tu ubicación para sugerir el álbum correcto cuando estás en la zona de un evento.",
-          "isAndroidBackgroundLocationEnabled": false,
-          "isAndroidForegroundServiceEnabled": false
+          "locationAlwaysAndWhenInUsePermission": "alboom usa tu ubicación en segundo plano para subir automáticamente las fotos del evento cuando salís de la zona del álbum.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ],
       [
