@@ -7,7 +7,7 @@
     "platforms": ["android", "ios"],
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/alboom-icon-1024-square.png",
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
@@ -16,6 +16,7 @@
     "assetBundlePatterns": ["**/*"],
     "ios": {
       "bundleIdentifier": "app.alboom",
+      "icon": "./assets/alboom-icon-1024-square.png",
       "supportsTablet": true,
       "buildNumber": "1",
       "infoPlist": {
@@ -33,8 +34,8 @@
       "package": "app.alboom",
       "versionCode": 1,
       "adaptiveIcon": {
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
+        "foregroundImage": "./assets/ic_launcher_foreground.png",
+        "backgroundColor": "#D4537E",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "config": {
