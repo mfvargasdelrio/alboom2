@@ -5434,35 +5434,44 @@ function UploadScreen({ route }) {
       {/* Diagnóstico detallado: cuando se analizó pero no aparecieron candidatos */}
       {diagnosticInfo && diagnosticInfo.candidates === 0 && !preparingPreview && !autoUploadActive && (
         <View style={{marginHorizontal: 20, backgroundColor: C.surface, borderRadius: 12, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: C.border}}>
-          <Text style={{fontSize: 12, color: C.textSoft, fontFamily: F.semibold, marginBottom: 8}}>📊 Análisis de fotos</Text>
+          <Text style={{fontSize: 12, color: C.textSoft, fontFamily: F.semibold, marginBottom: 10}}>Análisis de fotos</Text>
+          {/* Stats GPS — dos cifras grandes (legibles de un vistazo) */}
+          <View style={{flexDirection: 'row', gap: 10, marginBottom: 10}}>
+            <View style={{flex: 1, backgroundColor: C.surface2, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14}}>
+              <Text style={{fontSize: 28, fontFamily: F.display, color: C.text, letterSpacing: -0.6}}>{diagnosticInfo.withGps}</Text>
+              <View style={{flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4}}>
+                <CheckIcon color={C.live} size={13} />
+                <Text style={{fontSize: 11.5, color: C.textSoft, fontFamily: F.regular}}>con datos de GPS</Text>
+              </View>
+            </View>
+            <View style={{flex: 1, backgroundColor: C.surface2, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14}}>
+              <Text style={{fontSize: 28, fontFamily: F.display, color: C.textFaint, letterSpacing: -0.6}}>{diagnosticInfo.withoutGps}</Text>
+              <Text style={{fontSize: 11.5, color: C.textSoft, fontFamily: F.regular, marginTop: 4}}>sin GPS · se omiten</Text>
+            </View>
+          </View>
+          {/* Chips de detalle */}
           <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10}}>
             <View style={{backgroundColor: C.surface2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-              <Text style={{fontSize: 11, color: C.text}}>📷 Total: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.total}</Text></Text>
-            </View>
-            <View style={{backgroundColor: C.surface2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-              <Text style={{fontSize: 11, color: C.text}}>📍 Con GPS: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.withGps}</Text></Text>
-            </View>
-            <View style={{backgroundColor: C.surface2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-              <Text style={{fontSize: 11, color: C.text}}>❌ Sin GPS: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.withoutGps}</Text></Text>
+              <Text style={{fontSize: 11, color: C.text}}>Total: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.total}</Text></Text>
             </View>
             {diagnosticInfo.uploaded > 0 && (
               <View style={{backgroundColor: C.surface2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-                <Text style={{fontSize: 11, color: C.text}}>✓ Ya subidas: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.uploaded}</Text></Text>
+                <Text style={{fontSize: 11, color: C.text}}>Ya subidas: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.uploaded}</Text></Text>
               </View>
             )}
             {diagnosticInfo.dismissed > 0 && (
               <View style={{backgroundColor: '#FFF3CD', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-                <Text style={{fontSize: 11, color: '#7C5D00'}}>🚫 Descartadas: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.dismissed}</Text></Text>
+                <Text style={{fontSize: 11, color: '#7C5D00'}}>Descartadas: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.dismissed}</Text></Text>
               </View>
             )}
             {diagnosticInfo.geoFail > 0 && (
               <View style={{backgroundColor: '#FFEDED', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-                <Text style={{fontSize: 11, color: C.error}}>📍 Fuera de zona: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.geoFail}</Text></Text>
+                <Text style={{fontSize: 11, color: C.error}}>Fuera de zona: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.geoFail}</Text></Text>
               </View>
             )}
             {diagnosticInfo.timeFail > 0 && (
               <View style={{backgroundColor: '#FFEDED', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-                <Text style={{fontSize: 11, color: C.error}}>⏰ Fuera de horario: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.timeFail}</Text></Text>
+                <Text style={{fontSize: 11, color: C.error}}>Fuera de horario: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.timeFail}</Text></Text>
               </View>
             )}
           </View>
@@ -5476,25 +5485,25 @@ function UploadScreen({ route }) {
                   await AsyncStorage.removeItem(UPLOADED_ASSETS_KEY);
                 } catch (_) {}
                 setDiagnosticInfo(null);
-                setUploadStatus('✓ Cache limpio. Volviendo a analizar...');
+                setUploadStatus('Caché limpio. Volviendo a analizar...');
                 await loadRecentPhotos();
                 prepareUploadCandidates();
               }}
               style={{flex: 1, minWidth: '100%', backgroundColor: C.brand, borderRadius: 8, paddingVertical: 10, alignItems: 'center'}}>
-              <Text style={{fontSize: 13, color: 'white', fontFamily: F.bold}}>🔄 Empezar de cero (limpiar cache + analizar)</Text>
+              <Text style={{fontSize: 13, color: 'white', fontFamily: F.bold}}>Empezar de cero (limpiar caché + analizar)</Text>
             </TouchableOpacity>
             {diagnosticInfo.dismissed > 0 && (
               <TouchableOpacity
                 onPress={clearDismissedPhotos}
                 style={{flex: 1, minWidth: 140, backgroundColor: C.brandLight, borderRadius: 8, paddingVertical: 8, alignItems: 'center'}}>
-                <Text style={{fontSize: 12, color: C.brand, fontFamily: F.semibold}}>↻ Restaurar descartadas</Text>
+                <Text style={{fontSize: 12, color: C.brand, fontFamily: F.semibold}}>Restaurar descartadas</Text>
               </TouchableOpacity>
             )}
             {(useGeo || useTime) && (
               <TouchableOpacity
                 onPress={() => { setUseGeo(false); setUseTime(false); setUploadStatus('Filtros desactivados — toca "Ver fotos a subir"'); setDiagnosticInfo(null); }}
                 style={{flex: 1, minWidth: 140, backgroundColor: C.surface2, borderRadius: 8, paddingVertical: 8, alignItems: 'center'}}>
-                <Text style={{fontSize: 12, color: C.text, fontFamily: F.semibold}}>⚙ Quitar filtros</Text>
+                <Text style={{fontSize: 12, color: C.text, fontFamily: F.semibold}}>Quitar filtros</Text>
               </TouchableOpacity>
             )}
           </View>
@@ -5567,7 +5576,7 @@ function UploadScreen({ route }) {
                     await AsyncStorage.removeItem(UPLOADED_ASSETS_KEY);
                   } catch (_) {}
                   setDiagnosticInfo(null);
-                  setUploadStatus('✓ Cache limpio. Toca "Ver fotos a subir" de nuevo.');
+                  setUploadStatus('Caché limpio. Toca "Ver fotos a subir" de nuevo.');
                 },
               },
             ]
