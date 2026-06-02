@@ -47,6 +47,7 @@ import { Image as ExpoImage } from 'expo-image';
 import Stepper from './src/screens/CreateAlbum/Stepper';
 import { EVENTS, EventIcon } from './src/screens/CreateAlbum/EventTypeIcons';
 import { GoogleIcon, OnbCamera, OnbZone, OnbPeople, OnbPlans } from './src/screens/auth/Illustrations';
+import { PinIcon, PinCheckIcon, CameraIcon, EditIcon, RefreshIcon, SearchIcon, TrashIcon, CheckIcon, UploadIcon } from './src/screens/AutoUpload/AutoUploadIcons';
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
 import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system';
@@ -5231,10 +5232,16 @@ function UploadScreen({ route }) {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.brand} colors={[C.brand]} />}
     >
       <View style={styles.uploadHeader}>
-        <Text style={styles.uploadTitle}>{manualAlbumId ? 'Subida manual' : 'Subida automatica'}</Text>
-        {manualAlbumId && activeAlbum && (
-          <Text style={{fontSize: 13, color: C.textFaint, fontFamily: F.regular, marginTop: 2}}>
-            {activeAlbum.emoji} {activeAlbum.name}
+        <Text style={{fontSize: 34, fontFamily: F.display, color: C.text, letterSpacing: -0.8}}>
+          {manualAlbumId ? 'Subida manual' : 'Subida automática'}
+        </Text>
+        {manualAlbumId && activeAlbum ? (
+          <Text style={{fontSize: 13, color: C.textFaint, fontFamily: F.regular, marginTop: 4}}>
+            {activeAlbum.name}
+          </Text>
+        ) : (
+          <Text style={{fontSize: 12.5, color: C.textFaint, fontFamily: F.regular, marginTop: 6}}>
+            Tus fotos del evento se suben solas, sin abrir la app.
           </Text>
         )}
       </View>
@@ -5242,9 +5249,12 @@ function UploadScreen({ route }) {
       {/* Subida en segundo plano (geofencing) */}
       {!manualAlbumId && (
         <View style={[styles.configBlock, { marginHorizontal: 20, marginBottom: 12, padding: 16 }]}>
-          <Text style={{ fontSize: 14, fontFamily: F.semibold, color: C.text, marginBottom: 4 }}>
-            📍 Subida en segundo plano
-          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+            <PinIcon color={C.brand} size={18} />
+            <Text style={{ fontSize: 14, fontFamily: F.semibold, color: C.text }}>
+              Subida en segundo plano
+            </Text>
+          </View>
           <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginBottom: 12, lineHeight: 17 }}>
             {bgUploadOn
               ? 'Activado. Al salir de la zona de un álbum, las fotos que tomaste se suben solas — aunque la app esté cerrada.'
@@ -5298,29 +5308,37 @@ function UploadScreen({ route }) {
 
       {/* ── Diagnóstico siempre visible: fotos de cámara detectadas ───────── */}
       {cameraAlbumName && recentPhotos.length > 0 && (
-        <View style={{marginHorizontal: 20, marginBottom: 12, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: C.surface2, borderRadius: 10, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
-          <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular}}>
-            📷 <Text style={{fontFamily: F.semibold, color: C.text}}>{recentPhotos.length}</Text> foto{recentPhotos.length !== 1 ? 's' : ''} de cámara · álbum "<Text style={{fontFamily: F.semibold, color: C.text}}>{cameraAlbumName}</Text>"
+        <View style={{marginHorizontal: 20, marginBottom: 12, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: C.surface2, borderRadius: 12, flexDirection: 'row', alignItems: 'center', gap: 10}}>
+          <CameraIcon color={C.textFaint} size={18} />
+          <Text style={{flex: 1, fontSize: 12.5, color: C.textFaint, fontFamily: F.regular}}>
+            <Text style={{fontFamily: F.semibold, color: C.text}}>{recentPhotos.length}</Text> foto{recentPhotos.length !== 1 ? 's' : ''} de cámara · álbum "<Text style={{fontFamily: F.semibold, color: C.text}}>{cameraAlbumName}</Text>"
           </Text>
-          <TouchableOpacity onPress={loadRecentPhotos}>
-            <Text style={{fontSize: 11, color: C.brand, fontFamily: F.semibold}}>↻</Text>
+          <TouchableOpacity onPress={loadRecentPhotos} hitSlop={10}>
+            <RefreshIcon color={C.brand} size={16} />
           </TouchableOpacity>
         </View>
       )}
 
-      {activeAlbum && (
-        <View style={{marginHorizontal: 20, backgroundColor: C.successBg, borderRadius: 14, padding: 16, marginBottom: 16, borderWidth: 1, borderColor: C.successDark}}>
-          <Text style={{fontSize: 11, color: C.success, fontFamily: F.medium, marginBottom: 4}}>ALBUM ACTIVO DETECTADO</Text>
-          <Text style={{fontSize: 18, fontFamily: F.medium, color: C.text}}>{activeAlbum.emoji} {activeAlbum.name}</Text>
-          <Text style={{fontSize: 12, color: C.textFaint, marginTop: 4}}>
-            {!activeAlbum.dateFilter || !activeAlbum.startDate || !activeAlbum.endDate
-              ? '✓ Sin límite de fecha'
-              : (new Date() >= new Date(activeAlbum.startDate) && new Date() <= new Date(activeAlbum.endDate)
-                  ? '✓ Dentro de fecha y horario'
-                  : '⚠ Fuera del horario programado')}
-          </Text>
+      {activeAlbum && (() => {
+        const dentroFecha = !activeAlbum.dateFilter || !activeAlbum.startDate || !activeAlbum.endDate
+          || (new Date() >= new Date(activeAlbum.startDate) && new Date() <= new Date(activeAlbum.endDate));
+        const metaText = !activeAlbum.dateFilter || !activeAlbum.startDate || !activeAlbum.endDate
+          ? 'Sin límite de fecha · subiendo en vivo'
+          : (dentroFecha ? 'Dentro de fecha y horario · subiendo en vivo' : 'Fuera del horario programado');
+        return (
+        <View style={{marginHorizontal: 20, backgroundColor: C.liveTint, borderRadius: 18, padding: 18, marginBottom: 16, borderWidth: 1, borderColor: C.liveLine}}>
+          <Text style={{fontSize: 10.5, color: C.live, fontFamily: F.semibold, letterSpacing: 1.1}}>ÁLBUM ACTIVO DETECTADO</Text>
+          <View style={{flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 7}}>
+            <EditIcon color={C.live} size={20} />
+            <Text style={{fontSize: 22, fontFamily: F.display, color: C.text, letterSpacing: -0.4}}>{activeAlbum.name}</Text>
+          </View>
+          <View style={{flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 9}}>
+            {dentroFecha && <CheckIcon color={C.live} size={14} />}
+            <Text style={{fontSize: 12.5, color: C.textSoft, fontFamily: F.regular}}>{metaText}</Text>
+          </View>
         </View>
-      )}
+        );
+      })()}
 
       {!activeAlbum && location && (
         <View style={{marginHorizontal: 20, backgroundColor: C.brandLight, borderRadius: 14, padding: 16, marginBottom: 16}}>
@@ -5382,9 +5400,9 @@ function UploadScreen({ route }) {
 
       <View style={styles.geoCard}>
         <View style={styles.geoCardHeader}>
-          <Text style={styles.geoCardTitle}>Mi ubicacion actual</Text>
-          <TouchableOpacity style={styles.geoCardBtn} onPress={() => getCurrentLocation()}>
-
+          <Text style={styles.geoCardTitle}>Mi ubicación actual</Text>
+          <TouchableOpacity style={[styles.geoCardBtn, {flexDirection: 'row', alignItems: 'center', gap: 6}]} onPress={() => getCurrentLocation()}>
+            <RefreshIcon color="#fff" size={13} />
             <Text style={styles.geoCardBtnText}>Actualizar GPS</Text>
           </TouchableOpacity>
         </View>
@@ -5394,9 +5412,15 @@ function UploadScreen({ route }) {
           </Text>
         </View>
         {location && (
-          <View style={styles.geoCoords}>
-            <Text style={styles.geoCoordsText}>Lat: {location.latitude.toFixed(5)}</Text>
-            <Text style={styles.geoCoordsText}>Lon: {location.longitude.toFixed(5)}</Text>
+          <View style={{flexDirection: 'row', gap: 10, marginTop: 12}}>
+            <View style={{flex: 1, backgroundColor: C.surface2, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 13}}>
+              <Text style={{fontSize: 10, fontFamily: F.semibold, letterSpacing: 0.8, color: C.textFaint}}>LATITUD</Text>
+              <Text style={{fontSize: 14, fontFamily: F.mono, color: C.text, marginTop: 3}}>{location.latitude.toFixed(5)}</Text>
+            </View>
+            <View style={{flex: 1, backgroundColor: C.surface2, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 13}}>
+              <Text style={{fontSize: 10, fontFamily: F.semibold, letterSpacing: 0.8, color: C.textFaint}}>LONGITUD</Text>
+              <Text style={{fontSize: 14, fontFamily: F.mono, color: C.text, marginTop: 3}}>{location.longitude.toFixed(5)}</Text>
+            </View>
           </View>
         )}
       </View>
@@ -5517,11 +5541,12 @@ function UploadScreen({ route }) {
 
       {/* Botón principal: preparar preview */}
       <TouchableOpacity
-        style={[styles.btnPrimary, {opacity: (autoUploadActive || preparingPreview) ? 0.6 : 1}]}
+        style={[styles.btnPrimary, {flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, opacity: (autoUploadActive || preparingPreview) ? 0.6 : 1}]}
         onPress={prepareUploadCandidates}
         disabled={autoUploadActive || preparingPreview}>
+        <SearchIcon color="#fff" size={16} />
         <Text style={styles.btnText}>
-          {autoUploadActive ? '⏳ Subiendo...' : preparingPreview ? '🔍 Analizando fotos...' : '🔍 Ver fotos a subir'}
+          {autoUploadActive ? 'Subiendo...' : preparingPreview ? 'Analizando fotos...' : 'Ver fotos a subir'}
         </Text>
       </TouchableOpacity>
 
@@ -5548,9 +5573,10 @@ function UploadScreen({ route }) {
             ]
           );
         }}
-        style={{marginHorizontal: 20, marginTop: 12, paddingVertical: 10, alignItems: 'center'}}>
-        <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular, textDecorationLine: 'underline'}}>
-          🗑️ Limpiar cache de fotos subidas/descartadas
+        style={{marginHorizontal: 20, marginTop: 12, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8}}>
+        <TrashIcon color={C.textFaint} size={15} />
+        <Text style={{fontSize: 12.5, color: C.textFaint, fontFamily: F.regular}}>
+          Limpiar caché de fotos subidas/descartadas
         </Text>
       </TouchableOpacity>
 
