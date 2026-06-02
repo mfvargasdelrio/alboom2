@@ -2303,13 +2303,19 @@ function SlideshowModal({ photos, visible, onClose, initialIndex = 0 }) {
 }
 
 // ─── PhotoCell: memoizado para evitar re-renders de toda la grilla ────────────
+// Tamaño de celda del grid — calculado UNA vez (app es portrait-locked), no por
+// celda/render. Antes se hacía require()+Dimensions.get dentro del render de cada
+// celda, lo que penalizaba mucho el scroll.
+const _GRID_SCREEN_W = Dimensions.get('window').width;
+const GRID_CELL = (_GRID_SCREEN_W - 40 - 6) / 3; // 20px padding cada lado, 3px gap × 2
+const GRID_ROW_H = GRID_CELL + 3; // celda + marginBottom del columnWrapper
+
 const PhotoCell = React.memo(function PhotoCell({
   photo, index, selectionMode, isSelected, C,
   onPress, onLongPress, isNew,
 }) {
-  const { width } = require('react-native').Dimensions.get('window');
-  const cellSize = (width - 40 - 6) / 3; // 20px padding cada lado, 3px gap × 2
-  // Entrada de fotos nuevas: fade + scale-up con stagger
+  const cellSize = GRID_CELL;
+  // Entrada de fotos nuevas: fade + scale-up con stagger (solo si es nueva)
   const enterOpacity = React.useRef(new Animated.Value(isNew ? 0 : 1)).current;
   const enterScale = React.useRef(new Animated.Value(isNew ? 0.92 : 1)).current;
   React.useEffect(() => {
@@ -2320,8 +2326,7 @@ const PhotoCell = React.memo(function PhotoCell({
       Animated.timing(enterScale, { toValue: 1, duration: 420, delay, useNativeDriver: true }),
     ]).start();
   }, []); // eslint-disable-line
-  return (
-    <Animated.View style={{ opacity: enterOpacity, transform: [{ scale: enterScale }] }}>
+  const cell = (
     <TouchableOpacity
       style={[{
         width: cellSize, height: cellSize,
@@ -2376,6 +2381,13 @@ const PhotoCell = React.memo(function PhotoCell({
         </View>
       )}
     </TouchableOpacity>
+  );
+  // Solo envolvemos en Animated.View las fotos nuevas (animación de entrada).
+  // Las ya existentes (la gran mayoría al scrollear) evitan ese overhead.
+  if (!isNew) return cell;
+  return (
+    <Animated.View style={{ opacity: enterOpacity, transform: [{ scale: enterScale }] }}>
+      {cell}
     </Animated.View>
   );
 });
@@ -3574,10 +3586,13 @@ function AlbumDetailScreen({ route, navigation }) {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="transparent" colors={['transparent']} progressBackgroundColor="transparent" />}
         onEndReached={viewMode === 'grid' ? loadMorePhotos : undefined}
         onEndReachedThreshold={0.4}
-        windowSize={10}
+        windowSize={7}
         maxToRenderPerBatch={viewMode === 'grid' ? 12 : 8}
         initialNumToRender={viewMode === 'grid' ? 24 : 12}
         removeClippedSubviews={true}
+        getItemLayout={viewMode === 'grid'
+          ? (data, index) => ({ length: GRID_ROW_H, offset: GRID_ROW_H * Math.floor(index / 3), index })
+          : undefined}
         columnWrapperStyle={viewMode === 'grid' ? {paddingHorizontal: 20, gap: 3, marginBottom: 3} : undefined}
         ListHeaderComponent={AlbumHeader}
         ListFooterComponent={AlbumFooter}
