@@ -157,13 +157,36 @@ async function signMany(values) {
   return out;
 }
 
-// Reemplaza el campo `field` de cada fila por una URL firmada (derivada de storage_path).
-async function withSignedPhotoUrls(rows, field = 'public_url', pathField = 'storage_path') {
+// Firma una URL de MINIATURA con transformación server-side (redimensionada).
+// Para grillas/timeline: bajar ~600px (decenas de KB) en vez de la foto completa
+// (cientos de KB) reduce drásticamente descarga y decodificación → scroll fluido.
+const THUMB_WIDTH = 600;
+async function signThumb(value, width = THUMB_WIDTH) {
+  const path = storagePathOf(value);
+  if (!path) return null;
+  const key = path + '|w' + width;
+  const now = Date.now();
+  const hit = _signedUrlCache.get(key);
+  if (hit && hit.exp > now + 60000) return hit.url;
+  const { data, error } = await supabase.storage.from(PHOTO_BUCKET)
+    .createSignedUrl(path, SIGNED_URL_TTL, { transform: { width, height: width, resize: 'cover' } });
+  if (error || !data?.signedUrl) return null;
+  _signedUrlCache.set(key, { url: data.signedUrl, exp: now + SIGNED_URL_TTL * 1000 });
+  return data.signedUrl;
+}
+
+// Reemplaza el campo `field` de cada fila por una URL firmada (derivada de storage_path)
+// y agrega `thumb_url` (miniatura redimensionada) para usar en grilla/timeline.
+async function withSignedPhotoUrls(rows, field = 'public_url', pathField = 'storage_path', makeThumbs = true) {
   if (!rows?.length) return rows;
   const map = await signMany(rows.map(r => r[pathField] || r[field]));
-  return rows.map(r => {
+  const thumbs = makeThumbs
+    ? await Promise.all(rows.map(r => signThumb(r[pathField] || r[field]).catch(() => null)))
+    : null;
+  return rows.map((r, i) => {
     const signed = map.get(r[pathField] || r[field]);
-    return signed ? { ...r, [field]: signed } : r;
+    const fullUrl = signed || r[field];
+    return { ...r, [field]: fullUrl, thumb_url: (thumbs && thumbs[i]) || fullUrl };
   });
 }
 
@@ -2316,6 +2339,7 @@ const PhotoCell = React.memo(function PhotoCell({
   onPress, onLongPress, isNew,
 }) {
   const cellSize = GRID_CELL;
+  const [thumbFailed, setThumbFailed] = React.useState(false);
   // Entrada de fotos nuevas: fade + scale-up con stagger (solo si es nueva)
   const enterOpacity = React.useRef(new Animated.Value(isNew ? 0 : 1)).current;
   const enterScale = React.useRef(new Animated.Value(isNew ? 0.92 : 1)).current;
@@ -2339,12 +2363,13 @@ const PhotoCell = React.memo(function PhotoCell({
       onLongPress={onLongPress}
       delayLongPress={350}>
       <ExpoImage
-        source={{ uri: photo.public_url }}
+        source={{ uri: thumbFailed ? photo.public_url : (photo.thumb_url || photo.public_url) }}
         style={{ width: '100%', height: '100%', borderRadius: 8, opacity: selectionMode && !isSelected ? 0.5 : 1 }}
         contentFit="cover"
         cachePolicy="memory-disk"
         recyclingKey={photo.id}
         transition={0}
+        onError={() => { if (!thumbFailed) setThumbFailed(true); }}
       />
       {/* Overlay video */}
       {(photo.media_type === 'video' || isVideoFile(photo.public_url)) && !selectionMode && (
@@ -2699,7 +2724,7 @@ function AlbumDetailScreen({ route, navigation }) {
     setDownloadingAll(true);
     const { data: rawPhotos } = await supabase
       .from('photos').select('id, public_url, storage_path').eq('album_id', album.id);
-    const allPhotos = await withSignedPhotoUrls(rawPhotos);
+    const allPhotos = await withSignedPhotoUrls(rawPhotos, 'public_url', 'storage_path', false);
     if (!allPhotos?.length) {
       setDownloadingAll(false);
       Alert.alert('Sin fotos', 'No hay fotos en este álbum todavía.');
@@ -3138,7 +3163,7 @@ function AlbumDetailScreen({ route, navigation }) {
           onLongPress={() => enterSelectionMode(item.id)}
         >
           <ExpoImage
-            source={{ uri: item.public_url }}
+            source={{ uri: item.thumb_url || item.public_url }}
             style={{ width: '100%', aspectRatio: 4 / 3, backgroundColor: C.surface2 }}
             contentFit="cover"
             cachePolicy="memory-disk"
