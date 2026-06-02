@@ -18,6 +18,8 @@ export const colors = {
   line:      'rgba(26,22,20,0.08)',      // Bordes sutiles
   sage:      '#7EB88E',                  // Éxito / "en zona"
   live:      '#5FAE7E',                  // Estado vivo (en zona / subiendo) — sage saturado
+  liveTint:  '#E7F1EA',                  // Fondo de cards/chips "vivos"
+  liveLine:  'rgba(79,158,114,0.35)',    // Borde de card viva
   warn:      '#D97757',                  // Advertencia
   danger:    '#C9404B',                  // Error / destructivo
   white:     '#FFFFFF',
@@ -144,6 +146,8 @@ export const COLORS_LIGHT = {
   successDark:  '#5E946F',
   successLight: '#EAF3EC',
   live:         colors.live,             // estado vivo (en zona / subiendo)
+  liveTint:     colors.liveTint,
+  liveLine:     colors.liveLine,
   warn:         colors.warn,             // antes: #92400E → #D97757
   warnBg:       '#FBE9DD',
   error:        colors.danger,           // antes: #E53935 → #C9404B
@@ -171,6 +175,8 @@ export const COLORS_DARK = {
   successDark:  '#9CCC9F',
   successLight: '#1A3A20',
   live:         '#7EC79A',               // estado vivo (variante dark, más brillante)
+  liveTint:     '#16321F',               // fondo vivo (dark)
+  liveLine:     'rgba(126,199,154,0.30)',
   warn:         '#E89070',
   warnBg:       '#3A1F10',
   error:        '#E55A65',
