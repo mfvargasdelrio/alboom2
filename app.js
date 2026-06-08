@@ -4301,12 +4301,9 @@ function UploadScreen({ route }) {
   const loadRecentPhotos = async () => {
     setLoadingRecent(true);
     try {
-      // Carga progresiva, pero throttleada: actualizamos la UI cada ~1000 fotos
-      // (no en cada página de 200) para no re-renderizar de más mientras se scrollea.
-      let lastSet = 0;
-      const assets = await getCameraPhotos(partial => {
-        if (partial.length - lastSet >= 1000) { lastSet = partial.length; setRecentPhotos([...partial]); }
-      });
+      // Escaneo acotado (todas las de zona + últimas 400 sin zona). Evita cargar
+      // miles de fotos y miles de lecturas de GPS → pantalla mucho más liviana.
+      const assets = await scanCameraPhotos(getZonedAlbums());
       setRecentPhotos(assets);
       // Detectar el nivel de acceso de la galería (granted-all vs limited)
       try {
@@ -4462,6 +4459,90 @@ function UploadScreen({ route }) {
     }
   };
 
+  // Álbumes con zona relevantes para el escaneo (según modo y si la validación
+  // de zona está activa). Si no hay ninguno, el escaneo cae a "últimas 400".
+  const getZonedAlbums = () => {
+    if (!useGeo) return [];
+    if (manualAlbumId && activeAlbum) return albumHasZone(activeAlbum) ? [activeAlbum] : [];
+    return albums.filter(a => a.isActive !== false && albumHasZone(a));
+  };
+
+  // Escaneo acotado de fotos de cámara (recientes primero) con la regla del usuario:
+  //   • TODAS las fotos dentro de la zona de algún álbum relevante.
+  //   • Las que NO están en zona (sin GPS o fuera): solo las últimas NONZONE_CAP.
+  // Lee el GPS durante el escaneo y lo adjunta como asset._exifLocation, para que
+  // prepareUploadCandidates lo reutilice y no lo vuelva a leer.
+  // Corte de costo: si NO hay zonas → no lee GPS, trae las últimas NONZONE_CAP.
+  // Con zonas + fechas → corta al pasar la ventana del evento. Tope duro de seguridad.
+  const NONZONE_CAP = 400;
+  const SCAN_HARD_CAP = 4000;
+  const scanCameraPhotos = async (zonedAlbums, onProgress) => {
+    const cameraAlbum = await findCameraAlbum();
+    if (!cameraAlbum) { setCameraAlbumName(null); return []; }
+    setCameraAlbumName(cameraAlbum.title);
+
+    // Caso barato: sin zonas → solo últimas NONZONE_CAP, sin leer GPS.
+    if (!zonedAlbums || zonedAlbums.length === 0) {
+      try {
+        const page = await MediaLibrary.getAssetsAsync({
+          album: cameraAlbum,
+          mediaType: [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video],
+          sortBy: [['creationTime', false]],
+          first: NONZONE_CAP,
+        });
+        return page?.assets || [];
+      } catch (e) { console.log('scanCameraPhotos(simple) error:', e?.message || e); return []; }
+    }
+
+    // Piso de fecha: inicio más antiguo entre álbumes con zona Y filtro de fecha.
+    // Si algún álbum con zona NO tiene filtro de fecha, no hay piso (puede haber
+    // fotos en zona de cualquier época) → escaneamos hasta el tope duro.
+    let dateFloor = null, anyZoneWithoutDate = false;
+    for (const a of zonedAlbums) {
+      if (a.dateFilter && a.startDate && a.endDate) {
+        const s = albumDateStart(a.startDate).getTime();
+        dateFloor = dateFloor == null ? s : Math.min(dateFloor, s);
+      } else { anyZoneWithoutDate = true; }
+    }
+
+    const inZoneList = [], nonZoneList = [];
+    let after, scanned = 0;
+    try {
+      while (scanned < SCAN_HARD_CAP) {
+        const page = await MediaLibrary.getAssetsAsync({
+          album: cameraAlbum,
+          mediaType: [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video],
+          sortBy: [['creationTime', false]],
+          first: PHOTO_LOAD_PAGE, after,
+        });
+        const assets = page?.assets || [];
+        if (assets.length === 0) break;
+        for (const asset of assets) {
+          scanned++;
+          let assetLocation = null;
+          try {
+            const info = await MediaLibrary.getAssetInfoAsync(asset, { shouldDownloadFromNetwork: false });
+            let loc = info?.location; if (loc?.coords) loc = loc.coords;
+            if (loc?.latitude != null) assetLocation = { latitude: Number(loc.latitude), longitude: Number(loc.longitude) };
+          } catch {}
+          asset._exifLocation = assetLocation;
+          const inZone = !!assetLocation && zonedAlbums.some(a => isInZone(assetLocation, a));
+          if (inZone) inZoneList.push(asset);
+          else if (nonZoneList.length < NONZONE_CAP) nonZoneList.push(asset);
+          if (onProgress) onProgress(inZoneList.length + nonZoneList.length);
+        }
+        const lastTs = new Date(assets[assets.length - 1].creationTime).getTime();
+        const pastWindow = dateFloor != null && lastTs < dateFloor;
+        // Corte: ya tenemos el tope de no-zona y (no hay zona sin fecha) ya pasamos la ventana.
+        if (nonZoneList.length >= NONZONE_CAP && !anyZoneWithoutDate && pastWindow) break;
+        if (!page.hasNextPage) break;
+        after = page.endCursor;
+      }
+    } catch (e) { console.log('scanCameraPhotos error:', e?.message || e); }
+    return [...inZoneList, ...nonZoneList]
+      .sort((a, b) => new Date(b.creationTime) - new Date(a.creationTime));
+  };
+
   // Filtra fotos por rango de fechas del album (sync, no necesita EXIF)
   const passesDateFilter = (asset, album) => assetPassesDateFilter(asset, album, useTime);
 
@@ -4483,8 +4564,10 @@ function UploadScreen({ route }) {
         setPreparingPreview(false);
         return;
       }
-      freshPhotos = await getCameraPhotos((partial) => {
-        setUploadStatus('Cargando fotos de la cámara... (' + partial.length + ')');
+      // Escaneo acotado: todas las de zona + últimas 400 sin zona. Adjunta el GPS
+      // leído en asset._exifLocation, que el loop de abajo reutiliza (sin re-leer).
+      freshPhotos = await scanCameraPhotos(getZonedAlbums(), (n) => {
+        setUploadStatus('Analizando fotos de la cámara... (' + n + ')');
       });
     } catch (e) {
       setUploadStatus('Error al leer fotos: ' + e.message);
