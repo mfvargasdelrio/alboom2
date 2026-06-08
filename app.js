@@ -100,7 +100,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 4 · perf';
+const BUILD_TAG = 'build 5 · timeline';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -3119,6 +3119,15 @@ function AlbumDetailScreen({ route, navigation }) {
     return result;
   }, [filteredPhotos, viewMode]);
 
+  // Mapa id→índice precomputado UNA vez. Antes el timeline hacía
+  // filteredPhotos.findIndex() en CADA celda y CADA render (O(n) por celda →
+  // O(n²) al scrollear), lo que trababa el scroll incluso en gama alta.
+  const photoIndexById = React.useMemo(() => {
+    const m = new Map();
+    filteredPhotos.forEach((p, i) => m.set(p.id, i));
+    return m;
+  }, [filteredPhotos]);
+
   const formatDateRange = () => {
     if (!album.startDate || !album.endDate) return '';
     const opts = { day: 'numeric', month: 'short' };
@@ -3154,7 +3163,7 @@ function AlbumDetailScreen({ route, navigation }) {
     }
     if (viewMode === 'timeline') {
       // findIndex por id (evita -1: el spread en timelineData crea objetos nuevos)
-      const photoIndex = filteredPhotos.findIndex(d => d.id === item.id);
+      const photoIndex = photoIndexById.get(item.id) ?? 0;
       return (
         <TouchableOpacity
           style={{ marginHorizontal: 20, marginBottom: 12, borderRadius: 14, overflow: 'hidden', ...C.shadowSm }}
@@ -3210,7 +3219,7 @@ function AlbumDetailScreen({ route, navigation }) {
         onLongPress={() => enterSelectionMode(item.id)}
       />
     );
-  }, [selectionMode, selectedPhotos, filteredPhotos, viewMode, C, uploaderMap, recentlyAddedIds]);  // eslint-disable-line
+  }, [selectionMode, selectedPhotos, filteredPhotos, viewMode, C, uploaderMap, recentlyAddedIds, photoIndexById]);  // eslint-disable-line
 
   // Helpers para el nuevo header
   const getDayLabel = () => {
