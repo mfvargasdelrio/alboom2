@@ -98,6 +98,9 @@ setupPushNotificationHandler();
 // (válida por tiempo limitado) que únicamente puede generar un miembro del álbum
 // (gateado por RLS). Cacheamos en memoria por storage_path para no re-firmar ni
 // re-descargar en cada render.
+// Tag de build visible en Perfil — para confirmar qué versión está instalada.
+// Bumpear en cada build de prueba.
+const BUILD_TAG = 'build 4 · perf';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -9254,6 +9257,9 @@ function ProfileScreen({ navigation }) {
           Eliminar cuenta
         </Text>
       </TouchableOpacity>
+      <Text style={{fontSize: 11, color: C.textFaint, fontFamily: F.mono, textAlign: 'center', marginBottom: 24}}>
+        {BUILD_TAG}
+      </Text>
     </ScrollView>
     <LockPasswordModal
       visible={lockModal !== null}
