@@ -100,7 +100,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 6 · timeline2';
+const BUILD_TAG = 'build 7 · timeline3';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -2427,6 +2427,47 @@ const PhotoCell = React.memo(function PhotoCell({
   );
 });
 
+// Celda del timeline — memoizada y de altura fija (TL_PHOTO_H) → scroll fluido.
+// Recibe props primitivas (isSelected, uploaderName) y callbacks estables, así
+// React.memo evita re-renders innecesarios al scrollear.
+const TimelineCell = React.memo(function TimelineCell({ photo, isSelected, selectionMode, uploaderName, C, onOpen, onLong }) {
+  return (
+    <View style={{ height: TL_PHOTO_H, paddingBottom: 12 }}>
+      <TouchableOpacity
+        style={{ flex: 1, marginHorizontal: 20, borderRadius: 14, overflow: 'hidden', ...C.shadowSm }}
+        activeOpacity={0.92}
+        onPress={() => onOpen(photo)}
+        onLongPress={() => onLong(photo.id)}
+      >
+        <ExpoImage
+          source={{ uri: photo.thumb_url || photo.public_url }}
+          style={{ width: '100%', height: TL_IMG_H, backgroundColor: C.surface2 }}
+          contentFit="cover"
+          cachePolicy="memory-disk"
+          recyclingKey={photo.id}
+          transition={0}
+        />
+        {selectionMode && (
+          <View style={{
+            position: 'absolute', top: 8, right: 8, width: 24, height: 24, borderRadius: 12,
+            backgroundColor: isSelected ? C.brand : 'rgba(255,255,255,0.7)',
+            borderWidth: 2, borderColor: isSelected ? C.brand : 'white',
+            alignItems: 'center', justifyContent: 'center',
+          }}>
+            {isSelected && <Text style={{ color: 'white', fontSize: 13, fontFamily: F.bold }}>✓</Text>}
+          </View>
+        )}
+        <View style={{ height: TL_CAPTION_H, justifyContent: 'center', paddingHorizontal: 12, backgroundColor: C.surface }}>
+          <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }} numberOfLines={1}>
+            {photo.taken_at ? new Date(photo.taken_at).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }) : ''}
+            {uploaderName ? '  ·  ' + uploaderName : ''}
+          </Text>
+        </View>
+      </TouchableOpacity>
+    </View>
+  );
+});
+
 function AlbumDetailScreen({ route, navigation }) {
   const C = useC();
   const styles = useStyles();
@@ -3167,6 +3208,13 @@ function AlbumDetailScreen({ route, navigation }) {
     return new Date(iso).toLocaleDateString('es-CL', { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
+  // Callbacks estables (no cambian al scrollear) → React.memo del TimelineCell es efectivo.
+  const openPhoto = React.useCallback((item) => {
+    if (selectionMode) { toggleSelectPhoto(item.id); }
+    else { navigation.navigate('PhotoDetail', { photo: item, photos: filteredPhotos, initialIndex: photoIndexById.get(item.id) ?? 0 }); }
+  }, [selectionMode, filteredPhotos, photoIndexById, navigation]);
+  const longPressPhoto = React.useCallback((id) => enterSelectionMode(id), []);
+
   // Renderiza cada ítem de la grilla o del timeline
   const renderPhotoItem = React.useCallback(({ item, index }) => {
     if (item.type === 'date_header') {
@@ -3183,47 +3231,16 @@ function AlbumDetailScreen({ route, navigation }) {
       );
     }
     if (viewMode === 'timeline') {
-      const photoIndex = photoIndexById.get(item.id) ?? 0;
       return (
-        // Altura FIJA (TL_PHOTO_H) → coincide con getItemLayout. El paddingBottom
-        // reemplaza al marginBottom para que la altura medida sea exacta.
-        <View style={{ height: TL_PHOTO_H, paddingBottom: 12 }}>
-        <TouchableOpacity
-          style={{ flex: 1, marginHorizontal: 20, borderRadius: 14, overflow: 'hidden', ...C.shadowSm }}
-          activeOpacity={0.92}
-          onPress={() => {
-            if (selectionMode) { toggleSelectPhoto(item.id); }
-            else { navigation.navigate('PhotoDetail', { photo: item, photos: filteredPhotos, initialIndex: photoIndex >= 0 ? photoIndex : 0 }); }
-          }}
-          onLongPress={() => enterSelectionMode(item.id)}
-        >
-          <ExpoImage
-            source={{ uri: item.thumb_url || item.public_url }}
-            style={{ width: '100%', height: TL_IMG_H, backgroundColor: C.surface2 }}
-            contentFit="cover"
-            cachePolicy="memory-disk"
-            recyclingKey={item.id}
-            transition={0}
-          />
-          {selectionMode && (
-            <View style={{
-              position: 'absolute', top: 8, right: 8,
-              width: 24, height: 24, borderRadius: 12,
-              backgroundColor: selectedPhotos.has(item.id) ? C.brand : 'rgba(255,255,255,0.7)',
-              borderWidth: 2, borderColor: selectedPhotos.has(item.id) ? C.brand : 'white',
-              alignItems: 'center', justifyContent: 'center',
-            }}>
-              {selectedPhotos.has(item.id) && <Text style={{ color: 'white', fontSize: 13, fontFamily: F.bold }}>✓</Text>}
-            </View>
-          )}
-          <View style={{ height: TL_CAPTION_H, justifyContent: 'center', paddingHorizontal: 12, backgroundColor: C.surface }}>
-            <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }} numberOfLines={1}>
-              {item.taken_at ? new Date(item.taken_at).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }) : ''}
-              {uploaderMap[item.uploaded_by] ? '  ·  ' + uploaderMap[item.uploaded_by] : ''}
-            </Text>
-          </View>
-        </TouchableOpacity>
-        </View>
+        <TimelineCell
+          photo={item}
+          isSelected={selectedPhotos.has(item.id)}
+          selectionMode={selectionMode}
+          uploaderName={uploaderMap[item.uploaded_by] || ''}
+          C={C}
+          onOpen={openPhoto}
+          onLong={longPressPhoto}
+        />
       );
     }
     return (
@@ -3241,7 +3258,7 @@ function AlbumDetailScreen({ route, navigation }) {
         onLongPress={() => enterSelectionMode(item.id)}
       />
     );
-  }, [selectionMode, selectedPhotos, filteredPhotos, viewMode, C, uploaderMap, recentlyAddedIds, photoIndexById]);  // eslint-disable-line
+  }, [selectionMode, selectedPhotos, filteredPhotos, viewMode, C, uploaderMap, recentlyAddedIds, photoIndexById, openPhoto, longPressPhoto]);  // eslint-disable-line
 
   // Helpers para el nuevo header
   const getDayLabel = () => {
@@ -3646,9 +3663,10 @@ function AlbumDetailScreen({ route, navigation }) {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="transparent" colors={['transparent']} progressBackgroundColor="transparent" />}
         onEndReached={viewMode === 'grid' ? loadMorePhotos : undefined}
         onEndReachedThreshold={0.4}
-        windowSize={7}
-        maxToRenderPerBatch={viewMode === 'grid' ? 12 : 8}
-        initialNumToRender={viewMode === 'grid' ? 24 : 12}
+        windowSize={viewMode === 'grid' ? 7 : 5}
+        maxToRenderPerBatch={viewMode === 'grid' ? 12 : 4}
+        initialNumToRender={viewMode === 'grid' ? 24 : 7}
+        updateCellsBatchingPeriod={60}
         removeClippedSubviews={true}
         getItemLayout={viewMode === 'grid'
           ? (data, index) => ({ length: GRID_ROW_H, offset: GRID_ROW_H * Math.floor(index / 3), index })
