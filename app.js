@@ -100,7 +100,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 5 · timeline';
+const BUILD_TAG = 'build 6 · timeline2';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -2336,6 +2336,12 @@ function SlideshowModal({ photos, visible, onClose, initialIndex = 0 }) {
 const _GRID_SCREEN_W = Dimensions.get('window').width;
 const GRID_CELL = (_GRID_SCREEN_W - 40 - 6) / 3; // 20px padding cada lado, 3px gap × 2
 const GRID_ROW_H = GRID_CELL + 3; // celda + marginBottom del columnWrapper
+// Alturas DETERMINISTAS del timeline → permiten getItemLayout (sin medición al
+// vuelo, que es lo que tironeaba el scroll con cientos de filas variables).
+const TL_IMG_H = Math.round((_GRID_SCREEN_W - 40) * 3 / 4); // imagen full-width 4:3
+const TL_CAPTION_H = 34;        // barra de hora/colaborador (altura fija)
+const TL_PHOTO_H = TL_IMG_H + TL_CAPTION_H + 12; // + separación inferior
+const TL_HEADER_H = 52;         // separador de fecha
 
 const PhotoCell = React.memo(function PhotoCell({
   photo, index, selectionMode, isSelected, C,
@@ -3128,6 +3134,21 @@ function AlbumDetailScreen({ route, navigation }) {
     return m;
   }, [filteredPhotos]);
 
+  // Offsets precomputados del timeline (alturas deterministas) → getItemLayout
+  // sin medición al vuelo. Es lo que faltaba para que el scroll del timeline
+  // con cientos de filas variables sea fluido.
+  const timelineLayout = React.useMemo(() => {
+    if (viewMode !== 'timeline') return null;
+    let offset = 0;
+    const arr = new Array(timelineData.length);
+    for (let i = 0; i < timelineData.length; i++) {
+      const h = timelineData[i].type === 'date_header' ? TL_HEADER_H : TL_PHOTO_H;
+      arr[i] = { length: h, offset };
+      offset += h;
+    }
+    return arr;
+  }, [timelineData, viewMode]);
+
   const formatDateRange = () => {
     if (!album.startDate || !album.endDate) return '';
     const opts = { day: 'numeric', month: 'short' };
@@ -3153,7 +3174,7 @@ function AlbumDetailScreen({ route, navigation }) {
         ? new Date(item.date).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
         : '';
       return (
-        <View style={{ paddingHorizontal: 20, paddingTop: 18, paddingBottom: 8 }}>
+        <View style={{ height: TL_HEADER_H, paddingHorizontal: 20, paddingTop: 18 }}>
           <Text style={{ fontSize: 13, fontFamily: F.semibold, color: C.textSoft, textTransform: 'capitalize' }}>
             {dateLabel}
           </Text>
@@ -3162,11 +3183,13 @@ function AlbumDetailScreen({ route, navigation }) {
       );
     }
     if (viewMode === 'timeline') {
-      // findIndex por id (evita -1: el spread en timelineData crea objetos nuevos)
       const photoIndex = photoIndexById.get(item.id) ?? 0;
       return (
+        // Altura FIJA (TL_PHOTO_H) → coincide con getItemLayout. El paddingBottom
+        // reemplaza al marginBottom para que la altura medida sea exacta.
+        <View style={{ height: TL_PHOTO_H, paddingBottom: 12 }}>
         <TouchableOpacity
-          style={{ marginHorizontal: 20, marginBottom: 12, borderRadius: 14, overflow: 'hidden', ...C.shadowSm }}
+          style={{ flex: 1, marginHorizontal: 20, borderRadius: 14, overflow: 'hidden', ...C.shadowSm }}
           activeOpacity={0.92}
           onPress={() => {
             if (selectionMode) { toggleSelectPhoto(item.id); }
@@ -3176,7 +3199,7 @@ function AlbumDetailScreen({ route, navigation }) {
         >
           <ExpoImage
             source={{ uri: item.thumb_url || item.public_url }}
-            style={{ width: '100%', aspectRatio: 4 / 3, backgroundColor: C.surface2 }}
+            style={{ width: '100%', height: TL_IMG_H, backgroundColor: C.surface2 }}
             contentFit="cover"
             cachePolicy="memory-disk"
             recyclingKey={item.id}
@@ -3193,15 +3216,14 @@ function AlbumDetailScreen({ route, navigation }) {
               {selectedPhotos.has(item.id) && <Text style={{ color: 'white', fontSize: 13, fontFamily: F.bold }}>✓</Text>}
             </View>
           )}
-          {item.taken_at && (
-            <View style={{ paddingHorizontal: 12, paddingVertical: 8, backgroundColor: C.surface }}>
-              <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }}>
-                {new Date(item.taken_at).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}
-                {uploaderMap[item.uploaded_by] ? '  ·  ' + uploaderMap[item.uploaded_by] : ''}
-              </Text>
-            </View>
-          )}
+          <View style={{ height: TL_CAPTION_H, justifyContent: 'center', paddingHorizontal: 12, backgroundColor: C.surface }}>
+            <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }} numberOfLines={1}>
+              {item.taken_at ? new Date(item.taken_at).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' }) : ''}
+              {uploaderMap[item.uploaded_by] ? '  ·  ' + uploaderMap[item.uploaded_by] : ''}
+            </Text>
+          </View>
         </TouchableOpacity>
+        </View>
       );
     }
     return (
@@ -3630,7 +3652,12 @@ function AlbumDetailScreen({ route, navigation }) {
         removeClippedSubviews={true}
         getItemLayout={viewMode === 'grid'
           ? (data, index) => ({ length: GRID_ROW_H, offset: GRID_ROW_H * Math.floor(index / 3), index })
-          : undefined}
+          : (timelineLayout
+              ? (data, index) => {
+                  const l = timelineLayout[index];
+                  return l ? { length: l.length, offset: l.offset, index } : { length: TL_PHOTO_H, offset: TL_PHOTO_H * index, index };
+                }
+              : undefined)}
         columnWrapperStyle={viewMode === 'grid' ? {paddingHorizontal: 20, gap: 3, marginBottom: 3} : undefined}
         ListHeaderComponent={AlbumHeader}
         ListFooterComponent={AlbumFooter}
