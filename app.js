@@ -100,7 +100,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 7 · timeline3';
+const BUILD_TAG = 'build 8 · carga';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -178,18 +178,37 @@ async function signThumb(value, width = THUMB_WIDTH) {
   return data.signedUrl;
 }
 
-// Reemplaza el campo `field` de cada fila por una URL firmada (derivada de storage_path)
-// y agrega `thumb_url` (miniatura redimensionada) para usar en grilla/timeline.
-async function withSignedPhotoUrls(rows, field = 'public_url', pathField = 'storage_path', makeThumbs = true) {
+// Hook: firma la MINIATURA de una foto de forma perezosa (por celda), sin
+// bloquear la carga de la lista. Si ya está en caché, la devuelve sincrónica
+// (sin parpadeo). Antes se firmaban las 30 miniaturas de la página ANTES de
+// mostrar nada → la lista tardaba en aparecer. Ahora la lista aparece al
+// instante y cada celda trae su miniatura sola.
+function usePhotoThumb(value) {
+  const path = storagePathOf(value);
+  const cacheKey = path ? path + '|w' + THUMB_WIDTH : null;
+  const [uri, setUri] = React.useState(() => {
+    if (!cacheKey) return null;
+    const hit = _signedUrlCache.get(cacheKey);
+    return (hit && hit.exp > Date.now() + 60000) ? hit.url : null;
+  });
+  React.useEffect(() => {
+    if (!path || uri) return;
+    let alive = true;
+    signThumb(value).then(u => { if (alive && u) setUri(u); });
+    return () => { alive = false; };
+  }, [path]); // eslint-disable-line
+  return uri;
+}
+
+// Reemplaza el campo `field` de cada fila por una URL firmada (full). NO firma
+// miniaturas acá (eso lo hace cada celda con usePhotoThumb) para que la lista
+// aparezca de inmediato.
+async function withSignedPhotoUrls(rows, field = 'public_url', pathField = 'storage_path') {
   if (!rows?.length) return rows;
   const map = await signMany(rows.map(r => r[pathField] || r[field]));
-  const thumbs = makeThumbs
-    ? await Promise.all(rows.map(r => signThumb(r[pathField] || r[field]).catch(() => null)))
-    : null;
-  return rows.map((r, i) => {
+  return rows.map(r => {
     const signed = map.get(r[pathField] || r[field]);
-    const fullUrl = signed || r[field];
-    return { ...r, [field]: fullUrl, thumb_url: (thumbs && thumbs[i]) || fullUrl };
+    return signed ? { ...r, [field]: signed } : r;
   });
 }
 
@@ -2349,6 +2368,7 @@ const PhotoCell = React.memo(function PhotoCell({
 }) {
   const cellSize = GRID_CELL;
   const [thumbFailed, setThumbFailed] = React.useState(false);
+  const thumbUri = usePhotoThumb(photo.storage_path || photo.public_url);
   // Entrada de fotos nuevas: fade + scale-up con stagger (solo si es nueva)
   const enterOpacity = React.useRef(new Animated.Value(isNew ? 0 : 1)).current;
   const enterScale = React.useRef(new Animated.Value(isNew ? 0.92 : 1)).current;
@@ -2372,7 +2392,7 @@ const PhotoCell = React.memo(function PhotoCell({
       onLongPress={onLongPress}
       delayLongPress={350}>
       <ExpoImage
-        source={{ uri: thumbFailed ? photo.public_url : (photo.thumb_url || photo.public_url) }}
+        source={thumbFailed ? { uri: photo.public_url } : (thumbUri ? { uri: thumbUri } : null)}
         style={{ width: '100%', height: '100%', borderRadius: 8, opacity: selectionMode && !isSelected ? 0.5 : 1 }}
         contentFit="cover"
         cachePolicy="memory-disk"
@@ -2431,6 +2451,8 @@ const PhotoCell = React.memo(function PhotoCell({
 // Recibe props primitivas (isSelected, uploaderName) y callbacks estables, así
 // React.memo evita re-renders innecesarios al scrollear.
 const TimelineCell = React.memo(function TimelineCell({ photo, isSelected, selectionMode, uploaderName, C, onOpen, onLong }) {
+  const thumbUri = usePhotoThumb(photo.storage_path || photo.public_url);
+  const [thumbFailed, setThumbFailed] = React.useState(false);
   return (
     <View style={{ height: TL_PHOTO_H, paddingBottom: 12 }}>
       <TouchableOpacity
@@ -2440,12 +2462,13 @@ const TimelineCell = React.memo(function TimelineCell({ photo, isSelected, selec
         onLongPress={() => onLong(photo.id)}
       >
         <ExpoImage
-          source={{ uri: photo.thumb_url || photo.public_url }}
+          source={thumbFailed ? { uri: photo.public_url } : (thumbUri ? { uri: thumbUri } : null)}
           style={{ width: '100%', height: TL_IMG_H, backgroundColor: C.surface2 }}
           contentFit="cover"
           cachePolicy="memory-disk"
           recyclingKey={photo.id}
           transition={0}
+          onError={() => { if (!thumbFailed) setThumbFailed(true); }}
         />
         {selectionMode && (
           <View style={{
@@ -2774,7 +2797,7 @@ function AlbumDetailScreen({ route, navigation }) {
     setDownloadingAll(true);
     const { data: rawPhotos } = await supabase
       .from('photos').select('id, public_url, storage_path').eq('album_id', album.id);
-    const allPhotos = await withSignedPhotoUrls(rawPhotos, 'public_url', 'storage_path', false);
+    const allPhotos = await withSignedPhotoUrls(rawPhotos);
     if (!allPhotos?.length) {
       setDownloadingAll(false);
       Alert.alert('Sin fotos', 'No hay fotos en este álbum todavía.');
