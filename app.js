@@ -100,7 +100,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 8 · carga';
+const BUILD_TAG = 'build 9 · subir';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -5801,9 +5801,20 @@ function UploadScreen({ route }) {
               </TouchableOpacity>
             </View>
 
-            {/* Grid de fotos */}
-            <ScrollView contentContainerStyle={{flexDirection:'row', flexWrap:'wrap', padding: 12, gap: 6}}>
-              {previewCandidates.map((c, idx) => (
+            {/* Grid de fotos — virtualizado para no renderizar cientos de imágenes a la vez */}
+            <FlatList
+              style={{ flex: 1 }}
+              data={previewCandidates}
+              keyExtractor={(c) => String(c.id)}
+              numColumns={2}
+              contentContainerStyle={{ padding: 12 }}
+              columnWrapperStyle={{ gap: 6, marginBottom: 6 }}
+              removeClippedSubviews
+              windowSize={5}
+              maxToRenderPerBatch={8}
+              initialNumToRender={8}
+              getItemLayout={(d, i) => ({ length: previewThumb + 6, offset: (previewThumb + 6) * Math.floor(i / 2), index: i })}
+              renderItem={({ item: c, index: idx }) => (
                 <TouchableOpacity
                   key={c.id}
                   onPress={() => {
@@ -5911,8 +5922,8 @@ function UploadScreen({ route }) {
                     </View>
                   )}
                 </TouchableOpacity>
-              ))}
-            </ScrollView>
+              )}
+            />
 
             {/* Acciones */}
             <View style={{padding: 16, gap: 10}}>
