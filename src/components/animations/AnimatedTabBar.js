@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, Pressable, Animated, StyleSheet } from 'react-native';
+import { View, Text, Pressable, Animated, StyleSheet, Image } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useC, F } from '../../theme';
 import { HomeIcon, SearchIcon, BellIcon, ProfileIcon, UploadIcon } from '../NavIcons';
@@ -92,7 +92,11 @@ export function AnimatedTabBar({ state, navigation, unreadCount = 0 }) {
           return (
             <Pressable key={route.key} style={styles.tab} onPress={onPress}>
               <View style={[styles.uploadBtn, { backgroundColor: C.brand }]}>
-                <UploadIcon />
+                <Image
+                  source={require('../../../assets/ic_launcher_foreground.png')}
+                  style={{ width: 46, height: 46 }}
+                  resizeMode="contain"
+                />
               </View>
             </Pressable>
           );

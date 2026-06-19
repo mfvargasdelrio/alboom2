@@ -13,7 +13,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
 import React from 'react';
-import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, KeyboardAvoidingView, Dimensions } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, KeyboardAvoidingView, Dimensions, ActivityIndicator } from 'react-native';
 import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { useColorScheme } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -100,10 +100,12 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 9 · subir';
+const BUILD_TAG = 'build 10 · gps';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
+// Cache de GPS por asset.id (leer EXIF es lento) -> el 2º escaneo es instantáneo.
+const _assetGpsCache = new Map(); // asset.id -> {latitude,longitude} | null
 
 // Acepta un storage_path crudo o una URL pública legacy y devuelve el path limpio.
 function storagePathOf(value) {
@@ -4585,10 +4587,14 @@ function UploadScreen({ route }) {
       } else { anyZoneWithoutDate = true; }
     }
 
-    const inZoneList = [], nonZoneList = [];
+    // SOLO fotos con GPS (las sin ubicación no se cargan). Si hay álbum con zona
+    // sin filtro de fecha, no hay piso → acotamos el escaneo a NODATE_SCAN_CAP
+    // para que sea responsivo (el GPS se lee con getAssetInfoAsync, que es lento).
+    const cap = anyZoneWithoutDate ? 1500 : SCAN_HARD_CAP;
+    const withGps = [];
     let after, scanned = 0;
     try {
-      while (scanned < SCAN_HARD_CAP) {
+      while (scanned < cap) {
         const page = await MediaLibrary.getAssetsAsync({
           album: cameraAlbum,
           mediaType: [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video],
@@ -4599,28 +4605,28 @@ function UploadScreen({ route }) {
         if (assets.length === 0) break;
         for (const asset of assets) {
           scanned++;
-          let assetLocation = null;
-          try {
-            const info = await MediaLibrary.getAssetInfoAsync(asset, { shouldDownloadFromNetwork: false });
-            let loc = info?.location; if (loc?.coords) loc = loc.coords;
-            if (loc?.latitude != null) assetLocation = { latitude: Number(loc.latitude), longitude: Number(loc.longitude) };
-          } catch {}
+          // GPS desde cache; si no está, leer EXIF (lento) y cachear.
+          let assetLocation = _assetGpsCache.get(asset.id);
+          if (assetLocation === undefined) {
+            assetLocation = null;
+            try {
+              const info = await MediaLibrary.getAssetInfoAsync(asset, { shouldDownloadFromNetwork: false });
+              let loc = info?.location; if (loc?.coords) loc = loc.coords;
+              if (loc?.latitude != null) assetLocation = { latitude: Number(loc.latitude), longitude: Number(loc.longitude) };
+            } catch {}
+            _assetGpsCache.set(asset.id, assetLocation);
+          }
           asset._exifLocation = assetLocation;
-          const inZone = !!assetLocation && zonedAlbums.some(a => isInZone(assetLocation, a));
-          if (inZone) inZoneList.push(asset);
-          else if (nonZoneList.length < NONZONE_CAP) nonZoneList.push(asset);
-          if (onProgress) onProgress(inZoneList.length + nonZoneList.length);
+          if (assetLocation) withGps.push(asset); // solo con GPS
+          if (onProgress) onProgress(scanned);
         }
         const lastTs = new Date(assets[assets.length - 1].creationTime).getTime();
-        const pastWindow = dateFloor != null && lastTs < dateFloor;
-        // Corte: ya tenemos el tope de no-zona y (no hay zona sin fecha) ya pasamos la ventana.
-        if (nonZoneList.length >= NONZONE_CAP && !anyZoneWithoutDate && pastWindow) break;
+        if (dateFloor != null && lastTs < dateFloor) break; // pasamos la ventana del evento
         if (!page.hasNextPage) break;
         after = page.endCursor;
       }
     } catch (e) { console.log('scanCameraPhotos error:', e?.message || e); }
-    return [...inZoneList, ...nonZoneList]
-      .sort((a, b) => new Date(b.creationTime) - new Date(a.creationTime));
+    return withGps.sort((a, b) => new Date(b.creationTime) - new Date(a.creationTime));
   };
 
   // Filtra fotos por rango de fechas del album (sync, no necesita EXIF)
@@ -5778,9 +5784,22 @@ function UploadScreen({ route }) {
       </TouchableOpacity>
 
       {/* Modal de preview de fotos */}
+      {/* Overlay de carga mientras se analizan las fotos a subir */}
+      <Modal visible={preparingPreview} transparent animationType="fade">
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' }}>
+          <View style={{ backgroundColor: C.surface, borderRadius: 18, paddingVertical: 26, paddingHorizontal: 32, alignItems: 'center', gap: 14, maxWidth: '80%' }}>
+            <ActivityIndicator size="large" color={C.brand} />
+            <Text style={{ color: C.text, fontFamily: F.semibold, fontSize: 15 }}>Analizando fotos…</Text>
+            {uploadStatus ? (
+              <Text style={{ color: C.textFaint, fontFamily: F.regular, fontSize: 12, textAlign: 'center' }}>{uploadStatus}</Text>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
+
       <Modal visible={showPreview} transparent animationType="slide">
         <View style={{flex:1, backgroundColor:'rgba(0,0,0,0.5)', justifyContent:'flex-end'}}>
-          <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '90%'}}>
+          <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, height: '90%'}}>
             {/* Header */}
             <View style={{flexDirection:'row', alignItems:'center', justifyContent:'space-between', padding: 20, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: C.border}}>
               <View>
@@ -10084,6 +10103,34 @@ function App() {
     // También revisar al arrancar la app
     checkWeeklySummary();
     checkGeoPending();
+
+    // Al abrir la app: si la ubicación está apagada o sin permiso, pedir activarla
+    // (las fotos solo se suben si tienen GPS). Solo una vez por arranque.
+    (async () => {
+      try {
+        const servicesOn = await Location.hasServicesEnabledAsync();
+        const perm = await Location.getForegroundPermissionsAsync();
+        if (!servicesOn || perm.status !== 'granted') {
+          Alert.alert(
+            'Activá la ubicación',
+            'alboom sube tus fotos según dónde las tomaste. Para que funcione, activá la ubicación y permití el acceso "Siempre" — así tus fotos quedan geolocalizadas.',
+            [
+              { text: 'Ahora no', style: 'cancel' },
+              { text: 'Activar', onPress: async () => {
+                  try {
+                    const req = await Location.requestForegroundPermissionsAsync();
+                    if (!req.granted) Linking.openSettings();
+                    else if (!(await Location.hasServicesEnabledAsync())) {
+                      if (Platform.OS === 'android') { try { await Location.enableNetworkProviderAsync(); } catch (_) { Linking.openSettings(); } }
+                      else Linking.openSettings();
+                    }
+                  } catch (_) { Linking.openSettings(); }
+                } },
+            ]
+          );
+        }
+      } catch (_) {}
+    })();
 
     // Deep links: manejar alubum://join/ALBUM_ID
     const handleDeepLink = async ({ url }) => {
