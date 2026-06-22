@@ -100,7 +100,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 10 · gps';
+const BUILD_TAG = 'build 11 · visor';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -185,9 +185,9 @@ async function signThumb(value, width = THUMB_WIDTH) {
 // (sin parpadeo). Antes se firmaban las 30 miniaturas de la página ANTES de
 // mostrar nada → la lista tardaba en aparecer. Ahora la lista aparece al
 // instante y cada celda trae su miniatura sola.
-function usePhotoThumb(value) {
+function usePhotoThumb(value, width = THUMB_WIDTH) {
   const path = storagePathOf(value);
-  const cacheKey = path ? path + '|w' + THUMB_WIDTH : null;
+  const cacheKey = path ? path + '|w' + width : null;
   const [uri, setUri] = React.useState(() => {
     if (!cacheKey) return null;
     const hit = _signedUrlCache.get(cacheKey);
@@ -196,10 +196,29 @@ function usePhotoThumb(value) {
   React.useEffect(() => {
     if (!path || uri) return;
     let alive = true;
-    signThumb(value).then(u => { if (alive && u) setUri(u); });
+    signThumb(value, width).then(u => { if (alive && u) setUri(u); });
     return () => { alive = false; };
-  }, [path]); // eslint-disable-line
+  }, [path, width]); // eslint-disable-line
   return uri;
+}
+
+// Imagen del visor a pantalla completa: usa una versión MEDIANA (1280px) firmada
+// + expo-image con caché en disco, en vez de la foto original completa (lenta).
+// Los vecinos se precargan solos porque el FlatList del visor monta ±2 ítems.
+function ViewerImage({ photo, style }) {
+  const uri = usePhotoThumb(photo.storage_path || photo.public_url, 1280);
+  const [failed, setFailed] = React.useState(false);
+  return (
+    <ExpoImage
+      source={failed ? { uri: photo.public_url } : (uri ? { uri } : null)}
+      style={style}
+      contentFit="cover"
+      cachePolicy="memory-disk"
+      recyclingKey={photo.id}
+      transition={120}
+      onError={() => { if (!failed) setFailed(true); }}
+    />
+  );
 }
 
 // Reemplaza el campo `field` de cada fila por una URL firmada (full). NO firma
@@ -6910,11 +6929,7 @@ function PhotoDetailScreen({ route, navigation }) {
                     shouldPlay={item.id === currentPhoto?.id}
                   />
                 ) : (
-                  <Image
-                    source={{ uri: item.public_url }}
-                    style={{ width: '100%', height: '100%' }}
-                    resizeMode="cover"
-                  />
+                  <ViewerImage photo={item} style={{ width: '100%', height: '100%' }} />
                 )
               ) : (
                 <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
