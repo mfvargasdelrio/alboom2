@@ -50,7 +50,7 @@ import { GoogleIcon, OnbCamera, OnbZone, OnbPeople, OnbPlans } from './src/scree
 import { PinIcon, PinCheckIcon, CameraIcon, EditIcon, RefreshIcon, SearchIcon, TrashIcon, CheckIcon, UploadIcon } from './src/screens/AutoUpload/AutoUploadIcons';
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
 import { Video, ResizeMode } from 'expo-av';
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy'; // el módulo nuevo desactivó downloadAsync
 import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
 import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtRelative, formatBytes, formatRadiusKm } from './src/utils/format';
@@ -432,6 +432,19 @@ const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
 const HomeStackNav = createNativeStackNavigator();
 const ProfileStackNav = createNativeStackNavigator();
+
+// Guarda en la galería un video del álbum. photo.public_url ya es la URL firmada.
+const saveVideoToGallery = async (photo) => {
+  const ext = photo.public_url.split('?')[0].split('.').pop() || 'mp4';
+  const file = FileSystem.cacheDirectory + 'alboom_' + photo.id + '.' + ext;
+  try {
+    const { status } = await FileSystem.downloadAsync(photo.public_url, file);
+    if (status !== 200) throw new Error('No se pudo descargar el video (' + status + ')');
+    await MediaLibrary.saveToLibraryAsync(file);
+  } finally {
+    FileSystem.deleteAsync(file, { idempotent: true }).catch(() => {});
+  }
+};
 
 // ─── Memoria local de fotos subidas y descartadas ─────────────────────────────
 const DISMISSED_PHOTOS_KEY    = 'alboom_dismissed_photos'; // IDs de fotos que el usuario descartó
@@ -2897,15 +2910,8 @@ function AlbumDetailScreen({ route, navigation }) {
       if (!photo?.public_url) continue;
       try {
         if (isVideoFile(photo.public_url)) {
-          // Videos: FileSystem.downloadAsync con verificación de status HTTP
-          const ext = photo.public_url.split('?')[0].split('.').pop() || 'mp4';
-          const cacheUri = FileSystem.cacheDirectory + `alboom_${photo.id}.${ext}`;
-          const dl = await FileSystem.downloadAsync(photo.public_url, cacheUri);
-          if (dl.status === 200) {
-            await MediaLibrary.saveToLibraryAsync(dl.uri);
-            saved++;
-          }
-          FileSystem.deleteAsync(cacheUri, { idempotent: true }).catch(() => {});
+          await saveVideoToGallery(photo);
+          saved++;
         } else {
           // Imágenes: ImageManipulator maneja redirects CDN correctamente
           // (mismo patrón que saveToGallery en PhotoDetailScreen, que funciona)
@@ -2945,14 +2951,8 @@ function AlbumDetailScreen({ route, navigation }) {
       if (!photo.public_url) continue;
       try {
         if (isVideoFile(photo.public_url)) {
-          const ext = photo.public_url.split('?')[0].split('.').pop() || 'mp4';
-          const cacheUri = FileSystem.cacheDirectory + `alboom_${photo.id}.${ext}`;
-          const dl = await FileSystem.downloadAsync(photo.public_url, cacheUri);
-          if (dl.status === 200) {
-            await MediaLibrary.saveToLibraryAsync(dl.uri);
-            saved++;
-          }
-          FileSystem.deleteAsync(cacheUri, { idempotent: true }).catch(() => {});
+          await saveVideoToGallery(photo);
+          saved++;
         } else {
           const result = await ImageManipulator.manipulateAsync(
             photo.public_url, [], { format: ImageManipulator.SaveFormat.JPEG }
@@ -6428,11 +6428,16 @@ function PhotoDetailScreen({ route, navigation }) {
         setSavingPhoto(false);
         return;
       }
-      const result = await ImageManipulator.manipulateAsync(uri, [], {
-        format: ImageManipulator.SaveFormat.JPEG,
-      });
-      await MediaLibrary.saveToLibraryAsync(result.uri);
-      Alert.alert('✓ Guardada', 'La foto se guardó en tu galería.');
+      const isVideo = currentPhoto.media_type === 'video' || isVideoFile(uri);
+      if (isVideo) {
+        await saveVideoToGallery(currentPhoto);
+      } else {
+        const result = await ImageManipulator.manipulateAsync(uri, [], {
+          format: ImageManipulator.SaveFormat.JPEG,
+        });
+        await MediaLibrary.saveToLibraryAsync(result.uri);
+      }
+      Alert.alert(isVideo ? '✓ Guardado' : '✓ Guardada', (isVideo ? 'El video' : 'La foto') + ' se guardó en tu galería.');
     } catch (e) {
       Alert.alert('Error', 'No se pudo guardar la foto: ' + (e.message || 'Error desconocido'));
     }
