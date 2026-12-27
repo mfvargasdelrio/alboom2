@@ -1,0 +1,49 @@
+// Qué álbumes van primero en el inicio, y qué fecha muestra cada uno.
+// Usa el día completo, igual que la regla que decide si una foto entra (dateFilters.js).
+// Función pura; pruebas en tests/unit/home-albums.test.cjs.
+import { albumDateEnd, albumDateStart } from './dateFilters';
+
+const MONTHS = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const month = (date) => MONTHS[date.getMonth()];
+const dayText = (date) => date.getDate() + ' ' + month(date);
+
+// { start, end } en días completos, o null si el álbum no tiene fechas
+const datesOf = (album) => (album.dateFilter && album.startDate && album.endDate
+  ? { start: albumDateStart(album.startDate), end: albumDateEnd(album.endDate) }
+  : null);
+
+const createdAt = (album) => new Date(album.created_at || 0).getTime();
+const newestFirst = (a, b) => createdAt(b.album) - createdAt(a.album);
+
+const dateTextOf = (dates, now) => {
+  if (!dates) return null;
+  const { start, end } = dates;
+  if (start.toDateString() === end.toDateString()) return dayText(start);
+  if (now >= start) return 'Hasta el ' + dayText(end);
+  const sameMonth = start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear();
+  return (sameMonth ? start.getDate() : dayText(start)) + '–' + dayText(end);
+};
+
+// Devuelve { active, finished }: listas ordenadas de { album, dateText }.
+// dateText es null cuando el álbum no lleva línea de fecha.
+export const splitHomeAlbums = (albums, now = new Date()) => {
+  const running = [], upcoming = [], undated = [], finished = [];
+  for (const album of albums) {
+    const dates = datesOf(album);
+    if (album.isActive === false || (dates && now > dates.end)) {
+      finished.push({ album, dateText: 'Terminó', at: dates ? dates.end.getTime() : createdAt(album) });
+      continue;
+    }
+    const item = { album, dateText: dateTextOf(dates, now), dates };
+    if (!dates) undated.push(item);
+    else if (now >= dates.start) running.push(item);
+    else upcoming.push(item);
+  }
+  running.sort((a, b) => a.dates.end - b.dates.end || newestFirst(a, b));
+  upcoming.sort((a, b) => a.dates.start - b.dates.start || newestFirst(a, b));
+  undated.sort(newestFirst);
+  finished.sort((a, b) => b.at - a.at || newestFirst(a, b));
+
+  const clean = ({ album, dateText }) => ({ album, dateText });
+  return { active: [...running, ...upcoming, ...undated].map(clean), finished: finished.map(clean) };
+};

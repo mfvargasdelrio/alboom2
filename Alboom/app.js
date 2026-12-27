@@ -55,6 +55,7 @@ import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJ
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
 import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtRelative, formatBytes, formatRadiusKm } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
+import { splitHomeAlbums } from './src/utils/homeAlbums';
 import { dbToAlbum, normalizeRole, roleCanUpload, roleIsEditor } from './src/utils/album';
 import { getAssetKey } from './src/utils/autoUploadDecision';
 import { WHEN_OPTIONS, defaultsFor, rangeFor, stepRadius } from './src/utils/albumDefaults';
@@ -1937,7 +1938,7 @@ function AlbumCardAnimated({ album, navigation }) {
 
 // Album card compacto para el rail horizontal de Home
 // Diseño: cuadrado con cover + name (Newsreader) + meta debajo
-function AlbumCardRail({ album, navigation }) {
+function AlbumCardRail({ album, dateText, navigation }) {
   const C = useC();
   const styles = useStyles();
   const scaleAnim = React.useRef(new Animated.Value(1)).current;
@@ -1945,12 +1946,6 @@ function AlbumCardRail({ album, navigation }) {
   const formatPhotoCount = () => {
     if (album.photos === 0) return 'Sin fotos aún';
     return `${album.photos} foto${album.photos !== 1 ? 's' : ''}`;
-  };
-
-  const isLive = () => {
-    if (!album.dateFilter || !album.startDate || !album.endDate) return false;
-    const now = new Date();
-    return now >= new Date(album.startDate) && now <= new Date(album.endDate);
   };
 
   // Gradiente de placeholder cuando no hay cover (basado en emoji/nombre)
@@ -1981,17 +1976,11 @@ function AlbumCardRail({ album, navigation }) {
               <Text style={{fontSize: 48, opacity: 0.9}}>{album.emoji}</Text>
             </View>
           )}
-          {/* Badge EN VIVO si está activo */}
-          {isLive() && (
-            <View style={styles.railBadgeLive}>
-              <View style={styles.railBadgeDot} />
-              <Text style={styles.railBadgeText}>EN VIVO</Text>
-            </View>
-          )}
         </View>
         {/* BODY: name + meta */}
         <View style={styles.railBody}>
           <Text style={styles.railName} numberOfLines={1}>{album.name}</Text>
+          {dateText && <Text style={styles.railMeta} numberOfLines={1}>{dateText}</Text>}
           <Text style={styles.railMeta} numberOfLines={1}>{formatPhotoCount()}</Text>
         </View>
       </Animated.View>
@@ -2188,21 +2177,28 @@ function HomeScreen({ navigation }) {
           }} />
         </View>
       </View>
-
-      {/* ── Sección "Tus álbumes" + link "Ver todos" (solo si > 6) ── */}
-      <View style={styles.sectionTitleRow}>
-        <Text style={styles.sectionTitleV2}>Tus álbumes</Text>
-        {albums.length > 6 && (
-          <TouchableOpacity onPress={() => navigation.navigate('Buscar')}>
-            <Text style={styles.sectionLink}>Ver todos →</Text>
-          </TouchableOpacity>
-        )}
-      </View>
     </Animated.View>
   );
 
   const lockedCount = albums.filter(a => a.isLocked).length;
   const visibleAlbums = unlocked ? albums : albums.filter(a => !a.isLocked);
+  // Primero lo que sigue abierto; lo terminado, más abajo
+  const { active, finished } = splitHomeAlbums(visibleAlbums, new Date());
+  const renderRail = (title, items, style) => items.length > 0 && (
+    <View style={style}>
+      <View style={styles.sectionTitleRow}>
+        <Text style={styles.sectionTitleV2}>{title}</Text>
+      </View>
+      <FlatList
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        data={items}
+        keyExtractor={({ album }) => album.id}
+        renderItem={({ item }) => <AlbumCardRail album={item.album} dateText={item.dateText} navigation={navigation} />}
+        contentContainerStyle={{paddingHorizontal: 20, gap: 12, paddingBottom: 12}}
+      />
+    </View>
+  );
 
   return (
     <View style={{ flex: 1 }}>
@@ -2219,8 +2215,12 @@ function HomeScreen({ navigation }) {
         />
       }>
       <HomeHeader />
-      {/* ── Rail horizontal de álbumes ── */}
+      {/* ── Álbumes: los que siguen abiertos y, debajo, los terminados ── */}
       {albums.length === 0 ? (
+        <>
+        <View style={styles.sectionTitleRow}>
+          <Text style={styles.sectionTitleV2}>Tus álbumes</Text>
+        </View>
         <Animated.View style={{opacity: fadeAnim, marginHorizontal: 20, backgroundColor: C.surface2, borderRadius: 18, padding: 32, alignItems: 'center', marginBottom: 12}}>
           <Text style={{fontSize: 32, marginBottom: 10}}>📸</Text>
           <Text style={{fontSize: 16, fontFamily: F.display, color: C.text, marginBottom: 6}}>Aún no tienes álbumes</Text>
@@ -2228,15 +2228,12 @@ function HomeScreen({ navigation }) {
             Crea tu primer álbum y empieza a capturar momentos automáticamente
           </Text>
         </Animated.View>
+        </>
       ) : (
-        <FlatList
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          data={visibleAlbums.slice(0, 6)}
-          keyExtractor={(a) => a.id}
-          renderItem={({item}) => <AlbumCardRail album={item} navigation={navigation} />}
-          contentContainerStyle={{paddingHorizontal: 20, gap: 12, paddingBottom: 12}}
-        />
+        <>
+          {renderRail(finished.length > 0 ? 'Activos' : 'Tus álbumes', active)}
+          {renderRail('Terminados', finished, active.length > 0 && {marginTop: 24})}
+        </>
       )}
 
       {/* ── Carpeta privada: card para desbloquear / bloquear ── */}
@@ -10134,11 +10131,6 @@ function makeStyles(C) {
     color: C.text,
     letterSpacing: -0.2,
   },
-  sectionLink: {
-    fontSize: 13,
-    fontFamily: F.medium,
-    color: C.brand,
-  },
 
   // ── Album card rail (horizontal scroll) ──────────────────────────────────────
   railCard: {
@@ -10153,30 +10145,6 @@ function makeStyles(C) {
     overflow: 'hidden',
     position: 'relative',
     ...shadow.md,
-  },
-  railBadgeLive: {
-    position: 'absolute',
-    top: 10,
-    left: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: C.brand,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 9999,
-  },
-  railBadgeDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-    backgroundColor: 'white',
-  },
-  railBadgeText: {
-    fontSize: 9,
-    fontFamily: F.bold,
-    color: 'white',
-    letterSpacing: 0.8,
   },
   railBody: {
     paddingTop: 10,

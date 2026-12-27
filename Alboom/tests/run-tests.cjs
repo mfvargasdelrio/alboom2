@@ -6,3 +6,4 @@ require('./unit/camera-media.test.cjs');
 require('./unit/web.test.cjs');
 require('./unit/auto-upload.test.cjs');
 require('./unit/album-defaults.test.cjs');
+require('./unit/home-albums.test.cjs');
