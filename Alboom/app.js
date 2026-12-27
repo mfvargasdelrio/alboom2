@@ -2538,6 +2538,7 @@ function AlbumDetailScreen({ route, navigation }) {
   // Ref siempre actualizada para evitar stale closure en callbacks de Supabase Realtime
   const uploaderMapRef = React.useRef({});
   const [showSlideshow, setShowSlideshow] = React.useState(false);
+  const [showMenu, setShowMenu] = React.useState(false); // opciones del álbum
   const [page, setPage] = React.useState(0);
   const [loadingMore, setLoadingMore] = React.useState(false);
   const [hasMore, setHasMore] = React.useState(false);
@@ -3194,7 +3195,8 @@ function AlbumDetailScreen({ route, navigation }) {
       const { data, error } = await queryAlbumPhotosPage(album.id, from);
       if (!error && data) {
         const signed = await withSignedPhotoUrls(data);
-        setPhotos(prev => [...prev, ...signed]);
+        // Si entraron fotos nuevas mientras tanto, las páginas se corren: no repetir
+        setPhotos(prev => { const seen = new Set(prev.map(p => p.id)); return [...prev, ...signed.filter(p => !seen.has(p.id))]; });
         setPage(prev => prev + 1);
         setHasMore(data.length === PAGE_SIZE);
         await mergeUploaderProfiles(signed);
@@ -3417,8 +3419,44 @@ function AlbumDetailScreen({ route, navigation }) {
         </View>
       </View>
 
+      {/* Lo que más se usa, siempre a mano */}
+      <View style={{flexDirection: 'row', gap: 8, paddingHorizontal: 20, marginTop: 14}}>
+        {canUpload && (
+          <TouchableOpacity
+            style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginTop: 0, marginBottom: 0, padding: 0, height: 48, justifyContent: 'center'}]}
+            onPress={() => navigation.navigate('Subir', { albumId: album.id })}>
+            <Text style={styles.btnText}>Subir fotos</Text>
+          </TouchableOpacity>
+        )}
+        {canUpload && !isAlbumClosed && (
+          <TouchableOpacity
+            style={[styles.btnGhost, {marginHorizontal: 0, marginTop: 0, marginBottom: 0, padding: 0, width: 52, height: 48, justifyContent: 'center'}]}
+            onPress={takePhotoAndUpload}
+            disabled={takingPhoto}
+            accessibilityLabel="Tomar foto con cámara">
+            {takingPhoto ? <ActivityIndicator size="small" color={C.brand} /> : <CameraIcon color={C.textSoft} size={22} />}
+          </TouchableOpacity>
+        )}
+        <TouchableOpacity
+          style={[styles.btnGhost, {marginHorizontal: 0, marginTop: 0, marginBottom: 0, padding: 0, paddingHorizontal: 16, height: 48, justifyContent: 'center', flex: canUpload ? undefined : 1}]}
+          onPress={() => setShowMenu(true)}>
+          <Text style={styles.btnGhostText}>Opciones</Text>
+        </TouchableOpacity>
+      </View>
+      {canUpload && (
+        <View style={{flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, marginTop: 14}}>
+          <View style={{flex: 1}}>
+            <Text style={{fontSize: 14, fontFamily: F.semibold, color: C.text}}>Subida automática</Text>
+            <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginTop: 1}}>
+              {autoUpload ? 'Tus fotos tomadas en la zona se suben solas' : 'Apagada: tú eliges qué subir'}
+            </Text>
+          </View>
+          <AppToggle value={autoUpload} onPress={() => toggleAutoUpload(!autoUpload)} accessibilityLabel="Activar subida automática" />
+        </View>
+      )}
+
       {/* Acciones secundarias (fuera del hero) */}
-      <View style={styles.albumActionsRow}>
+      <View style={[styles.albumActionsRow, {marginTop: 14}]}>
         <TouchableOpacity onPress={() => navigation.navigate('AlbumStats', {album})} style={styles.albumActionChip}>
           <Text style={styles.albumActionChipText}>Ver estadísticas →</Text>
         </TouchableOpacity>
@@ -3559,8 +3597,13 @@ function AlbumDetailScreen({ route, navigation }) {
   ), [album, photoCount, collaborators, C, isAlbumClosed, daysRemaining, photos.length, loadingPhotos,
       isInDateRange, formatDateRange, searchQuery, rtBanner, selectionMode, selectedPhotos.size,
       batchDownloading, batchDeleting, batchMoving, currentUserId, uploadPaused, autoUpload,
-      viewMode, setViewMode, isUserInZone, canDownload, myRole]); // eslint-disable-line
+      viewMode, setViewMode, isUserInZone, canDownload, myRole, canUpload, takingPhoto, quickCapture]); // eslint-disable-line
 
+  // Las opciones se abren encima; al ir a otra pantalla primero se cierran.
+  const openFromMenu = (screen) => { setShowMenu(false); navigation.navigate(screen, { album }); };
+
+  // Al final de las fotos solo va el avance de la carga: cualquier botón aquí se aleja
+  // cada vez que entra una página nueva.
   const AlbumFooter = (
     <View>
       {/* Footer de paginación */}
@@ -3582,128 +3625,6 @@ function AlbumDetailScreen({ route, navigation }) {
         </View>
       )}
 
-      {/* Colaboradores */}
-      <Text style={styles.sectionTitle}>Colaboradores</Text>
-      <View style={styles.collaboratorsRow}>
-        {fullCollaborators.map((c) => (
-          <TouchableOpacity
-            key={c.userId}
-            onLongPress={() => currentUserId === album.ownerId && removeCollaborator(c)}
-            delayLongPress={500}
-            accessibilityLabel={`Colaborador ${c.name}${currentUserId === album.ownerId ? ' — mantén presionado para quitar' : ''}`}>
-            {c.avatar_url ? (
-              <Image source={{uri: c.avatar_url}} style={[styles.avatar, {backgroundColor: C.surface2}]} />
-            ) : (
-              <View style={styles.avatar}><Text style={styles.avatarText}>{c.initials}</Text></View>
-            )}
-          </TouchableOpacity>
-        ))}
-        {(album.allowCollabInvites || currentUserId === album.ownerId) && (
-          <TouchableOpacity style={[styles.avatar, styles.avatarAdd]} onPress={() => navigation.navigate('Invite', { album })}>
-            <Text style={styles.avatarAddText}>+</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-      {currentUserId === album.ownerId && fullCollaborators.length > 0 && (
-        <Text style={{fontSize: 11, color: C.textFaint, paddingHorizontal: 22, marginTop: -12, marginBottom: 16, fontFamily: F.regular}}>
-          Mantén presionado un avatar para quitarlo del álbum
-        </Text>
-      )}
-
-      {/* Controles del álbum — solo para quien puede subir */}
-      {canUpload && (
-      <View style={[styles.configBlock, {marginHorizontal: 20, marginBottom: 12}]}>
-        {currentUserId === album.ownerId && (
-          <View style={styles.configRow}>
-            <View style={{flex:1}}>
-              <Text style={[styles.configLabel, {fontSize: 14}]}>Álbum activo</Text>
-              <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
-                {isActive ? 'Aceptando fotos de todos' : 'Pausado — nadie puede subir fotos'}
-              </Text>
-            </View>
-            <AppToggle value={isActive} onPress={() => toggleAlbumActive(!isActive)} accessibilityLabel="Activar álbum" />
-          </View>
-        )}
-        {currentUserId && currentUserId !== album.ownerId && (
-          <View style={styles.configRow}>
-            <View style={{flex:1}}>
-              <Text style={[styles.configLabel, {fontSize: 14}]}>Mis subidas</Text>
-              <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
-                {uploadPaused ? 'Pausadas — no subirás fotos a este álbum' : 'Activas'}
-              </Text>
-            </View>
-            <AppToggle value={!uploadPaused} onPress={() => toggleMyUploadPaused(!uploadPaused)} accessibilityLabel="Activar subida de fotos" />
-          </View>
-        )}
-        <View style={styles.configRow}>
-          <View style={{flex:1}}>
-            <Text style={[styles.configLabel, {fontSize: 14}]}>Subida automática</Text>
-            <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
-              {autoUpload ? 'Tus fotos tomadas en la zona se suben solas' : 'Apagada — tú eliges qué subir'}
-            </Text>
-          </View>
-          <AppToggle value={autoUpload} onPress={() => toggleAutoUpload(!autoUpload)} accessibilityLabel="Activar subida automática" />
-        </View>
-        <View style={[styles.configRow, {borderBottomWidth: 0}]}>
-          <View style={{flex:1}}>
-            <Text style={[styles.configLabel, {fontSize: 14}]}>Captura rápida</Text>
-            <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
-              {quickCapture
-                ? 'La cámara se reabre sola y cada foto sube al instante'
-                : 'Desactivado — la cámara toma una foto a la vez'}
-            </Text>
-          </View>
-          <AppToggle value={quickCapture} onPress={() => toggleQuickCapture(!quickCapture)} accessibilityLabel="Activar captura rápida" />
-        </View>
-      </View>
-      )}
-
-      {/* Acciones principales */}
-      <View style={styles.actionRow}>
-        <TouchableOpacity style={styles.btnGhost} onPress={() => navigation.navigate('ShareAlbum', {album})}>
-          <Text style={styles.btnGhostText}>Compartir link</Text>
-        </TouchableOpacity>
-        {!canUpload ? null : !isAlbumClosed ? (
-          <TouchableOpacity style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginLeft: 8}]} onPress={() => navigation.navigate('Subir', { albumId: album.id })}>
-            <Text style={styles.btnText}>⬆ Subir fotos</Text>
-          </TouchableOpacity>
-        ) : (
-          <View style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginLeft: 8, backgroundColor: C.neutralBorder, opacity: 0.7}]}>
-            <Text style={styles.btnText}>🔒 Álbum cerrado</Text>
-          </View>
-        )}
-      </View>
-
-      {/* Acciones secundarias: cámara + descarga completa */}
-      {(((!isAlbumClosed && canUpload)) || (photos.length > 0 && canDownload)) && (
-      <View style={[styles.actionRow, { marginTop: 0, marginBottom: 12 }]}>
-        {!isAlbumClosed && canUpload && (
-          <TouchableOpacity
-            style={[styles.btnGhost, { flex: 1, marginHorizontal: 0, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }]}
-            onPress={takePhotoAndUpload}
-            disabled={takingPhoto}
-            accessibilityLabel="Tomar foto con cámara">
-            <Text style={styles.btnGhostText}>{takingPhoto ? '⏳' : (quickCapture ? '📷 Captura rápida' : '📷 Cámara')}</Text>
-          </TouchableOpacity>
-        )}
-        {photos.length > 0 && canDownload && (
-          <TouchableOpacity
-            style={[styles.btnGhost, { flex: 1, marginHorizontal: 0, marginLeft: (isAlbumClosed || !canUpload) ? 0 : 8, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 }]}
-            onPress={downloadAllPhotos}
-            disabled={downloadingAll}
-            accessibilityLabel="Descargar todas las fotos">
-            <Text style={styles.btnGhostText}>{downloadingAll ? '⏳ Descargando...' : '⬇ Descargar todo'}</Text>
-          </TouchableOpacity>
-        )}
-      </View>
-      )}
-
-      {/* Eliminar álbum */}
-      {currentUserId === album.ownerId && (
-        <TouchableOpacity style={[styles.btnGhost, {marginHorizontal: 20, marginBottom: 32, borderColor: C.error}]} onPress={deleteAlbum} disabled={deleting} accessibilityLabel="Eliminar álbum">
-          <Text style={[styles.btnGhostText, {color: C.error}]}>{deleting ? 'Eliminando...' : '🗑 Eliminar álbum'}</Text>
-        </TouchableOpacity>
-      )}
     </View>
   );
 
@@ -3722,15 +3643,15 @@ function AlbumDetailScreen({ route, navigation }) {
         keyExtractor={(item) => item.id || item.id}
         renderItem={renderPhotoItem}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="transparent" colors={['transparent']} progressBackgroundColor="transparent" />}
-        onEndReached={viewMode === 'grid' ? loadMorePhotos : undefined}
-        onEndReachedThreshold={0.4}
+        onEndReached={loadMorePhotos}
+        onEndReachedThreshold={2} // dos pantallas antes de llegar al final
         windowSize={viewMode === 'grid' ? 7 : 5}
         maxToRenderPerBatch={viewMode === 'grid' ? 12 : 4}
         initialNumToRender={viewMode === 'grid' ? 24 : 7}
         updateCellsBatchingPeriod={60}
         removeClippedSubviews={true}
         getItemLayout={viewMode === 'grid'
-          ? (data, index) => ({ length: GRID_ROW_H, offset: GRID_ROW_H * Math.floor(index / 3), index })
+          ? (data, index) => ({ length: GRID_ROW_H, offset: GRID_ROW_H * index, index }) // index es la fila, no la foto
           : (timelineLayout
               ? (data, index) => {
                   const l = timelineLayout[index];
@@ -3756,6 +3677,107 @@ function AlbumDetailScreen({ route, navigation }) {
           ) : null
         }
       />
+
+      {/* Opciones del álbum */}
+      <Modal visible={showMenu} transparent animationType="slide" onRequestClose={() => setShowMenu(false)}>
+        <View style={{flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end'}}>
+          <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={() => setShowMenu(false)} accessibilityLabel="Cerrar opciones" />
+          <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '85%'}}>
+            <View style={{flexDirection: 'row', alignItems: 'center', paddingLeft: 20, paddingRight: 8, paddingTop: 10}}>
+              <Text style={[T.h3, {flex: 1, color: C.text}]}>Opciones del álbum</Text>
+              <TouchableOpacity onPress={() => setShowMenu(false)} accessibilityLabel="Cerrar" style={{width: 48, height: 48, alignItems: 'center', justifyContent: 'center'}}>
+                <Text style={{fontSize: 18, color: C.textFaint}}>✕</Text>
+              </TouchableOpacity>
+            </View>
+            <ScrollView contentContainerStyle={{paddingTop: 8, paddingBottom: insets.bottom + 24}}>
+            {/* Colaboradores */}
+            <Text style={styles.sectionTitle}>Colaboradores</Text>
+            <View style={styles.collaboratorsRow}>
+              {fullCollaborators.map((c) => (
+                <TouchableOpacity
+                  key={c.userId}
+                  onLongPress={() => currentUserId === album.ownerId && removeCollaborator(c)}
+                  delayLongPress={500}
+                  accessibilityLabel={`Colaborador ${c.name}${currentUserId === album.ownerId ? ' — mantén presionado para quitar' : ''}`}>
+                  {c.avatar_url ? (
+                    <Image source={{uri: c.avatar_url}} style={[styles.avatar, {backgroundColor: C.surface2}]} />
+                  ) : (
+                    <View style={styles.avatar}><Text style={styles.avatarText}>{c.initials}</Text></View>
+                  )}
+                </TouchableOpacity>
+              ))}
+              {(album.allowCollabInvites || currentUserId === album.ownerId) && (
+                <TouchableOpacity style={[styles.avatar, styles.avatarAdd]} onPress={() => openFromMenu('Invite')}>
+                  <Text style={styles.avatarAddText}>+</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+            {currentUserId === album.ownerId && fullCollaborators.length > 0 && (
+              <Text style={{fontSize: 11, color: C.textFaint, paddingHorizontal: 22, marginTop: -12, marginBottom: 16, fontFamily: F.regular}}>
+                Mantén presionado un avatar para quitarlo del álbum
+              </Text>
+            )}
+
+            {/* Controles del álbum — solo para quien puede subir */}
+            {canUpload && (
+            <View style={[styles.configBlock, {marginHorizontal: 20, marginBottom: 12}]}>
+              {currentUserId === album.ownerId && (
+                <View style={styles.configRow}>
+                  <View style={{flex:1}}>
+                    <Text style={[styles.configLabel, {fontSize: 14}]}>Álbum activo</Text>
+                    <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
+                      {isActive ? 'Aceptando fotos de todos' : 'Pausado — nadie puede subir fotos'}
+                    </Text>
+                  </View>
+                  <AppToggle value={isActive} onPress={() => toggleAlbumActive(!isActive)} accessibilityLabel="Activar álbum" />
+                </View>
+              )}
+              {currentUserId && currentUserId !== album.ownerId && (
+                <View style={styles.configRow}>
+                  <View style={{flex:1}}>
+                    <Text style={[styles.configLabel, {fontSize: 14}]}>Mis subidas</Text>
+                    <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
+                      {uploadPaused ? 'Pausadas — no subirás fotos a este álbum' : 'Activas'}
+                    </Text>
+                  </View>
+                  <AppToggle value={!uploadPaused} onPress={() => toggleMyUploadPaused(!uploadPaused)} accessibilityLabel="Activar subida de fotos" />
+                </View>
+              )}
+              <View style={[styles.configRow, {borderBottomWidth: 0}]}>
+                <View style={{flex:1}}>
+                  <Text style={[styles.configLabel, {fontSize: 14}]}>Captura rápida</Text>
+                  <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
+                    {quickCapture
+                      ? 'La cámara se reabre sola y cada foto sube al instante'
+                      : 'Desactivado — la cámara toma una foto a la vez'}
+                  </Text>
+                </View>
+                <AppToggle value={quickCapture} onPress={() => toggleQuickCapture(!quickCapture)} accessibilityLabel="Activar captura rápida" />
+              </View>
+            </View>
+            )}
+
+            <View style={{ gap: 10, marginBottom: 12 }}>
+              <TouchableOpacity style={[styles.btnGhost, { marginTop: 0, marginBottom: 0 }]} onPress={() => openFromMenu('ShareAlbum')}>
+                <Text style={styles.btnGhostText}>Compartir álbum</Text>
+              </TouchableOpacity>
+              {photos.length > 0 && canDownload && (
+                <TouchableOpacity style={[styles.btnGhost, { marginTop: 0, marginBottom: 0 }]} onPress={downloadAllPhotos} disabled={downloadingAll} accessibilityLabel="Descargar todas las fotos">
+                  <Text style={styles.btnGhostText}>{downloadingAll ? 'Descargando…' : 'Descargar todo'}</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {/* Eliminar álbum */}
+            {currentUserId === album.ownerId && (
+              <TouchableOpacity style={[styles.btnGhost, {marginTop: 0, marginBottom: 0, borderColor: C.error}]} onPress={deleteAlbum} disabled={deleting} accessibilityLabel="Eliminar álbum">
+                <Text style={[styles.btnGhostText, {color: C.error}]}>{deleting ? 'Eliminando...' : 'Eliminar álbum'}</Text>
+              </TouchableOpacity>
+            )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       {/* Modal: mover fotos a otro álbum */}
       <Modal visible={showMoveModal} transparent animationType="slide">
