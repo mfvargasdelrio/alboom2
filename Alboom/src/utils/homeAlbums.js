@@ -12,10 +12,11 @@ export const albumDates = (album) => (album.dateFilter && album.startDate && alb
   ? { start: albumDateStart(album.startDate), end: albumDateEnd(album.endDate) }
   : null);
 
-// ¿Terminó? Pasó su último día, o su dueño lo pausó. La usan el inicio y el álbum por dentro.
+// ¿Terminó? Solo cuando pasó su último día: pausarlo no lo termina.
+// La usan el inicio y el álbum por dentro.
 export const isAlbumFinished = (album, now = new Date()) => {
   const dates = albumDates(album);
-  return album.isActive === false || (!!dates && now > dates.end);
+  return !!dates && now > dates.end;
 };
 
 const createdAt = (album) => new Date(album.created_at || 0).getTime();
@@ -30,17 +31,15 @@ const dateTextOf = (dates, now) => {
   return (sameMonth ? start.getDate() : dayText(start)) + '–' + dayText(end);
 };
 
-// Devuelve { active, finished }: listas ordenadas de { album, dateText }.
+// Devuelve { active, upcoming, finished }: listas ordenadas de { album, dateText }.
+// Un álbum pausado se queda en su sección y dice "Pausado" en vez de la fecha.
 // dateText es null cuando el álbum no lleva línea de fecha.
 export const splitHomeAlbums = (albums, now = new Date()) => {
   const running = [], upcoming = [], undated = [], finished = [];
   for (const album of albums) {
     const dates = albumDates(album);
-    if (isAlbumFinished(album, now)) {
-      finished.push({ album, dateText: 'Terminó', at: dates ? dates.end.getTime() : createdAt(album) });
-      continue;
-    }
-    const item = { album, dateText: dateTextOf(dates, now), dates };
+    if (isAlbumFinished(album, now)) { finished.push({ album, dateText: 'Terminó', dates }); continue; }
+    const item = { album, dateText: album.isActive === false ? 'Pausado' : dateTextOf(dates, now), dates };
     if (!dates) undated.push(item);
     else if (now >= dates.start) running.push(item);
     else upcoming.push(item);
@@ -48,8 +47,8 @@ export const splitHomeAlbums = (albums, now = new Date()) => {
   running.sort((a, b) => a.dates.end - b.dates.end || newestFirst(a, b));
   upcoming.sort((a, b) => a.dates.start - b.dates.start || newestFirst(a, b));
   undated.sort(newestFirst);
-  finished.sort((a, b) => b.at - a.at || newestFirst(a, b));
+  finished.sort((a, b) => b.dates.end - a.dates.end || newestFirst(a, b));
 
   const clean = ({ album, dateText }) => ({ album, dateText });
-  return { active: [...running, ...upcoming, ...undated].map(clean), finished: finished.map(clean) };
+  return { active: [...running, ...undated].map(clean), upcoming: upcoming.map(clean), finished: finished.map(clean) };
 };

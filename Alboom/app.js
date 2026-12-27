@@ -2179,8 +2179,8 @@ function HomeScreen({ navigation }) {
 
   const lockedCount = albums.filter(a => a.isLocked).length;
   const visibleAlbums = unlocked ? albums : albums.filter(a => !a.isLocked);
-  // Primero lo que sigue abierto; lo terminado, más abajo
-  const { active, finished } = splitHomeAlbums(visibleAlbums, new Date());
+  // Primero lo que está pasando, después lo que viene y al final lo que terminó
+  const { active, upcoming, finished } = splitHomeAlbums(visibleAlbums, new Date());
   const hasMoreFinished = finished.length > HOME_FINISHED_MAX;
   const shownFinished = showAllFinished ? finished : finished.slice(0, HOME_FINISHED_MAX);
   const renderGrid = (title, items, action) => items.length > 0 && (
@@ -2212,7 +2212,7 @@ function HomeScreen({ navigation }) {
         />
       }>
       <HomeHeader />
-      {/* ── Álbumes: los que siguen abiertos y, debajo, los terminados ── */}
+      {/* ── Álbumes: activos, próximos y terminados ── */}
       {albums.length === 0 ? (
         <>
         <View style={styles.sectionTitleRow}>
@@ -2228,7 +2228,8 @@ function HomeScreen({ navigation }) {
         </>
       ) : (
         <>
-          {renderGrid(finished.length > 0 ? 'Activos' : 'Tus álbumes', active)}
+          {renderGrid(upcoming.length > 0 || finished.length > 0 ? 'Activos' : 'Tus álbumes', active)}
+          {renderGrid('Próximos', upcoming)}
           {renderGrid('Terminados', shownFinished, hasMoreFinished && (
             <TouchableOpacity
               accessibilityRole="button"
@@ -2588,7 +2589,7 @@ function AlbumDetailScreen({ route, navigation }) {
   }, [album.dateFilter, album.startDate, album.endDate]);
   // Terminado: se mira, se comenta y se agregan fotos a mano igual que siempre.
   // Misma regla que separa Activos y Terminados en el inicio.
-  const isAlbumClosed = isAlbumFinished({ ...album, isActive });
+  const isAlbumClosed = isAlbumFinished(album);
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -3429,6 +3430,11 @@ function AlbumDetailScreen({ route, navigation }) {
           </View>
         )}
 
+        {!isActive && !isAlbumClosed && (
+          <View style={styles.albumLivePill}>
+            <Text style={styles.albumLivePillText}>Pausado</Text>
+          </View>
+        )}
         {isAlbumClosed && (
           <View style={styles.albumLivePill}>
             <Text style={styles.albumLivePillText}>

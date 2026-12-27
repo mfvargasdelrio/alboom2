@@ -47,8 +47,9 @@ test('término: se corrige si cambian la fecha o el nombre, y se cancela si ya n
   assert.deepEqual(plan([], day(9), [{ identifier: 'otro-aviso', title: 'x', at: 1 }]).cancel, [], 'no toca otros avisos');
 });
 
-test('término: álbum pausado u oculto no programa aviso', () => {
-  assert.deepEqual(plan([album('a', { isActive: false }), album('b', { isLocked: true }), album('c', { endDate: null })], day(9)).schedule, []);
+test('término: un álbum pausado también termina ese día; uno oculto o sin fechas no avisa', () => {
+  assert.equal(plan([album('a', { isActive: false })], day(9)).schedule[0].at, day(11, 10).getTime());
+  assert.deepEqual(plan([album('b', { isLocked: true }), album('c', { endDate: null })], day(9)).schedule, []);
 });
 
 test('término: el álbum por dentro usa la misma regla que el inicio', () => {
@@ -56,7 +57,7 @@ test('término: el álbum por dentro usa la misma regla que el inicio', () => {
   const list = [album('fin'), album('sin-filtro', { dateFilter: false }), album('en-curso', { endDate: day(20).toISOString() }), album('pausado', { isActive: false, endDate: day(20).toISOString() })];
   const finished = Array.from(splitHomeAlbums(list, now).finished, (x) => x.album.id).sort();
   assert.deepEqual(list.filter((a) => isAlbumFinished(a, now)).map((a) => a.id).sort(), finished);
-  assert.deepEqual(finished, ['fin', 'pausado']);
+  assert.deepEqual(finished, ['fin'], 'pausar no termina el álbum');
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
   assert.match(app, /const isAlbumClosed = isAlbumFinished\(/);
   assert.doesNotMatch(app, /Álbum cerrado|ya no acepta fotos|Cierra (en|mañana)|Fecha de cierre/);
