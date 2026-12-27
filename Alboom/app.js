@@ -3265,10 +3265,9 @@ function AlbumDetailScreen({ route, navigation }) {
     return from === to ? from : `${from} — ${to}`;
   };
 
-  const isInDateRange = () => {
-    const now = new Date();
-    return album.startDate && album.endDate && now >= new Date(album.startDate) && now <= new Date(album.endDate);
-  };
+  // Pastilla EN VIVO: ¿una foto sacada ahora entraría por fecha? Misma regla que la subida.
+  const isInDateRange = () => !!(album.dateFilter && album.startDate && album.endDate)
+    && assetPassesDateFilter({ creationTime: Date.now() }, album);
 
   const formatPhotoDate = (iso) => {
     if (!iso) return '';

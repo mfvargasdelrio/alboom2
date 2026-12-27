@@ -85,3 +85,13 @@ test('inicio: ya no usa la pastilla EN VIVO en las tarjetas ni corta a 6', () =>
   assert.doesNotMatch(home, /slice\(0, 6\)/);
   assert.match(home, /splitHomeAlbums\(visibleAlbums/);
 });
+
+test('álbum: la pastilla EN VIVO usa la misma regla de fechas que la subida', () => {
+  const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const source = app.match(/const isInDateRange = (\(\) => [\s\S]*?);\n/)[1];
+  const live = (a, now) => new Function('album', 'assetPassesDateFilter', 'Date', 'return (' + source + ')()')(a, passesDateFilter, { now: () => now.getTime() });
+  const a = album('a', at(9, 18), at(10, 3)); // guardado: 9 ene 18:00 a 10 ene 03:00
+  assert.deepEqual([at(8, 23), at(9, 0), at(10, 23), at(11, 0)].map((now) => live(a, now)), [false, true, true, false]);
+  assert.equal(live(album('b', null, null), at(9)), false, 'sin fechas no hay pastilla, igual que antes');
+  assert.equal(live(album('c', at(9), at(10), { dateFilter: false }), at(9)), false);
+});
