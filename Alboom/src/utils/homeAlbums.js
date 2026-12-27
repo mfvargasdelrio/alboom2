@@ -8,9 +8,15 @@ const month = (date) => MONTHS[date.getMonth()];
 const dayText = (date) => date.getDate() + ' ' + month(date);
 
 // { start, end } en días completos, o null si el álbum no tiene fechas
-const datesOf = (album) => (album.dateFilter && album.startDate && album.endDate
+export const albumDates = (album) => (album.dateFilter && album.startDate && album.endDate
   ? { start: albumDateStart(album.startDate), end: albumDateEnd(album.endDate) }
   : null);
+
+// ¿Terminó? Pasó su último día, o su dueño lo pausó. La usan el inicio y el álbum por dentro.
+export const isAlbumFinished = (album, now = new Date()) => {
+  const dates = albumDates(album);
+  return album.isActive === false || (!!dates && now > dates.end);
+};
 
 const createdAt = (album) => new Date(album.created_at || 0).getTime();
 const newestFirst = (a, b) => createdAt(b.album) - createdAt(a.album);
@@ -29,8 +35,8 @@ const dateTextOf = (dates, now) => {
 export const splitHomeAlbums = (albums, now = new Date()) => {
   const running = [], upcoming = [], undated = [], finished = [];
   for (const album of albums) {
-    const dates = datesOf(album);
-    if (album.isActive === false || (dates && now > dates.end)) {
+    const dates = albumDates(album);
+    if (isAlbumFinished(album, now)) {
       finished.push({ album, dateText: 'Terminó', at: dates ? dates.end.getTime() : createdAt(album) });
       continue;
     }

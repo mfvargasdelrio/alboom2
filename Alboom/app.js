@@ -55,7 +55,8 @@ import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJ
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
 import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtRelative, formatBytes, formatRadiusKm } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
-import { splitHomeAlbums } from './src/utils/homeAlbums';
+import { isAlbumFinished, splitHomeAlbums } from './src/utils/homeAlbums';
+import { syncAlbumEndNotices, clearAlbumEndNotices } from './src/services/albumEndNotices';
 import { useInvite } from './src/services/invites';
 import { dbToAlbum, normalizeRole, roleCanUpload, roleIsEditor } from './src/utils/album';
 import { getAssetKey } from './src/utils/autoUploadDecision';
@@ -2576,16 +2577,18 @@ function AlbumDetailScreen({ route, navigation }) {
 
   // Cuenta regresiva del álbum
   const daysRemaining = React.useMemo(() => {
-    if (!album.endDate) return null;
+    if (!album.dateFilter || !album.startDate || !album.endDate) return null;
     const end = new Date(album.endDate);
     end.setHours(23, 59, 59, 999);
-    // Días de calendario restantes: 0 = último día, 1 = cierra mañana
+    // Días de calendario restantes: 0 = último día, 1 = termina mañana
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const diff = Math.floor((end - today) / (1000 * 60 * 60 * 24));
     return diff;
-  }, [album.endDate]);
-  const isAlbumClosed = daysRemaining !== null && daysRemaining < 0;
+  }, [album.dateFilter, album.startDate, album.endDate]);
+  // Terminado: se mira, se comenta y se agregan fotos a mano igual que siempre.
+  // Misma regla que separa Activos y Terminados en el inicio.
+  const isAlbumClosed = isAlbumFinished({ ...album, isActive });
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -2946,7 +2949,7 @@ function AlbumDetailScreen({ route, navigation }) {
 
   const takePhotoAndUpload = async () => {
     if (isAlbumClosed) {
-      Alert.alert('Álbum cerrado', 'Este álbum ya no acepta fotos nuevas.');
+      Alert.alert('Este álbum terminó', 'Para agregar fotos que ya tomaste, usa "Subir fotos".');
       return;
     }
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
@@ -3066,6 +3069,7 @@ function AlbumDetailScreen({ route, navigation }) {
       await loadFullCollaborators();
     })();
     getAutoUploadState(album.id).then(setAutoUploadState).catch(() => {});
+    syncAlbumEndNotices(); // recién creado o recién unido: deja programado su aviso
 
     // ── Real-time: detectar fotos nuevas de otros colaboradores ──────────────
     const channel = supabase
@@ -3425,6 +3429,14 @@ function AlbumDetailScreen({ route, navigation }) {
           </View>
         )}
 
+        {isAlbumClosed && (
+          <View style={styles.albumLivePill}>
+            <Text style={styles.albumLivePillText}>
+              Terminó{photoCount > 0 ? ` · ${photoCount} foto${photoCount !== 1 ? 's' : ''}` : ''}
+            </Text>
+          </View>
+        )}
+
         {/* Title block */}
         <View style={styles.albumTitleBlock}>
           <Text style={styles.albumDayLabel}>{getDayLabel()}</Text>
@@ -3460,21 +3472,20 @@ function AlbumDetailScreen({ route, navigation }) {
           <Text style={styles.btnGhostText}>Opciones</Text>
         </TouchableOpacity>
       </View>
-      {canUpload && (
+      {/* Terminado: sin interruptor, pero no se apaga; lo tomado a tiempo igual se sube */}
+      {canUpload && (!isAlbumClosed || uploadStatus) && (
         <View style={{flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, marginTop: 14}}>
           <View style={{flex: 1}}>
             <Text style={{fontSize: 14, fontFamily: F.semibold, color: C.text}}>Subida automática</Text>
             {/* Mientras se revisa queda el espacio, para que nada salte */}
-            {(uploadStatus || !isAlbumClosed) && (
-              <Text
-                style={{fontSize: 12, color: uploadStatus?.toSettings ? C.brand : C.textFaint, fontFamily: F.regular, marginTop: 1}}
-                accessibilityRole={uploadStatus?.toSettings ? 'link' : 'text'}
-                onPress={uploadStatus?.toSettings ? () => Linking.openSettings() : undefined}>
-                {uploadStatus?.text || ' '}
-              </Text>
-            )}
+            <Text
+              style={{fontSize: 12, color: uploadStatus?.toSettings ? C.brand : C.textFaint, fontFamily: F.regular, marginTop: 1}}
+              accessibilityRole={uploadStatus?.toSettings ? 'link' : 'text'}
+              onPress={uploadStatus?.toSettings ? () => Linking.openSettings() : undefined}>
+              {uploadStatus?.text || ' '}
+            </Text>
           </View>
-          <AppToggle value={autoUpload} onPress={() => toggleAutoUpload(!autoUpload)} accessibilityLabel="Activar subida automática" />
+          {!isAlbumClosed && <AppToggle value={autoUpload} onPress={() => toggleAutoUpload(!autoUpload)} accessibilityLabel="Activar subida automática" />}
         </View>
       )}
 
@@ -3501,27 +3512,15 @@ function AlbumDetailScreen({ route, navigation }) {
         )}
       </View>
 
-      {/* Banner álbum cerrado */}
-      {isAlbumClosed && (
-        <View style={{ marginHorizontal: 20, marginBottom: 12, backgroundColor: C.neutral, borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: C.neutralBorder }}>
-          <Text style={{ fontSize: 22 }}>🔒</Text>
-          <View style={{ flex: 1 }}>
-            <Text style={{ fontSize: 14, fontFamily: F.semibold, color: '#374151' }}>Álbum cerrado</Text>
-            <Text style={{ fontSize: 12, color: '#6B7280', fontFamily: F.regular, marginTop: 2 }}>
-              Cerró el {new Date(album.endDate).toLocaleDateString('es-CL', { day: 'numeric', month: 'long', year: 'numeric' })}. Las fotos siguen disponibles.
-            </Text>
-          </View>
-        </View>
-      )}
       {!isAlbumClosed && daysRemaining !== null && daysRemaining <= 7 && daysRemaining >= 0 && (
         <View style={{ marginHorizontal: 20, marginBottom: 12, backgroundColor: daysRemaining <= 1 ? '#FEF2F2' : '#FFFBEB', borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: daysRemaining <= 1 ? '#FCA5A5' : '#FDE68A' }}>
           <Text style={{ fontSize: 22 }}>{daysRemaining <= 1 ? '🚨' : '⏳'}</Text>
           <View style={{ flex: 1 }}>
             <Text style={{ fontSize: 14, fontFamily: F.semibold, color: daysRemaining <= 1 ? '#DC2626' : '#92400E' }}>
-              {daysRemaining === 0 ? '¡Último día!' : daysRemaining === 1 ? 'Cierra mañana' : `Cierra en ${daysRemaining} días`}
+              {daysRemaining === 0 ? '¡Último día!' : daysRemaining === 1 ? 'Termina mañana' : `Termina en ${daysRemaining} días`}
             </Text>
             <Text style={{ fontSize: 12, color: daysRemaining <= 1 ? '#B91C1C' : '#78350F', fontFamily: F.regular, marginTop: 2 }}>
-              Fecha de cierre: {new Date(album.endDate).toLocaleDateString('es-CL', { day: 'numeric', month: 'long' })}
+              Último día: {new Date(album.endDate).toLocaleDateString('es-CL', { day: 'numeric', month: 'long' })}
             </Text>
           </View>
         </View>
@@ -9840,6 +9839,7 @@ function App() {
       if (nextState === 'active') {
         checkWeeklySummary();
         runAutoUpload(); // sin preguntar; avisa solo si subió algo
+        syncAlbumEndNotices();
       } else {
         // App a segundo plano/inactiva → re-bloquear los álbumes privados.
         AlbumLock.set(false);
@@ -9849,6 +9849,7 @@ function App() {
     checkWeeklySummary();
     removeLegacyPending();
     runAutoUpload();
+    syncAlbumEndNotices();
 
     // Al abrir la app: si la ubicación está apagada o sin permiso, pedir activarla
     // (las fotos solo se suben si tienen GPS). Solo una vez por arranque.
@@ -9986,6 +9987,7 @@ function App() {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
+        clearAlbumEndNotices();
         navigationRef.current?.reset({ index: 0, routes: [{ name: 'Login' }] });
       } else if (event === 'SIGNED_IN') {
         registerForPushNotifications().then(token => savePushToken(token));

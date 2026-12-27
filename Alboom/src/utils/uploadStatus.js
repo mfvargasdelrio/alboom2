@@ -13,7 +13,7 @@ const line = (text, toSettings = false) => ({ text, toSettings });
 // ended, pending: el álbum terminó, y si quedan fotos por subir desde este teléfono
 // Devuelve { text, toSettings }, o null si no hay nada que mostrar.
 export const uploadStatusLine = ({ enabled, paused, albumOn, profileOn, allPhotos, always, offline, ended, pending }) => {
-  if (ended && !pending) return null;
+  if (ended && (!pending || enabled === false)) return null;
   if (paused) return line('Pausada');
   if (!albumOn) return line('Subida apagada en este álbum');
   if (!profileOn) return line('Subida apagada en tu Perfil');

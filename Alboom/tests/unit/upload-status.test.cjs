@@ -39,6 +39,7 @@ test('estado de subida: apagada por mí no reclama permisos; sin saberlo no afir
 test('estado de subida: álbum terminado, solo si quedan fotos por subir', () => {
   assert.equal(text({ ended: true }), null);
   assert.equal(text({ ended: true, allPhotos: false }), null);
+  assert.equal(text({ ended: true, pending: true, enabled: false }), null);
   assert.equal(text({ ended: true, pending: true }), 'Tus fotos se suben solas');
   assert.equal(text({ ended: true, pending: true, allPhotos: false }), 'Falta permiso de fotos');
 });
