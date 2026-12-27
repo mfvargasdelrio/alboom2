@@ -1,0 +1,6 @@
+# Netlify / Cloudflare Pages: Apple y Google exigen JSON servido como
+# application/json (el archivo de Apple no tiene extensión).
+/.well-known/apple-app-site-association
+  Content-Type: application/json
+/.well-known/assetlinks.json
+  Content-Type: application/json

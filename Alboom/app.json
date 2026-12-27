@@ -1,0 +1,122 @@
+{
+  "expo": {
+    "name": "alboom",
+    "slug": "alubum4",
+    "version": "1.2.0",
+    "scheme": ["alboom", "alubum"],
+    "platforms": ["android", "ios"],
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/alboom-icon-1024-square.png",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#D4537E"
+    },
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "bundleIdentifier": "app.alboom",
+      "icon": "./assets/alboom-icon-1024-square.png",
+      "supportsTablet": true,
+      "associatedDomains": ["applinks:alboom.pages.dev"],
+      "buildNumber": "1",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSPhotoLibraryUsageDescription": "alboom necesita acceso a tus fotos para subirlas a tus álbumes compartidos.",
+        "NSPhotoLibraryAddUsageDescription": "alboom necesita permiso para guardar fotos descargadas en tu galería.",
+        "NSCameraUsageDescription": "alboom usa la cámara para tomar fotos directamente desde la app.",
+        "NSLocationWhenInUseUsageDescription": "alboom usa tu ubicación para sugerir el álbum correcto cuando estás en la zona de un evento.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "alboom usa tu ubicación en segundo plano para subir automáticamente las fotos del evento cuando sales de la zona del álbum.",
+        "NSContactsUsageDescription": "alboom puede mostrarte qué de tus contactos ya usan la app, para invitarlos a tus álbumes.",
+        "UIBackgroundModes": ["location"]
+      }
+    },
+    "android": {
+      "package": "app.alboom",
+      "versionCode": 1,
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            { "scheme": "https", "host": "alboom.pages.dev", "pathPrefix": "/join/" },
+            { "scheme": "https", "host": "alboom.pages.dev", "pathPrefix": "/photo/" }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/ic_launcher_foreground.png",
+        "backgroundColor": "#D4537E",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "config": {
+        "googleMaps": {
+          "apiKey": "AIzaSyAbgNH4caMN1Zmz6auAW6jcWbD-UibduBw"
+        }
+      },
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "READ_MEDIA_IMAGES",
+        "READ_MEDIA_VIDEO",
+        "READ_CONTACTS",
+        "ACCESS_MEDIA_LOCATION"
+      ],
+      "blockedPermissions": [
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE"
+      ]
+    },
+    "extra": {
+      "eas": {
+        "projectId": "44353b6b-68c5-4521-8e82-5f0a760ceaa5"
+      }
+    },
+    "plugins": [
+      "expo-font",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#D4537E",
+          "sounds": []
+        }
+      ],
+      "@react-native-community/datetimepicker",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "alboom necesita acceso a tus fotos para subirlas a tus álbumes compartidos.",
+          "cameraPermission": "alboom usa la cámara para tomar fotos directamente desde la app."
+        }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "alboom usa tu ubicación para sugerir el álbum correcto cuando estás en la zona de un evento.",
+          "locationAlwaysAndWhenInUsePermission": "alboom usa tu ubicación en segundo plano para subir automáticamente las fotos del evento cuando sales de la zona del álbum.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "alboom necesita acceso a tus fotos para subirlas a tus álbumes.",
+          "savePhotosPermission": "alboom necesita permiso para guardar fotos descargadas en tu galería.",
+          "isAccessMediaLocationEnabled": true
+        }
+      ],
+      [
+        "expo-contacts",
+        {
+          "contactsPermission": "alboom puede mostrarte qué de tus contactos ya usan la app para invitarlos a tus álbumes."
+        }
+      ]
+    ]
+  }
+}

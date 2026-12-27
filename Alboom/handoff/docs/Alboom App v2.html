@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>alboom — App v2</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; padding: 0; background: #e8e4dd; font-family: 'Geist', system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  ::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+<script type="text/babel" src="design-canvas.jsx"></script>
+<script type="text/babel" src="screens/icons.jsx"></script>
+<script type="text/babel" src="screens/nav.jsx"></script>
+<script type="text/babel" src="screens/v2.jsx"></script>
+
+<script type="text/babel">
+const { useState } = React;
+
+// Phone wrapper — minimal Android-ish frame (just bezel + nav pill area)
+// Keeps the OS chrome OUT so the design system shines; status bar is rendered inside each screen.
+function Phone({ children, activeTab = 'home', width = 390, height = 844 }) {
+  return (
+    <div style={{
+      width, height, borderRadius: 52, overflow: 'hidden',
+      background: '#f0eeea',
+      border: '10px solid #1a1614',
+      boxShadow: '0 40px 80px -20px rgba(58,32,42,0.35), 0 12px 24px -8px rgba(0,0,0,0.18)',
+      position: 'relative',
+    }}>
+      <div style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }}>
+        {children}
+      </div>
+      {/* Nav B overlay, fixed inside frame */}
+      <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, pointerEvents: 'none' }}>
+        <NavEdge active={activeTab} />
+      </div>
+      {/* Android gesture pill */}
+      <div style={{
+        position: 'absolute', bottom: 8, left: '50%', transform: 'translateX(-50%)',
+        width: 120, height: 4, borderRadius: 2, background: 'rgba(26,22,20,0.35)',
+      }} />
+    </div>
+  );
+}
+
+function SectionIntro({ kicker, title, body }) {
+  return (
+    <div style={{ padding: '28px 32px', background: 'white', borderRadius: 22, width: 420, height: 240 }}>
+      <div style={{ fontFamily: 'Geist', fontSize: 11, color: '#d4537e', fontWeight: 700, letterSpacing: 1.2, textTransform: 'uppercase' }}>{kicker}</div>
+      <div style={{ fontFamily: '"Newsreader", serif', fontSize: 38, color: '#1a1614', letterSpacing: -0.8, lineHeight: 1.05, marginTop: 12 }}>{title}</div>
+      <div style={{ fontFamily: 'Geist', fontSize: 13, color: '#5a514c', lineHeight: 1.55, marginTop: 14 }}>{body}</div>
+    </div>
+  );
+}
+
+function App() {
+  return (
+    <DesignCanvas>
+      <DCSection id="intro" title="Fase 2 — Pantallas core" subtitle="Nav B (edge) · Newsreader display · Geist UI · Android-first cross-platform">
+        <DCArtboard id="brief" label="Resumen" width={420} height={240}>
+          <SectionIntro
+            kicker="Fase 2 · 4 pantallas"
+            title="Home, Álbum, Foto, Perfil"
+            body="Las 4 pantallas más vistas del producto rediseñadas con el lenguaje del Redesign. Las restantes (Login, Onboarding, Avisos, Settings, Album activo) vienen en Fase 3."
+          />
+        </DCArtboard>
+      </DCSection>
+
+      <DCSection id="screens" title="Pantallas v2" subtitle="alboom · 390×844 · Nav B activa">
+        <DCArtboard id="home" label="01 · Inicio" width={390} height={844}>
+          <Phone activeTab="home"><HomeV2 /></Phone>
+        </DCArtboard>
+        <DCArtboard id="album" label="02 · Detalle de álbum" width={390} height={844}>
+          <Phone activeTab="home"><AlbumV2 /></Phone>
+        </DCArtboard>
+        <DCArtboard id="photo" label="03 · Detalle de foto" width={390} height={844}>
+          <Phone activeTab="home"><PhotoV2 /></Phone>
+        </DCArtboard>
+        <DCArtboard id="profile" label="04 · Perfil + Paywall" width={390} height={844}>
+          <Phone activeTab="profile"><ProfileV2 /></Phone>
+        </DCArtboard>
+      </DCSection>
+
+      <DCSection id="changes" title="Cambios clave vs. actual" subtitle="qué cambió y por qué">
+        <DCArtboard id="changes-card" label="Diff" width={760} height={420}>
+          <div style={{ padding: '32px 36px', background: 'white', borderRadius: 22, height: '100%', boxSizing: 'border-box' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
+              {[
+                { t: 'Inicio', b: 'Saludo serif personalizado · hero card "En zona" con foto a sangre · stats strip serif · rail de álbumes con pills "EN VIVO".' },
+                { t: 'Álbum', b: 'Hero foto 360px con overlay degradado · pill rosa de subida en vivo · tabs Fotos/Mapa/Personas · masonry grid de 3 columnas.' },
+                { t: 'Foto', b: 'Bug de labels pegados resuelto con flex+gap. Reacciones con highlight si elegiste una. Modal dark, sin chrome competing con la foto.' },
+                { t: 'Perfil', b: 'Paywall integrado al perfil (no pantalla aparte): plan card oscuro con barra de uso y CTA a Plus. Stats + menú agrupado.' },
+              ].map((c, i) => (
+                <div key={i}>
+                  <div style={{ fontFamily: '"Newsreader", serif', fontSize: 22, color: '#1a1614', letterSpacing: -0.4, marginBottom: 6 }}>
+                    <span style={{ color: '#d4537e', fontStyle: 'italic' }}>{i + 1}.</span> {c.t}
+                  </div>
+                  <div style={{ fontFamily: 'Geist', fontSize: 12.5, color: '#5a514c', lineHeight: 1.55 }}>{c.b}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </DCArtboard>
+      </DCSection>
+    </DesignCanvas>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>

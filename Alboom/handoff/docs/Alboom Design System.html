@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>alboom — Design System</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --brand: #d4537e;
+    --brand-soft: #fbe7ee;
+    --ink: #1a1614;
+    --muted: #8a807a;
+    --sub: #5a514c;
+    --soft: #f0eeea;
+    --bg: #f7f5f2;
+    --line: rgba(26,22,20,0.08);
+    --sage: oklch(0.72 0.10 145);
+    --warn: #d97757;
+    --danger: #c9404b;
+  }
+  html, body { margin: 0; padding: 0; background: #e8e4dd; font-family: 'Geist', system-ui, sans-serif; color: var(--ink); }
+  * { box-sizing: border-box; }
+  ::-webkit-scrollbar { display: none; }
+  body { padding: 60px 40px 120px; }
+  .container { max-width: 1280px; margin: 0 auto; }
+  h1.display { font-family: 'Newsreader', serif; font-size: 88px; letter-spacing: -2.5px; line-height: 0.95; color: var(--ink); margin: 0; }
+  .kicker { font-family: 'Geist'; font-size: 11px; color: var(--brand); font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; }
+  .sub { font-family: 'Geist'; font-size: 16px; color: var(--sub); max-width: 620px; line-height: 1.55; margin-top: 16px; text-wrap: pretty; }
+  .section { margin-top: 80px; background: white; border-radius: 28px; padding: 48px 44px; }
+  .section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 32px; gap: 24px; flex-wrap: wrap; }
+  .section-title { font-family: 'Newsreader', serif; font-size: 40px; letter-spacing: -1px; line-height: 1; }
+  .section-sub { font-family: 'Geist'; font-size: 13px; color: var(--muted); max-width: 420px; text-align: right; line-height: 1.5; }
+  .grid { display: grid; gap: 16px; }
+  .card { background: var(--bg); border-radius: 18px; padding: 22px; }
+  .label { font-family: 'Geist'; font-size: 10px; color: var(--muted); font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; margin-bottom: 8px; }
+  .mono { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--sub); letter-spacing: -0.2px; }
+  .name { font-family: 'Geist'; font-size: 14px; font-weight: 600; color: var(--ink); }
+</style>
+</head>
+<body>
+
+<div class="container">
+
+  <!-- HERO -->
+  <header>
+    <div class="kicker">Fase 5 · Sistema de diseño</div>
+    <h1 class="display">alboom<br><em style="color: var(--brand); font-family: 'Newsreader', serif; font-style: italic;">design system</em></h1>
+    <p class="sub">El léxico visual del producto, documentado. Una sola fuente de verdad para color, tipografía, componentes y motion — lista para que dev implemente sin adivinar.</p>
+    <div style="display: flex; gap: 12px; margin-top: 28px; flex-wrap: wrap;">
+      <div style="padding: 8px 14px; border-radius: 100px; background: white; font-family: Geist; font-size: 12px; font-weight: 600;">v1.0 · May 2026</div>
+      <div style="padding: 8px 14px; border-radius: 100px; background: var(--ink); color: white; font-family: Geist; font-size: 12px; font-weight: 600;">Mobile-first · iOS + Android</div>
+      <div style="padding: 8px 14px; border-radius: 100px; background: var(--brand-soft); color: var(--brand); font-family: Geist; font-size: 12px; font-weight: 600;">Newsreader + Geist</div>
+    </div>
+  </header>
+
+  <!-- BRAND -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 8px;">01 · Marca</div>
+        <div class="section-title">Wordmark.</div>
+      </div>
+      <div class="section-sub">El nombre se escribe siempre en minúscula. La cursiva se reserva para acentos emocionales en frases del producto.</div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px;">
+      <div style="background: var(--ink); border-radius: 18px; padding: 48px; display: flex; flex-direction: column; justify-content: space-between; min-height: 260px;">
+        <div class="label" style="color: rgba(255,255,255,0.4);">Wordmark · Modo oscuro</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 96px; color: var(--brand); letter-spacing: -2px; line-height: 1; font-style: italic;">alboom</div>
+      </div>
+      <div style="background: var(--bg); border-radius: 18px; padding: 48px; display: flex; flex-direction: column; justify-content: space-between; min-height: 260px;">
+        <div class="label">Wordmark · Modo claro</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 72px; color: var(--ink); letter-spacing: -1.4px; line-height: 1;">alboom</div>
+      </div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin-top: 16px;">
+      <div class="card">
+        <div class="label">Voz de marca</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px; line-height: 1.2;">Conversacional, <em style="color: var(--brand)">cálida</em>, directa.</div>
+        <div class="mono" style="margin-top: 14px; line-height: 1.6;">✓ "Suben solas."<br>✗ "Automatic upload enabled"</div>
+      </div>
+      <div class="card">
+        <div class="label">Cursiva</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px; line-height: 1.2;">Casa <em style="color: var(--brand)">Prueba</em></div>
+        <div style="font-family: Geist; font-size: 12px; color: var(--sub); margin-top: 14px; line-height: 1.6;">La cursiva enfatiza 1 palabra por título — el sustantivo emocional o el verbo de acción.</div>
+      </div>
+      <div class="card">
+        <div class="label">Acento neutro</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px; line-height: 1.2;">Español neutro<br>(sin <em>vos</em>, sin <em>che</em>).</div>
+        <div style="font-family: Geist; font-size: 12px; color: var(--sub); margin-top: 14px; line-height: 1.6;">Usa "tú" o evita el pronombre. Apto para LatAm + ES.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- COLOR -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 8px;">02 · Color</div>
+        <div class="section-title">Paleta cálida.</div>
+      </div>
+      <div class="section-sub">Pink es accent — aparece solo cuando algo pasa (acción, estado activo, brand). El fondo crema mantiene la sensación de álbum físico.</div>
+    </div>
+
+    <!-- Brand & neutrals -->
+    <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;">
+      <div style="background: var(--brand); border-radius: 16px; padding: 24px; min-height: 140px; display: flex; flex-direction: column; justify-content: space-between;">
+        <div class="label" style="color: rgba(255,255,255,0.7);">Brand</div>
+        <div><div style="color: white; font-family: 'Newsreader', serif; font-size: 28px; letter-spacing: -0.5px;">Pink</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: rgba(255,255,255,0.7); margin-top: 4px;">#D4537E</div></div>
+      </div>
+      <div style="background: var(--ink); border-radius: 16px; padding: 24px; min-height: 140px; display: flex; flex-direction: column; justify-content: space-between;">
+        <div class="label" style="color: rgba(255,255,255,0.5);">Ink</div>
+        <div><div style="color: white; font-family: 'Newsreader', serif; font-size: 28px; letter-spacing: -0.5px;">Ink</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: rgba(255,255,255,0.5); margin-top: 4px;">#1A1614</div></div>
+      </div>
+      <div style="background: var(--bg); border: 1px solid var(--line); border-radius: 16px; padding: 24px; min-height: 140px; display: flex; flex-direction: column; justify-content: space-between;">
+        <div class="label">Cream BG</div>
+        <div><div style="font-family: 'Newsreader', serif; font-size: 28px; letter-spacing: -0.5px;">Cream</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--sub); margin-top: 4px;">#F7F5F2</div></div>
+      </div>
+      <div style="background: var(--brand-soft); border-radius: 16px; padding: 24px; min-height: 140px; display: flex; flex-direction: column; justify-content: space-between;">
+        <div class="label" style="color: var(--brand);">Brand Soft</div>
+        <div><div style="color: var(--brand); font-family: 'Newsreader', serif; font-size: 28px; letter-spacing: -0.5px;">Soft</div><div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--brand); opacity: 0.7; margin-top: 4px;">#FBE7EE</div></div>
+      </div>
+    </div>
+
+    <!-- Text ramp -->
+    <div style="margin-top: 12px; background: var(--bg); border-radius: 18px; padding: 28px;">
+      <div class="label" style="margin-bottom: 18px;">Rampa de texto</div>
+      <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px;">
+        <div><div style="font-family: Geist; font-size: 20px; font-weight: 600; color: var(--ink);">Ink · Primary</div><div class="mono" style="margin-top: 6px;">#1A1614 · headings, body</div></div>
+        <div><div style="font-family: Geist; font-size: 20px; font-weight: 600; color: var(--sub);">Sub · Secondary</div><div class="mono" style="margin-top: 6px;">#5A514C · paragraphs</div></div>
+        <div><div style="font-family: Geist; font-size: 20px; font-weight: 600; color: var(--muted);">Muted · Tertiary</div><div class="mono" style="margin-top: 6px;">#8A807A · labels, timestamps</div></div>
+        <div><div style="font-family: Geist; font-size: 20px; font-weight: 600; color: var(--line);">Line</div><div class="mono" style="margin-top: 6px;">rgba(26,22,20,0.08)</div></div>
+      </div>
+    </div>
+
+    <!-- Semantic -->
+    <div style="margin-top: 12px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px;">
+      <div style="background: white; border: 1px solid var(--line); border-radius: 14px; padding: 18px; display: flex; align-items: center; gap: 14px;">
+        <div style="width: 36px; height: 36px; border-radius: 50%; background: var(--sage);"></div>
+        <div><div class="name">Success / En zona</div><div class="mono">oklch(0.72 0.10 145)</div></div>
+      </div>
+      <div style="background: white; border: 1px solid var(--line); border-radius: 14px; padding: 18px; display: flex; align-items: center; gap: 14px;">
+        <div style="width: 36px; height: 36px; border-radius: 50%; background: var(--warn);"></div>
+        <div><div class="name">Warn / Almacenamiento</div><div class="mono">#D97757</div></div>
+      </div>
+      <div style="background: white; border: 1px solid var(--line); border-radius: 14px; padding: 18px; display: flex; align-items: center; gap: 14px;">
+        <div style="width: 36px; height: 36px; border-radius: 50%; background: var(--danger);"></div>
+        <div><div class="name">Danger / Errores</div><div class="mono">#C9404B</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TYPE -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 8px;">03 · Tipografía</div>
+        <div class="section-title">Newsreader + Geist.</div>
+      </div>
+      <div class="section-sub">Serif para titulares emocionales y números hero. Sans para todo lo funcional. Mono solo en código y timestamps de debug.</div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+      <div class="card" style="padding: 32px;">
+        <div class="label">Newsreader · Display</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 80px; letter-spacing: -2px; line-height: 1; margin-top: 16px;">Aa<em style="color: var(--brand)">Bb</em></div>
+        <div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--sub); margin-top: 18px; line-height: 1.7;">family: Newsreader<br>weights: 400 (regular), 500 (medium), italic<br>letter-spacing: -0.025em a -0.04em</div>
+      </div>
+      <div class="card" style="padding: 32px;">
+        <div class="label">Geist · UI</div>
+        <div style="font-family: 'Geist'; font-size: 80px; font-weight: 600; letter-spacing: -3px; line-height: 1; margin-top: 16px;">Aa<span style="color: var(--brand)">Bb</span></div>
+        <div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--sub); margin-top: 18px; line-height: 1.7;">family: Geist<br>weights: 400, 500, 600, 700<br>letter-spacing: variable según tamaño</div>
+      </div>
+    </div>
+
+    <!-- Type scale -->
+    <div style="margin-top: 16px; background: var(--bg); border-radius: 18px; padding: 32px;">
+      <div class="label" style="margin-bottom: 20px;">Escala tipográfica</div>
+      <div style="display: flex; flex-direction: column; gap: 18px;">
+        <div style="display: flex; align-items: baseline; gap: 24px; border-bottom: 1px solid var(--line); padding-bottom: 14px;">
+          <div style="font-family: 'Newsreader', serif; font-size: 48px; letter-spacing: -1px; flex: 1;">Display · Casa <em>Prueba</em></div>
+          <div class="mono">48 / 1.0 / -1px</div>
+          <div class="mono" style="width: 100px; text-align: right;">Newsreader 400</div>
+        </div>
+        <div style="display: flex; align-items: baseline; gap: 24px; border-bottom: 1px solid var(--line); padding-bottom: 14px;">
+          <div style="font-family: 'Newsreader', serif; font-size: 32px; letter-spacing: -0.7px; flex: 1;">Title L · Cumple de Tomi</div>
+          <div class="mono">32 / 1.05 / -0.7px</div>
+          <div class="mono" style="width: 100px; text-align: right;">Newsreader 400</div>
+        </div>
+        <div style="display: flex; align-items: baseline; gap: 24px; border-bottom: 1px solid var(--line); padding-bottom: 14px;">
+          <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px; flex: 1;">Title M · sección o card</div>
+          <div class="mono">22 / 1.2 / -0.4px</div>
+          <div class="mono" style="width: 100px; text-align: right;">Newsreader 400</div>
+        </div>
+        <div style="display: flex; align-items: baseline; gap: 24px; border-bottom: 1px solid var(--line); padding-bottom: 14px;">
+          <div style="font-family: Geist; font-size: 16px; font-weight: 600; flex: 1;">Body L · usado en CTA y headers cortos</div>
+          <div class="mono">16 / 1.5 / 0</div>
+          <div class="mono" style="width: 100px; text-align: right;">Geist 600</div>
+        </div>
+        <div style="display: flex; align-items: baseline; gap: 24px; border-bottom: 1px solid var(--line); padding-bottom: 14px;">
+          <div style="font-family: Geist; font-size: 14px; flex: 1;">Body · texto general, descripciones, items de lista (1.55 line-height para legibilidad).</div>
+          <div class="mono">14 / 1.55 / 0</div>
+          <div class="mono" style="width: 100px; text-align: right;">Geist 400</div>
+        </div>
+        <div style="display: flex; align-items: baseline; gap: 24px; border-bottom: 1px solid var(--line); padding-bottom: 14px;">
+          <div style="font-family: Geist; font-size: 12px; color: var(--muted); flex: 1;">Caption · timestamps, helper text, secondary labels.</div>
+          <div class="mono">12 / 1.5 / 0</div>
+          <div class="mono" style="width: 100px; text-align: right;">Geist 400</div>
+        </div>
+        <div style="display: flex; align-items: baseline; gap: 24px;">
+          <div style="font-family: Geist; font-size: 10px; font-weight: 700; color: var(--muted); letter-spacing: 0.8px; text-transform: uppercase; flex: 1;">Eyebrow · kickers y group headers</div>
+          <div class="mono">10 / 1.4 / 0.8px</div>
+          <div class="mono" style="width: 100px; text-align: right;">Geist 700</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SPACING & RADII -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 8px;">04 · Espaciado & forma</div>
+        <div class="section-title">4px base. Suave.</div>
+      </div>
+      <div class="section-sub">Todo escala en múltiplos de 4. Radios pronunciados (14-22) para sensación cálida; nada cuadrado salvo iconografía.</div>
+    </div>
+
+    <!-- Spacing scale -->
+    <div style="background: var(--bg); border-radius: 18px; padding: 32px;">
+      <div class="label" style="margin-bottom: 20px;">Escala de espaciado</div>
+      <div style="display: flex; align-items: flex-end; gap: 18px;">
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px;"><div style="width: 4px; height: 4px; background: var(--brand);"></div><div class="mono">4 · xs</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px;"><div style="width: 8px; height: 8px; background: var(--brand);"></div><div class="mono">8 · sm</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px;"><div style="width: 12px; height: 12px; background: var(--brand);"></div><div class="mono">12 · md</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px;"><div style="width: 16px; height: 16px; background: var(--brand);"></div><div class="mono">16 · lg</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px;"><div style="width: 22px; height: 22px; background: var(--brand);"></div><div class="mono">22 · gutter</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px;"><div style="width: 32px; height: 32px; background: var(--brand);"></div><div class="mono">32 · xl</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px;"><div style="width: 48px; height: 48px; background: var(--brand);"></div><div class="mono">48 · 2xl</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 8px;"><div style="width: 64px; height: 64px; background: var(--brand);"></div><div class="mono">64 · 3xl</div></div>
+      </div>
+    </div>
+
+    <!-- Radii -->
+    <div style="margin-top: 12px; display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px;">
+      <div style="background: var(--bg); border-radius: 18px; padding: 18px; text-align: center;"><div style="width: 56px; height: 56px; background: white; border: 1px solid var(--line); border-radius: 4px; margin: 0 auto 10px;"></div><div class="mono">4 · xs</div><div style="font-family: Geist; font-size: 11px; color: var(--muted); margin-top: 2px;">inputs</div></div>
+      <div style="background: var(--bg); border-radius: 18px; padding: 18px; text-align: center;"><div style="width: 56px; height: 56px; background: white; border: 1px solid var(--line); border-radius: 10px; margin: 0 auto 10px;"></div><div class="mono">10 · sm</div><div style="font-family: Geist; font-size: 11px; color: var(--muted); margin-top: 2px;">tiles</div></div>
+      <div style="background: var(--bg); border-radius: 18px; padding: 18px; text-align: center;"><div style="width: 56px; height: 56px; background: white; border: 1px solid var(--line); border-radius: 14px; margin: 0 auto 10px;"></div><div class="mono">14 · md</div><div style="font-family: Geist; font-size: 11px; color: var(--muted); margin-top: 2px;">botones</div></div>
+      <div style="background: var(--bg); border-radius: 18px; padding: 18px; text-align: center;"><div style="width: 56px; height: 56px; background: white; border: 1px solid var(--line); border-radius: 18px; margin: 0 auto 10px;"></div><div class="mono">18 · lg</div><div style="font-family: Geist; font-size: 11px; color: var(--muted); margin-top: 2px;">cards</div></div>
+      <div style="background: var(--bg); border-radius: 18px; padding: 18px; text-align: center;"><div style="width: 56px; height: 56px; background: white; border: 1px solid var(--line); border-radius: 22px; margin: 0 auto 10px;"></div><div class="mono">22 · xl</div><div style="font-family: Geist; font-size: 11px; color: var(--muted); margin-top: 2px;">sheets</div></div>
+      <div style="background: var(--bg); border-radius: 18px; padding: 18px; text-align: center;"><div style="width: 56px; height: 56px; background: white; border: 1px solid var(--line); border-radius: 999px; margin: 0 auto 10px;"></div><div class="mono">∞ · pill</div><div style="font-family: Geist; font-size: 11px; color: var(--muted); margin-top: 2px;">badges, tabs</div></div>
+    </div>
+
+    <!-- Shadows -->
+    <div style="margin-top: 12px; background: var(--bg); border-radius: 18px; padding: 32px;">
+      <div class="label" style="margin-bottom: 24px;">Sombras</div>
+      <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px;">
+        <div style="text-align: center;"><div style="width: 100%; height: 70px; background: white; border-radius: 14px;"></div><div class="mono" style="margin-top: 10px;">none · flat</div></div>
+        <div style="text-align: center;"><div style="width: 100%; height: 70px; background: white; border-radius: 14px; box-shadow: 0 2px 6px rgba(0,0,0,0.06);"></div><div class="mono" style="margin-top: 10px;">sm · cards</div></div>
+        <div style="text-align: center;"><div style="width: 100%; height: 70px; background: white; border-radius: 14px; box-shadow: 0 8px 24px -8px rgba(0,0,0,0.18);"></div><div class="mono" style="margin-top: 10px;">md · floating</div></div>
+        <div style="text-align: center;"><div style="width: 100%; height: 70px; background: white; border-radius: 14px; box-shadow: 0 20px 40px -10px rgba(58,32,42,0.3);"></div><div class="mono" style="margin-top: 10px;">lg · modal/sheet</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- COMPONENTS -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 8px;">05 · Componentes</div>
+        <div class="section-title">El kit.</div>
+      </div>
+      <div class="section-sub">Los building blocks que componen toda pantalla. Altura mínima de hit-target = 44px.</div>
+    </div>
+
+    <!-- Buttons -->
+    <div style="background: var(--bg); border-radius: 18px; padding: 28px;">
+      <div class="label" style="margin-bottom: 18px;">Botones</div>
+      <div style="display: flex; gap: 14px; flex-wrap: wrap; align-items: center;">
+        <button style="all:unset; cursor:pointer; padding: 14px 22px; border-radius: 14px; background: var(--brand); color: white; font-family: Geist; font-size: 14px; font-weight: 700; box-shadow: 0 6px 16px -6px rgba(212,83,126,0.6);">Primary</button>
+        <button style="all:unset; cursor:pointer; padding: 14px 22px; border-radius: 14px; background: var(--ink); color: white; font-family: Geist; font-size: 14px; font-weight: 700;">Dark</button>
+        <button style="all:unset; cursor:pointer; padding: 14px 22px; border-radius: 14px; background: white; border: 1px solid var(--line); color: var(--ink); font-family: Geist; font-size: 14px; font-weight: 600;">Secondary</button>
+        <button style="all:unset; cursor:pointer; padding: 14px 22px; border-radius: 14px; color: var(--brand); font-family: Geist; font-size: 14px; font-weight: 600;">Ghost</button>
+        <button style="all:unset; cursor:pointer; padding: 10px 16px; border-radius: 14px; background: var(--brand); color: white; font-family: Geist; font-size: 13px; font-weight: 600;">Small</button>
+        <button style="all:unset; cursor:pointer; padding: 8px 14px; border-radius: 100px; background: var(--brand-soft); color: var(--brand); font-family: Geist; font-size: 12px; font-weight: 600;">Pill</button>
+        <button style="all:unset; cursor:pointer; width: 48px; height: 48px; border-radius: 50%; background: var(--ink); color: white; display: flex; align-items: center; justify-content: center; font-size: 22px;">↑</button>
+      </div>
+    </div>
+
+    <!-- Inputs -->
+    <div style="margin-top: 12px; background: var(--bg); border-radius: 18px; padding: 28px;">
+      <div class="label" style="margin-bottom: 18px;">Inputs</div>
+      <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px;">
+        <div>
+          <div style="font-family: Geist; font-size: 12px; font-weight: 600; margin-bottom: 6px;">Nombre del álbum</div>
+          <input value="Cumple de Tomi" style="width: 100%; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--line); background: white; font-family: 'Newsreader', serif; font-size: 18px; color: var(--ink);"/>
+        </div>
+        <div>
+          <div style="font-family: Geist; font-size: 12px; font-weight: 600; margin-bottom: 6px;">Email</div>
+          <input placeholder="hola@alboom.app" style="width: 100%; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--brand); background: white; font-family: Geist; font-size: 14px; outline: 2px solid var(--brand-soft); outline-offset: -1px;"/>
+          <div style="font-family: Geist; font-size: 11px; color: var(--brand); margin-top: 6px;">Estado: focused</div>
+        </div>
+        <div>
+          <div style="font-family: Geist; font-size: 12px; font-weight: 600; margin-bottom: 6px;">Contraseña</div>
+          <input value="••••••••" style="width: 100%; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--danger); background: white; font-family: Geist; font-size: 14px;"/>
+          <div style="font-family: Geist; font-size: 11px; color: var(--danger); margin-top: 6px;">Mínimo 8 caracteres</div>
+        </div>
+      </div>
+      <div style="display: flex; gap: 16px; margin-top: 18px; align-items: center; flex-wrap: wrap;">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <div style="width: 40px; height: 22px; border-radius: 100px; background: var(--brand); position: relative;"><div style="position: absolute; top: 2px; left: 20px; width: 18px; height: 18px; border-radius: 50%; background: white;"></div></div>
+          <div style="font-family: Geist; font-size: 13px;">Toggle on</div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <div style="width: 40px; height: 22px; border-radius: 100px; background: #d6d2cb; position: relative;"><div style="position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: white;"></div></div>
+          <div style="font-family: Geist; font-size: 13px;">Toggle off</div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <div style="width: 18px; height: 18px; border-radius: 5px; background: var(--brand); display: flex; align-items: center; justify-content: center;"><svg width="11" height="11" viewBox="0 0 14 14"><path d="M2 7l3 3 7-7" stroke="white" stroke-width="2.4" fill="none" stroke-linecap="round"/></svg></div>
+          <div style="font-family: Geist; font-size: 13px;">Checkbox on</div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <div style="width: 18px; height: 18px; border-radius: 50%; border: 5px solid var(--brand); background: white;"></div>
+          <div style="font-family: Geist; font-size: 13px;">Radio on</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pills / Badges -->
+    <div style="margin-top: 12px; background: var(--bg); border-radius: 18px; padding: 28px;">
+      <div class="label" style="margin-bottom: 18px;">Pills & badges</div>
+      <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center;">
+        <div style="display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 100px; background: var(--ink); color: white; font-family: Geist; font-size: 11px; font-weight: 700; letter-spacing: 0.3px;"><span style="width: 7px; height: 7px; border-radius: 50%; background: var(--sage); box-shadow: 0 0 0 4px rgba(126,184,142,0.3);"></span>EN ZONA · 12 MIN</div>
+        <div style="padding: 6px 12px; border-radius: 100px; background: var(--brand-soft); color: var(--brand); font-family: Geist; font-size: 12px; font-weight: 600;">Activo</div>
+        <div style="padding: 6px 12px; border-radius: 100px; background: white; border: 1px solid var(--line); font-family: Geist; font-size: 12px; font-weight: 600;">Inactivo</div>
+        <div style="padding: 6px 12px; border-radius: 100px; background: var(--ink); color: white; font-family: Geist; font-size: 12px; font-weight: 600;">Seleccionado</div>
+        <div style="padding: 2px 8px; border-radius: 100px; background: var(--brand); color: white; font-family: Geist; font-size: 10px; font-weight: 700; letter-spacing: 0.3px;">NUEVO</div>
+        <div style="padding: 2px 8px; border-radius: 100px; background: var(--danger); color: white; font-family: Geist; font-size: 10px; font-weight: 700;">3</div>
+      </div>
+    </div>
+
+    <!-- Cards -->
+    <div style="margin-top: 12px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px;">
+      <div style="background: var(--bg); border-radius: 18px; padding: 24px;">
+        <div class="label" style="margin-bottom: 14px;">Album card</div>
+        <div style="background: white; border-radius: 18px; padding: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.04);">
+          <div style="aspect-ratio: 1.4; border-radius: 12px; background: linear-gradient(135deg, oklch(0.68 0.13 340), oklch(0.48 0.12 20)); margin-bottom: 12px;"></div>
+          <div style="font-family: 'Newsreader', serif; font-size: 20px; letter-spacing: -0.4px; line-height: 1.1;">Cumple <em>de Tomi</em></div>
+          <div style="font-family: Geist; font-size: 11px; color: var(--muted); margin-top: 4px;">247 fotos · 8 personas</div>
+        </div>
+      </div>
+      <div style="background: var(--bg); border-radius: 18px; padding: 24px;">
+        <div class="label" style="margin-bottom: 14px;">List item</div>
+        <div style="background: white; border-radius: 14px; padding: 12px 14px; display: flex; align-items: center; gap: 12px;">
+          <div style="width: 38px; height: 38px; border-radius: 50%; background: oklch(0.70 0.12 200); display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 14px; font-weight: 600;">L</div>
+          <div style="flex: 1;">
+            <div style="font-family: Geist; font-size: 13px; font-weight: 500;"><b>Lucas</b> subió 12 fotos</div>
+            <div style="font-family: Geist; font-size: 11px; color: var(--muted); margin-top: 2px;">hace 2 min</div>
+          </div>
+          <div style="width: 8px; height: 8px; border-radius: 50%; background: var(--brand);"></div>
+        </div>
+      </div>
+      <div style="background: var(--bg); border-radius: 18px; padding: 24px;">
+        <div class="label" style="margin-bottom: 14px;">Stat card</div>
+        <div style="background: white; border-radius: 18px; padding: 18px;">
+          <div style="font-family: Geist; font-size: 10px; color: var(--muted); font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;">Fotos hoy</div>
+          <div style="font-family: 'Newsreader', serif; font-size: 44px; letter-spacing: -1px; line-height: 1; margin-top: 6px;">247</div>
+          <div style="font-family: Geist; font-size: 11px; color: var(--sage); margin-top: 6px; font-weight: 600;">↑ 18% vs ayer</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Avatars -->
+    <div style="margin-top: 12px; background: var(--bg); border-radius: 18px; padding: 28px;">
+      <div class="label" style="margin-bottom: 18px;">Avatares</div>
+      <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
+        <div style="width: 56px; height: 56px; border-radius: 50%; background: oklch(0.70 0.12 340); display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 20px; font-weight: 600;">M</div>
+        <div style="width: 44px; height: 44px; border-radius: 50%; background: oklch(0.70 0.12 200); display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 16px; font-weight: 600;">L</div>
+        <div style="width: 36px; height: 36px; border-radius: 50%; background: oklch(0.70 0.12 50); display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 14px; font-weight: 600;">A</div>
+        <div style="width: 28px; height: 28px; border-radius: 50%; background: oklch(0.70 0.12 280); display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 11px; font-weight: 600;">P</div>
+        <!-- with live dot -->
+        <div style="position: relative; width: 44px; height: 44px;">
+          <div style="width: 100%; height: 100%; border-radius: 50%; background: oklch(0.70 0.12 120); display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 16px; font-weight: 600;">M</div>
+          <div style="position: absolute; bottom: -2px; right: -2px; width: 14px; height: 14px; border-radius: 50%; background: var(--sage); border: 2px solid white;"></div>
+        </div>
+        <!-- stacked -->
+        <div style="display: flex;">
+          <div style="width: 32px; height: 32px; border-radius: 50%; background: oklch(0.70 0.12 200); border: 2px solid white; display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 12px; font-weight: 600;">L</div>
+          <div style="width: 32px; height: 32px; border-radius: 50%; background: oklch(0.70 0.12 50); border: 2px solid white; margin-left: -10px; display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 12px; font-weight: 600;">A</div>
+          <div style="width: 32px; height: 32px; border-radius: 50%; background: oklch(0.70 0.12 280); border: 2px solid white; margin-left: -10px; display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 12px; font-weight: 600;">P</div>
+          <div style="width: 32px; height: 32px; border-radius: 50%; background: var(--ink); border: 2px solid white; margin-left: -10px; display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 11px; font-weight: 700;">+3</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- MOTION -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 8px;">06 · Motion</div>
+        <div class="section-title">El producto se mueve.</div>
+      </div>
+      <div class="section-sub">Animaciones confirman estado, no decoran. Ver <code style="font-family: 'JetBrains Mono', monospace; font-size: 11px; background: var(--brand-soft); color: var(--brand); padding: 2px 6px; border-radius: 4px;">Alboom Microinteractions.html</code> para las 10 escenas completas.</div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+      <div class="card">
+        <div class="label">Duraciones</div>
+        <table style="width: 100%; margin-top: 12px; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--sub); border-spacing: 0;">
+          <tr><td style="padding: 6px 0;">120ms</td><td style="padding: 6px 0; color: var(--ink);">hover, tap feedback</td></tr>
+          <tr><td style="padding: 6px 0;">200ms</td><td style="padding: 6px 0; color: var(--ink);">toggles, small reveals</td></tr>
+          <tr><td style="padding: 6px 0;">300-450ms</td><td style="padding: 6px 0; color: var(--ink);">page transitions, cards</td></tr>
+          <tr><td style="padding: 6px 0;">600-800ms</td><td style="padding: 6px 0; color: var(--ink);">hero moments (en zona, upload)</td></tr>
+          <tr><td style="padding: 6px 0;">1.5-2s loop</td><td style="padding: 6px 0; color: var(--ink);">ambient (pulse de zona)</td></tr>
+        </table>
+      </div>
+      <div class="card">
+        <div class="label">Easings</div>
+        <table style="width: 100%; margin-top: 12px; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--sub); border-spacing: 0;">
+          <tr><td style="padding: 6px 0;">easeOutCubic</td><td style="padding: 6px 0; color: var(--ink);">slides, fades funcionales</td></tr>
+          <tr><td style="padding: 6px 0;">easeOutBack</td><td style="padding: 6px 0; color: var(--ink);">entradas con personalidad</td></tr>
+          <tr><td style="padding: 6px 0;">easeInOutQuad</td><td style="padding: 6px 0; color: var(--ink);">progress bars</td></tr>
+          <tr><td style="padding: 6px 0;">linear</td><td style="padding: 6px 0; color: var(--ink);">loaders infinitos</td></tr>
+        </table>
+      </div>
+    </div>
+
+    <div style="margin-top: 12px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px;">
+      <div class="card"><div class="label">1 · Confirmar</div><div style="font-family: Geist; font-size: 12.5px; color: var(--sub); line-height: 1.5; margin-top: 8px;">Animaciones comunican estado nuevo (subiendo, listo). Nunca decoran.</div></div>
+      <div class="card"><div class="label">2 · 300-600ms</div><div style="font-family: Geist; font-size: 12.5px; color: var(--sub); line-height: 1.5; margin-top: 8px;">Zona dulce. Más rápido se siente accidental; más lento traba.</div></div>
+      <div class="card"><div class="label">3 · Overshoot suave</div><div style="font-family: Geist; font-size: 12.5px; color: var(--sub); line-height: 1.5; margin-top: 8px;">easeOutBack para entradas importantes (pill, heart). easeOutCubic para slides.</div></div>
+      <div class="card"><div class="label">4 · Pink al activarse</div><div style="font-family: Geist; font-size: 12.5px; color: var(--sub); line-height: 1.5; margin-top: 8px;">Brand color entra solo cuando algo sucede. En idle, el UI es neutro.</div></div>
+    </div>
+  </section>
+
+  <!-- ICONS -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 8px;">07 · Iconografía</div>
+        <div class="section-title">Stroke 1.8.</div>
+      </div>
+      <div class="section-sub">Set propio, todos line-icons con grosor uniforme. Tamaños 16 / 20 / 24 px. Solo brand-fill cuando son indicadores activos.</div>
+    </div>
+
+    <div style="background: var(--bg); border-radius: 18px; padding: 32px;">
+      <div style="display: grid; grid-template-columns: repeat(8, 1fr); gap: 18px;">
+        <!-- home -->
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M3 11l9-7 9 7v10a1 1 0 01-1 1h-5v-7H9v7H4a1 1 0 01-1-1V11z" stroke="#1a1614" stroke-width="1.8" stroke-linejoin="round"/></svg><div class="mono">home</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="10" r="3.5" stroke="#1a1614" stroke-width="1.8"/><path d="M12 22s-7-7-7-12a7 7 0 0114 0c0 5-7 12-7 12z" stroke="#1a1614" stroke-width="1.8"/></svg><div class="mono">pin</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><circle cx="9" cy="8" r="3.5" stroke="#1a1614" stroke-width="1.8"/><path d="M4 20c0-3 2.5-5 5-5s5 2 5 5" stroke="#1a1614" stroke-width="1.8" stroke-linecap="round"/><circle cx="17" cy="9" r="2.5" stroke="#1a1614" stroke-width="1.8"/><path d="M15 19c0-2.5 1.7-4 3.5-4s2.5 1.5 2.5 3" stroke="#1a1614" stroke-width="1.8" stroke-linecap="round"/></svg><div class="mono">people</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><rect x="3" y="6" width="18" height="14" rx="2" stroke="#1a1614" stroke-width="1.8"/><path d="M8 6V4h8v2" stroke="#1a1614" stroke-width="1.8"/><circle cx="12" cy="13" r="3.5" stroke="#1a1614" stroke-width="1.8"/></svg><div class="mono">camera</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M12 21s-7-4.5-9.5-9C1 9 2 5 5.5 4 8 3.3 10.5 4.5 12 7c1.5-2.5 4-3.7 6.5-3 3.5 1 4.5 5 3 8-2.5 4.5-9.5 9-9.5 9z" stroke="#d4537e" stroke-width="1.8" fill="#fbe7ee"/></svg><div class="mono">heart</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M18 8a6 6 0 10-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9z" stroke="#1a1614" stroke-width="1.8"/><path d="M10 21a2 2 0 004 0" stroke="#1a1614" stroke-width="1.8"/></svg><div class="mono">bell</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M3 7l5-3 8 4 5-3v13l-5 3-8-4-5 3V7z" stroke="#1a1614" stroke-width="1.8" stroke-linejoin="round"/></svg><div class="mono">map</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="#1a1614" stroke-width="1.8"/><path d="M21 21l-4.5-4.5" stroke="#1a1614" stroke-width="1.8" stroke-linecap="round"/></svg><div class="mono">search</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M12 5v14M5 12h14" stroke="#1a1614" stroke-width="1.8" stroke-linecap="round"/></svg><div class="mono">plus</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M12 19V5M5 12l7-7 7 7" stroke="#1a1614" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><div class="mono">upload</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M21 12a9 9 0 11-3.5-7.1L21 3v6h-6" stroke="#1a1614" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><div class="mono">refresh</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M4 12v7a2 2 0 002 2h12a2 2 0 002-2v-7M16 6l-4-4-4 4M12 2v14" stroke="#1a1614" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><div class="mono">share</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M21 11.5a8.4 8.4 0 01-1 4 8.5 8.5 0 01-7.5 4.5 8.4 8.4 0 01-4-1L3 21l2-5a8.5 8.5 0 014-11.5 8.5 8.5 0 0112 7z" stroke="#1a1614" stroke-width="1.8" stroke-linejoin="round"/></svg><div class="mono">chat</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" stroke="#1a1614" stroke-width="1.8"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09A1.65 1.65 0 004.6 9 1.65 1.65 0 004.27 7.18l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z" stroke="#1a1614" stroke-width="1.8"/></svg><div class="mono">settings</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M9 5l7 7-7 7" stroke="#1a1614" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><div class="mono">chevron</div></div>
+        <div style="display: flex; flex-direction: column; align-items: center; gap: 10px;"><svg width="32" height="32" viewBox="0 0 24 24" fill="none"><path d="M5 5l14 14M19 5L5 19" stroke="#1a1614" stroke-width="1.8" stroke-linecap="round"/></svg><div class="mono">close</div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TOKENS / EXPORT -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 8px;">08 · Tokens · Export</div>
+        <div class="section-title">Listo para dev.</div>
+      </div>
+      <div class="section-sub">Copia y pega en tu codebase. CSS variables y Tailwind config — el lenguaje que entiende cualquier stack.</div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
+      <pre style="margin: 0; background: #1a1614; color: #f0eeea; padding: 28px; border-radius: 18px; font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.7; overflow: auto;">/* tokens.css */
+:root {
+  /* color */
+  --brand: #D4537E;
+  --brand-soft: #FBE7EE;
+  --ink: #1A1614;
+  --sub: #5A514C;
+  --muted: #8A807A;
+  --bg: #F7F5F2;
+  --soft: #F0EEEA;
+  --line: rgba(26,22,20,0.08);
+  --sage: oklch(0.72 0.10 145);
+  --warn: #D97757;
+  --danger: #C9404B;
+
+  /* type */
+  --font-display: 'Newsreader', serif;
+  --font-ui: 'Geist', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+
+  /* radius */
+  --r-xs: 4px;  --r-sm: 10px;
+  --r-md: 14px; --r-lg: 18px;
+  --r-xl: 22px; --r-pill: 9999px;
+
+  /* shadow */
+  --sh-sm: 0 2px 6px rgba(0,0,0,0.06);
+  --sh-md: 0 8px 24px -8px rgba(0,0,0,0.18);
+  --sh-lg: 0 20px 40px -10px
+           rgba(58,32,42,0.30);
+
+  /* motion */
+  --d-fast: 120ms;
+  --d-base: 300ms;
+  --d-slow: 600ms;
+  --ease-out: cubic-bezier(.22,.61,.36,1);
+  --ease-back: cubic-bezier(.34,1.56,.64,1);
+}</pre>
+
+      <pre style="margin: 0; background: #1a1614; color: #f0eeea; padding: 28px; border-radius: 18px; font-family: 'JetBrains Mono', monospace; font-size: 12px; line-height: 1.7; overflow: auto;">// tailwind.config.js
+module.exports = {
+  theme: {
+    extend: {
+      colors: {
+        brand: { DEFAULT: '#D4537E',
+                 soft: '#FBE7EE' },
+        ink: '#1A1614',
+        sub: '#5A514C',
+        muted: '#8A807A',
+        cream: '#F7F5F2',
+        soft: '#F0EEEA',
+        sage: '#7EB88E',
+        warn: '#D97757',
+        danger: '#C9404B',
+      },
+      fontFamily: {
+        display: ['Newsreader','serif'],
+        sans: ['Geist','system-ui'],
+        mono: ['JetBrains Mono'],
+      },
+      borderRadius: {
+        xs:'4px', sm:'10px', md:'14px',
+        lg:'18px', xl:'22px',
+      },
+      boxShadow: {
+        sm: '0 2px 6px rgba(0,0,0,.06)',
+        md: '0 8px 24px -8px rgba(0,0,0,.18)',
+        lg: '0 20px 40px -10px rgba(58,32,42,.3)',
+      },
+    },
+  },
+};</pre>
+    </div>
+
+    <div style="margin-top: 24px; padding: 22px 28px; background: var(--brand-soft); border-radius: 18px; display: flex; gap: 18px; align-items: center;">
+      <div style="width: 44px; height: 44px; border-radius: 12px; background: var(--brand); display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none"><path d="M12 19V5M5 12l7-7 7 7" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <div style="flex: 1;">
+        <div style="font-family: 'Newsreader', serif; font-size: 20px; letter-spacing: -0.3px; color: var(--ink);">Próximo paso: <em style="color: var(--brand)">Fase 8 — handoff a dev.</em></div>
+        <div style="font-family: Geist; font-size: 12.5px; color: var(--sub); margin-top: 4px;">Empaquetar este sistema + las pantallas v2/v3/v3b en un repo listo para Claude Code o tu equipo de Flutter/React Native.</div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+</body>
+</html>

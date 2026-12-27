@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Alboom · Paywall</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Newsreader:ital,wght@0,400;0,600;1,400;1,600&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; padding: 0; background: #ECE7DF; font-family: 'Geist', system-ui, sans-serif; color: #1A1614; }
+  * { box-sizing: border-box; }
+
+  .intro {
+    max-width: 920px; margin: 0 auto; padding: 36px 32px 16px;
+  }
+  .intro h1 {
+    font-family: 'Newsreader', serif; font-weight: 600;
+    font-size: 38px; line-height: 1.05; letter-spacing: -1px; margin: 0 0 12px;
+  }
+  .intro h1 em { font-style: italic; color: #C94B75; }
+  .intro p { font-size: 15px; color: #5C544E; line-height: 1.55; margin: 0; max-width: 640px; }
+  .intro .meta {
+    display: flex; gap: 18px; margin-top: 18px; flex-wrap: wrap;
+    font-size: 12px; color: #5C544E;
+  }
+  .intro .meta span { display: inline-flex; align-items: center; gap: 6px; }
+  .intro .meta b { color: #1A1614; font-weight: 600; }
+  .intro .dot { width: 8px; height: 8px; border-radius: 50%; background: #C94B75; display: inline-block; }
+
+  .canvas-wrap { padding: 0 16px 60px; }
+
+  /* Variant card */
+  .variant-meta {
+    max-width: 360px; padding: 14px 4px;
+  }
+  .variant-meta .tag {
+    display: inline-block; font-size: 10px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.8px;
+    padding: 3px 8px; border-radius: 100px;
+    background: #FBEAF0; color: #C94B75; margin-bottom: 8px;
+  }
+  .variant-meta h3 {
+    font-family: 'Newsreader', serif; font-weight: 600;
+    font-size: 22px; margin: 0 0 4px; letter-spacing: -0.3px;
+  }
+  .variant-meta p { font-size: 13px; color: #5C544E; margin: 0; line-height: 1.45; }
+
+  .row {
+    display: flex; gap: 48px; align-items: flex-start;
+    justify-content: center; flex-wrap: wrap;
+    padding: 24px 32px 64px;
+  }
+  .col { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+</style>
+</head>
+<body>
+
+<div class="intro" data-screen-label="00 Intro">
+  <div style="display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:600; color:#C94B75; margin-bottom:14px;">
+    <span class="dot"></span>
+    PAYWALL · 3 DIRECCIONES
+  </div>
+  <h1>Pantalla de upgrade <em>para alboom</em>.</h1>
+  <p>Tres aproximaciones distintas al mismo problema: convertir el botón "Ampliar a Premium" del perfil en una pantalla completa que muestre los planes de 50 GB ($5) y 500 GB ($20). Cada variante prioriza algo distinto — claridad, foco o storytelling. Tocá un teléfono para enfocarlo.</p>
+  <div class="meta">
+    <span><b>Brand</b> #C94B75</span>
+    <span><b>BG</b> #F7F5F2</span>
+    <span><b>Free</b> 5 GB</span>
+    <span><b>Plus</b> 50 GB · $5/mes</span>
+    <span><b>Max</b> 500 GB · $20/mes</span>
+  </div>
+</div>
+
+<div class="canvas-wrap">
+  <div class="row" data-screen-label="01 Variantes">
+
+    <div class="col">
+      <div class="variant-meta">
+        <span class="tag">A · Comparación</span>
+        <h3>Los 3 planes a la vista</h3>
+        <p>Toggle mensual/anual arriba, plan actual marcado, recomendado destacado en negro. El usuario decide con toda la info al frente. Pattern conocido (Notion, Linear).</p>
+      </div>
+      <div id="mount-a"></div>
+    </div>
+
+    <div class="col">
+      <div class="variant-meta">
+        <span class="tag">B · Foco</span>
+        <h3>Dos opciones, una decisión</h3>
+        <p>Lead con uso actual (91 KB / 5 GB) creando urgencia suave. Solo 2 planes pagos, radio buttons grandes. Beneficios listados abajo. Más conversión, menos parálisis.</p>
+      </div>
+      <div id="mount-b"></div>
+    </div>
+
+    <div class="col">
+      <div class="variant-meta">
+        <span class="tag">C · Storytelling</span>
+        <h3>Vendé el valor primero</h3>
+        <p>Header oscuro premium. Feature list grande con íconos. Picker de planes anclado abajo con trial de 7 días. Para usuarios cold que llegan via push de límite.</p>
+      </div>
+      <div id="mount-c"></div>
+    </div>
+
+  </div>
+</div>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+<script type="text/babel" src="components/paywall-variants.jsx"></script>
+<script type="text/babel">
+  ReactDOM.createRoot(document.getElementById('mount-a')).render(<PaywallA/>);
+  ReactDOM.createRoot(document.getElementById('mount-b')).render(<PaywallB/>);
+  ReactDOM.createRoot(document.getElementById('mount-c')).render(<PaywallC/>);
+</script>
+
+</body>
+</html>

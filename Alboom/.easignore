@@ -1,0 +1,21 @@
+# Lo que NO se sube a EAS Build. (.git y node_modules se excluyen siempre.)
+# Generado / local
+.expo/
+dist/
+web-build/
+/ios
+/android
+.env*.local
+# Credenciales
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.mobileprovision
+# No es parte de la app
+handoff/
+app.original.js
+app.original.json
+index_backup.js
+_tmp_*.txt

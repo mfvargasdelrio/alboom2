@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>alboom — App v3b · Fase 3b</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; padding: 0; background: #e8e4dd; font-family: 'Geist', system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  ::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+<script type="text/babel" src="design-canvas.jsx"></script>
+<script type="text/babel" src="screens/icons.jsx"></script>
+<script type="text/babel" src="screens/nav.jsx"></script>
+<script type="text/babel" src="screens/phase3b.jsx"></script>
+
+<script type="text/babel">
+function Phone({ children, activeTab = 'home', showNav = true, width = 390, height = 844 }) {
+  return (
+    <div style={{
+      width, height, borderRadius: 52, overflow: 'hidden',
+      background: '#f0eeea',
+      border: '10px solid #1a1614',
+      boxShadow: '0 40px 80px -20px rgba(58,32,42,0.35), 0 12px 24px -8px rgba(0,0,0,0.18)',
+      position: 'relative',
+    }}>
+      <div style={{ width: '100%', height: '100%', position: 'relative', overflow: 'hidden' }}>
+        {children}
+      </div>
+      {showNav && (
+        <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, pointerEvents: 'none' }}>
+          <NavEdge active={activeTab} />
+        </div>
+      )}
+      <div style={{
+        position: 'absolute', bottom: 8, left: '50%', transform: 'translateX(-50%)',
+        width: 120, height: 4, borderRadius: 2, background: 'rgba(26,22,20,0.35)',
+      }} />
+    </div>
+  );
+}
+
+function Intro({ kicker, title, body }) {
+  return (
+    <div style={{ padding: '28px 32px', background: 'white', borderRadius: 22, width: 440, height: 280 }}>
+      <div style={{ fontFamily: 'Geist', fontSize: 11, color: '#d4537e', fontWeight: 700, letterSpacing: 1.2, textTransform: 'uppercase' }}>{kicker}</div>
+      <div style={{ fontFamily: '"Newsreader", serif', fontSize: 36, color: '#1a1614', letterSpacing: -0.8, lineHeight: 1.05, marginTop: 12 }}>{title}</div>
+      <div style={{ fontFamily: 'Geist', fontSize: 13, color: '#5a514c', lineHeight: 1.55, marginTop: 14 }}>{body}</div>
+    </div>
+  );
+}
+
+function App() {
+  return (
+    <DesignCanvas>
+      <DCSection id="intro" title="Fase 3b — Pantallas restantes" subtitle="Login · Onboarding · Avisos · Settings · Álbum activo">
+        <DCArtboard id="brief" label="Resumen" width={440} height={280}>
+          <Intro
+            kicker="Fase 3b · 5 pantallas"
+            title="Las que faltaban."
+            body="Login con collage emocional, onboarding refinado con la ilustración de zona, avisos con feed real (no empty), settings agrupados con toggles inline, y la nueva Álbum activo con mapa + actividad live."
+          />
+        </DCArtboard>
+      </DCSection>
+
+      <DCSection id="screens" title="Pantallas" subtitle="alboom · 390×844 · Newsreader + Geist · Nav B">
+        <DCArtboard id="login" label="01 · Login" width={390} height={844}>
+          <Phone activeTab="" showNav={false}><LoginV2 /></Phone>
+        </DCArtboard>
+        <DCArtboard id="onb" label="02 · Onboarding (paso 2 de 4)" width={390} height={844}>
+          <Phone activeTab="" showNav={false}><OnboardingV2 /></Phone>
+        </DCArtboard>
+        <DCArtboard id="avisos" label="03 · Avisos" width={390} height={844}>
+          <Phone activeTab="alerts"><AvisosV2 /></Phone>
+        </DCArtboard>
+        <DCArtboard id="settings" label="04 · Ajustes" width={390} height={844}>
+          <Phone activeTab="profile" showNav={false}><SettingsV2 /></Phone>
+        </DCArtboard>
+        <DCArtboard id="activo" label="05 · Álbum activo (en zona)" width={390} height={844}>
+          <Phone activeTab="home"><AlbumActivoV2 /></Phone>
+        </DCArtboard>
+      </DCSection>
+
+      <DCSection id="changes" title="Decisiones clave" subtitle="qué cambió y por qué">
+        <DCArtboard id="changes-card" label="Diff" width={780} height={460}>
+          <div style={{ padding: '32px 36px', background: 'white', borderRadius: 22, height: '100%', boxSizing: 'border-box' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20 }}>
+              {[
+                { t: 'Login', b: 'Collage de 3 fotos rotadas reemplaza el splash plano. Wordmark en Newsreader italic, titular emocional. Google + email como únicas opciones.' },
+                { t: 'Onboarding', b: 'Ilustración SVG (pin + zona) en lugar de emoji 📍. Newsreader con palabra clave en cursiva pink — coherente con landing/paywall.' },
+                { t: 'Avisos', b: 'Feed real con avatares de colores, tipos visuales para geo (pin pink), unread con punto + fondo blanco. Tabs Hoy/Semana implícitas por agrupación.' },
+                { t: 'Settings', b: 'Agrupados por intención (Cuenta, Captura, Notif, Privacidad). Toggles inline en lugar de pantallas separadas. Íconos brand chip 32×32.' },
+                { t: 'Álbum activo', b: 'Pantalla nueva: mapa con zona y tu posición, pill "EN ZONA · 12 min", feed live de actividad con barras de subida animadas y avatares de quien está aportando.' },
+              ].map((c, i) => (
+                <div key={i}>
+                  <div style={{ fontFamily: '"Newsreader", serif', fontSize: 22, color: '#1a1614', letterSpacing: -0.4, marginBottom: 6 }}>
+                    <span style={{ color: '#d4537e', fontStyle: 'italic' }}>{i + 1}.</span> {c.t}
+                  </div>
+                  <div style={{ fontFamily: 'Geist', fontSize: 12.5, color: '#5a514c', lineHeight: 1.55 }}>{c.b}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </DCArtboard>
+      </DCSection>
+    </DesignCanvas>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>

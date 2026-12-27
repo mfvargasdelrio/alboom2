@@ -1,0 +1,6 @@
+# Cloudflare Pages: /join/<id> sirve la página de invitación y /photo/<id> la
+# de foto compartida, sin cambiar la URL (rewrite 200, no redirección).
+# El destino debe ser /join/ o /photo/ y NO terminar en /index.html: Cloudflare
+# Pages ignora la regla si el destino termina en /index.html (la detecta como bucle).
+/join/*  /join/  200
+/photo/*  /photo/  200

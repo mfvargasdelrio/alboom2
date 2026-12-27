@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>alboom — Ícono corregido</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Newsreader:ital,wght@0,500;1,500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --brand: #d4537e;
+    --ink: #1a1614;
+    --sub: #5a514c;
+    --muted: #8a807a;
+    --cream: #f7f5f2;
+    --soft: #f0eeea;
+    --line: rgba(26,22,20,0.08);
+    --danger: #c9404b;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #e8e4dd; font-family: 'Geist', system-ui, sans-serif; color: var(--ink); padding: 60px 32px 120px; }
+  .container { max-width: 1100px; margin: 0 auto; }
+  .kicker { font-family: Geist; font-size: 11px; color: var(--brand); font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; }
+  h1 { font-family: 'Newsreader', serif; font-size: 72px; letter-spacing: -2.2px; line-height: 0.95; margin: 8px 0 0; font-weight: 500; }
+  h1 em { font-style: italic; color: var(--brand); }
+  p.lead { font-size: 16px; color: var(--sub); max-width: 660px; line-height: 1.6; margin-top: 18px; text-wrap: pretty; }
+
+  .section { margin-top: 40px; background: white; border-radius: 28px; padding: 36px; }
+  .section-title { font-family: 'Newsreader', serif; font-size: 28px; font-weight: 500; letter-spacing: -0.6px; margin-bottom: 6px; }
+  .section-title em { font-style: italic; color: var(--brand); }
+  .section-sub { font-size: 13.5px; color: var(--sub); margin-bottom: 24px; max-width: 620px; line-height: 1.55; }
+
+  /* before / after */
+  .ba { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  .ba-card { background: var(--cream); border-radius: 18px; padding: 24px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+  .ba-label { font-family: 'JetBrains Mono', monospace; font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; }
+  .ba-label.bad { color: var(--danger); }
+  .ba-label.good { color: #1f8a5b; }
+  .circle-mask { width: 150px; height: 150px; border-radius: 50%; overflow: hidden; box-shadow: 0 6px 16px -6px rgba(0,0,0,0.2); display: flex; align-items: center; justify-content: center; }
+  .ba-note { font-size: 12px; color: var(--sub); line-height: 1.5; text-align: center; }
+
+  /* mask previews */
+  .masks { display: flex; gap: 22px; flex-wrap: wrap; }
+  .mask-item { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .mask-box { width: 120px; height: 120px; overflow: hidden; box-shadow: 0 8px 20px -8px rgba(0,0,0,0.22); }
+  .mask-box.circle { border-radius: 50%; }
+  .mask-box.squircle { border-radius: 30%; }
+  .mask-box.rounded { border-radius: 22.37%; }
+  .mask-box.square { border-radius: 6px; }
+  .mask-box img { width: 100%; height: 100%; display: block; }
+  .mask-label { font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--muted); }
+
+  /* downloads */
+  .row { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-end; }
+  .card { background: var(--cream); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 8px; text-decoration: none; color: inherit; transition: transform .12s; }
+  .card:hover { transform: translateY(-2px); }
+  .card img { display: block; border-radius: 12px; }
+  .card .name { font-family: 'JetBrains Mono', monospace; font-size: 10px; color: var(--ink); text-align: center; }
+  .card .meta { font-family: 'JetBrains Mono', monospace; font-size: 9px; color: var(--muted); }
+  .card .dl { font-family: 'JetBrains Mono', monospace; font-size: 9px; color: var(--brand); opacity: 0; transition: opacity .12s; }
+  .card:hover .dl { opacity: 1; }
+
+  .note { background: var(--soft); border-radius: 14px; padding: 16px 20px; font-size: 12.5px; color: var(--sub); line-height: 1.6; margin-top: 20px; }
+  .note code { font-family: 'JetBrains Mono', monospace; font-size: 11px; background: white; padding: 2px 6px; border-radius: 4px; color: var(--ink); }
+  .note strong { color: var(--ink); }
+  .checker { background: repeating-conic-gradient(#e8e4dd 0% 25%, white 0% 50%) 50% / 16px 16px; }
+</style>
+</head>
+<body>
+<div class="container">
+
+  <header>
+    <div class="kicker">ÍCONO · CORREGIDO</div>
+    <h1>Ahora entra<br><em>completo.</em></h1>
+    <p class="lead">El problema: Android recorta cada ícono con una máscara (en tu teléfono, un círculo) y el pin ocupaba casi todo el alto, así que le cortaba la punta y la base. La solución es un <strong>ícono adaptativo</strong>: fondo rosa a sangre completa, con el pin reducido y centrado dentro de la "zona segura". Así sobrevive a cualquier forma de máscara.</p>
+  </header>
+
+  <!-- BEFORE / AFTER -->
+  <section class="section">
+    <div class="section-title">Antes / <em>después</em></div>
+    <p class="section-sub">Los dos bajo la misma máscara circular de tu launcher.</p>
+    <div class="ba">
+      <div class="ba-card">
+        <div class="ba-label bad">✗ Antes</div>
+        <div class="circle-mask" style="background: white;">
+          <img src="../png/alboom-icon-192-transparent.png" style="width: 150px; height: 150px;">
+        </div>
+        <div class="ba-note">El pin a sangre completa → el círculo le come la punta y la base. Sólo se ve la "a" y un borde rosa asomando.</div>
+      </div>
+      <div class="ba-card">
+        <div class="ba-label good">✓ Después</div>
+        <div class="circle-mask">
+          <img src="alboom-icon-512-circle.png" style="width: 150px; height: 150px;">
+        </div>
+        <div class="ba-note">Pin centrado en la zona segura, fondo rosa a sangre. Se lee entero, con respiro alrededor.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- MASK PREVIEWS -->
+  <section class="section">
+    <div class="section-title">Resiste <em>toda máscara</em></div>
+    <p class="section-sub">Mismo archivo, las 4 formas que usan los launchers de Android + iOS. Siempre completo.</p>
+    <div class="masks">
+      <div class="mask-item">
+        <div class="mask-box circle"><img src="alboom-icon-512-square.png"></div>
+        <div class="mask-label">círculo</div>
+      </div>
+      <div class="mask-item">
+        <div class="mask-box squircle"><img src="alboom-icon-512-square.png"></div>
+        <div class="mask-label">squircle</div>
+      </div>
+      <div class="mask-item">
+        <div class="mask-box rounded"><img src="alboom-icon-512-square.png"></div>
+        <div class="mask-label">iOS</div>
+      </div>
+      <div class="mask-item">
+        <div class="mask-box square"><img src="alboom-icon-512-square.png"></div>
+        <div class="mask-label">cuadrado</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- DOWNLOADS -->
+  <section class="section">
+    <div class="section-title">Para <em>subir</em></div>
+    <p class="section-sub">Todos a sangre completa (sin esquinas pre-cortadas) — las tiendas y el sistema operativo aplican la máscara solos.</p>
+
+    <div class="row" style="margin-bottom: 22px;">
+      <a class="card" href="alboom-icon-1024-square.png" download>
+        <img src="alboom-icon-1024-square.png" width="150" height="150">
+        <div class="name">alboom-icon-1024-square.png</div>
+        <div class="meta">1024 · iOS App Store</div>
+        <div class="dl">↓ PNG</div>
+      </a>
+      <a class="card" href="alboom-icon-512-square.png" download>
+        <img src="alboom-icon-512-square.png" width="120" height="120">
+        <div class="name">alboom-icon-512-square.png</div>
+        <div class="meta">512 · Google Play</div>
+        <div class="dl">↓ PNG</div>
+      </a>
+      <a class="card" href="alboom-icon-192-square.png" download>
+        <img src="alboom-icon-192-square.png" width="96" height="96">
+        <div class="name">alboom-icon-192-square.png</div>
+        <div class="meta">192 · in-app</div>
+        <div class="dl">↓ PNG</div>
+      </a>
+    </div>
+
+    <div class="section-title" style="font-size: 20px; margin-top: 8px;">Android adaptive (capas)</div>
+    <p class="section-sub" style="margin-bottom: 16px;">Si lo configurás en Expo / Android Studio con dos capas, usá estas. Foreground transparente + fondo rosa.</p>
+    <div class="row">
+      <a class="card" href="ic_launcher_foreground.png" download>
+        <div class="checker" style="border-radius: 12px;">
+          <img src="ic_launcher_foreground.png" width="120" height="120">
+        </div>
+        <div class="name">ic_launcher_foreground.png</div>
+        <div class="meta">432 · transparente</div>
+        <div class="dl">↓ PNG</div>
+      </a>
+      <a class="card" href="ic_launcher_background.png" download>
+        <img src="ic_launcher_background.png" width="120" height="120">
+        <div class="name">ic_launcher_background.png</div>
+        <div class="meta">432 · rosa sólido</div>
+        <div class="dl">↓ PNG</div>
+      </a>
+    </div>
+
+    <div class="note">
+      <strong>En Expo</strong> (app.json), apuntá a las capas adaptativas:
+      <pre style="font-family: 'JetBrains Mono', monospace; font-size: 11px; line-height: 1.7; margin-top: 10px; color: var(--ink); white-space: pre-wrap;">"android": {
+  "adaptiveIcon": {
+    "foregroundImage": "./assets/ic_launcher_foreground.png",
+    "backgroundColor": "#D4537E"
+  }
+},
+"icon": "./assets/alboom-icon-1024-square.png"</pre>
+      Con <code>backgroundColor</code> ni siquiera necesitás el PNG de fondo — Expo pinta el rosa solo.
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

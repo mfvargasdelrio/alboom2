@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.alboom",
+      "sha256_cert_fingerprints": [
+        "17:3D:AC:1B:4A:1C:66:03:2C:21:14:07:68:0F:FF:08:B3:C0:07:8F:C2:6D:AC:8C:B7:74:3A:07:EC:1D:5F:04"
+      ]
+    }
+  }
+]

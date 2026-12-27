@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>alboom — Dev Handoff</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --brand: #d4537e;
+    --brand-soft: #fbe7ee;
+    --ink: #1a1614;
+    --sub: #5a514c;
+    --muted: #8a807a;
+    --bg: #f7f5f2;
+    --soft: #f0eeea;
+    --line: rgba(26,22,20,0.08);
+    --sage: oklch(0.72 0.10 145);
+  }
+  html, body { margin: 0; padding: 0; background: #e8e4dd; font-family: 'Geist', system-ui, sans-serif; color: var(--ink); }
+  * { box-sizing: border-box; }
+  ::-webkit-scrollbar { display: none; }
+  body { padding: 60px 40px 120px; }
+  .container { max-width: 1280px; margin: 0 auto; }
+  .kicker { font-family: Geist; font-size: 11px; color: var(--brand); font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; }
+  h1 { font-family: 'Newsreader', serif; font-size: 88px; letter-spacing: -2.5px; line-height: 0.95; margin: 8px 0 0; }
+  .sub { font-family: Geist; font-size: 16px; color: var(--sub); max-width: 660px; line-height: 1.55; margin-top: 16px; text-wrap: pretty; }
+  .section { margin-top: 60px; background: white; border-radius: 28px; padding: 44px; }
+  .section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 28px; gap: 24px; flex-wrap: wrap; }
+  .section-title { font-family: 'Newsreader', serif; font-size: 38px; letter-spacing: -1px; line-height: 1; }
+  .section-sub { font-family: Geist; font-size: 13px; color: var(--muted); max-width: 460px; text-align: right; line-height: 1.5; }
+  .label { font-family: Geist; font-size: 10px; color: var(--muted); font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; margin-bottom: 10px; }
+  .mono { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--sub); }
+  pre { margin: 0; background: #1a1614; color: #f0eeea; padding: 24px; border-radius: 16px; font-family: 'JetBrains Mono', monospace; font-size: 11.5px; line-height: 1.7; overflow: auto; }
+  code.inline { font-family: 'JetBrains Mono', monospace; font-size: 11px; background: var(--brand-soft); color: var(--brand); padding: 2px 6px; border-radius: 4px; }
+  a.linkcard { display: block; padding: 18px 22px; background: var(--bg); border-radius: 16px; text-decoration: none; color: var(--ink); transition: background 150ms; border: 1px solid transparent; }
+  a.linkcard:hover { background: var(--brand-soft); border-color: var(--brand); }
+  table.spec { width: 100%; border-collapse: collapse; font-family: Geist; font-size: 13px; }
+  table.spec td { padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  table.spec tr:last-child td { border-bottom: none; }
+  table.spec td:first-child { font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: var(--sub); width: 180px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 100px; font-family: Geist; font-size: 11px; font-weight: 600; }
+  .pill.p0 { background: #C9404B; color: white; }
+  .pill.p1 { background: var(--brand); color: white; }
+  .pill.p2 { background: var(--brand-soft); color: var(--brand); }
+  .pill.p3 { background: var(--soft); color: var(--sub); }
+</style>
+</head>
+<body>
+
+<div class="container">
+
+  <!-- HERO -->
+  <header>
+    <div class="kicker">Fase 8 · Handoff a desarrollo</div>
+    <h1>Listo para <em style="font-family: 'Newsreader', serif; font-style: italic; color: var(--brand);">construir</em>.</h1>
+    <p class="sub">Todo lo que tu dev (o Claude Code) necesita para implementar alboom: índice de pantallas, tech stack recomendado, prompt de inicio, specs por componente, roadmap por sprints.</p>
+    <div style="display: flex; gap: 12px; margin-top: 28px; flex-wrap: wrap;">
+      <div class="pill p3">v1.1 · May 2026</div>
+      <div class="pill" style="background: var(--ink); color: white;">App existente · Expo SDK 54</div>
+      <div class="pill p2">Pulido incremental · sin migración</div>
+    </div>
+  </header>
+
+  <!-- INDEX -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 6px;">01 · Índice</div>
+        <div class="section-title">Todo el material.</div>
+      </div>
+      <div class="section-sub">Cada archivo es una pieza independiente. Abrí en orden o saltá al que necesites.</div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px;">
+      <a class="linkcard" href="Alboom Design System.html">
+        <div class="label">Sistema · referencia primaria</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">Design System</div>
+        <div style="font-family: Geist; font-size: 12px; color: var(--sub); margin-top: 6px; line-height: 1.5;">Tokens, color, tipografía, componentes, motion, íconos. CSS + Tailwind exports.</div>
+      </a>
+      <a class="linkcard" href="Alboom App v2.html">
+        <div class="label">Pantallas core · v2</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">Home · Álbum · Foto · Perfil</div>
+        <div style="font-family: Geist; font-size: 12px; color: var(--sub); margin-top: 6px; line-height: 1.5;">4 pantallas principales con Nav B y Newsreader.</div>
+      </a>
+      <a class="linkcard" href="Alboom App v3.html">
+        <div class="label">Wizard · v3</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">Nuevo álbum (3 pasos)</div>
+        <div style="font-family: Geist; font-size: 12px; color: var(--sub); margin-top: 6px; line-height: 1.5;">Básico → Detalles → Zona. Con mapa interactivo y radio.</div>
+      </a>
+      <a class="linkcard" href="Alboom App v3b.html">
+        <div class="label">Pantallas restantes · v3b</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">Login · Onboarding · Avisos · Ajustes · Activo</div>
+        <div style="font-family: Geist; font-size: 12px; color: var(--sub); margin-top: 6px; line-height: 1.5;">5 pantallas + diff de decisiones.</div>
+      </a>
+      <a class="linkcard" href="Alboom Microinteractions.html">
+        <div class="label">Motion · scrubeable</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">10 microinteracciones</div>
+        <div style="font-family: Geist; font-size: 12px; color: var(--sub); margin-top: 6px; line-height: 1.5;">Entrada/salida de zona, subida automática, invitar, reacción, etc.</div>
+      </a>
+      <a class="linkcard" href="Alboom Paywall.html">
+        <div class="label">Monetización</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">Paywall · Opción B</div>
+        <div style="font-family: Geist; font-size: 12px; color: var(--sub); margin-top: 6px; line-height: 1.5;">Plan Plus 5 USD/50 GB · Pro 20 USD/500 GB · Gratis 5 GB.</div>
+      </a>
+      <a class="linkcard" href="Alboom Onboarding.html">
+        <div class="label">First-run</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">Onboarding v2 (4 pasos)</div>
+        <div style="font-family: Geist; font-size: 12px; color: var(--sub); margin-top: 6px; line-height: 1.5;">Bienvenida → Permisos → Geo-zona → Listos.</div>
+      </a>
+      <a class="linkcard" href="Alboom Landing.html">
+        <div class="label">Web</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">Landing alboom.app</div>
+        <div style="font-family: Geist; font-size: 12px; color: var(--sub); margin-top: 6px; line-height: 1.5;">Página web pública alineada al sistema.</div>
+      </a>
+    </div>
+  </section>
+
+  <!-- STACK -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 6px;">02 · Stack actual</div>
+        <div class="section-title">Lo que ya tienes.</div>
+      </div>
+      <div class="section-sub">No se migra nada. El handoff se adapta al stack existente — solo entran los tokens, mockups visuales y motion.</div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+      <div style="padding: 26px; background: var(--bg); border-radius: 18px;">
+        <div class="pill" style="background: var(--sage); color: white; margin-bottom: 14px;">✓ Se mantiene</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 26px; letter-spacing: -0.5px;">React Native + Expo SDK 54</div>
+        <div style="font-family: Geist; font-size: 12.5px; color: var(--sub); margin-top: 10px; line-height: 1.6;">StyleSheet nativo, React Navigation, expo-location. Stack ya funciona en prod — no se toca.</div>
+        <div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--sub); margin-top: 14px; line-height: 1.7;">react-native · expo@54<br>StyleSheet (no NativeWind)<br>@react-navigation/native<br>expo-location · expo-media-library</div>
+      </div>
+      <div style="padding: 26px; background: var(--bg); border-radius: 18px;">
+        <div class="pill p1" style="margin-bottom: 14px;">+ Se agrega</div>
+        <div style="font-family: 'Newsreader', serif; font-size: 26px; letter-spacing: -0.5px;">theme.js + assets</div>
+        <div style="font-family: Geist; font-size: 12.5px; color: var(--sub); margin-top: 10px; line-height: 1.6;">Un solo archivo con tokens (color, type, radius, spacing, shadow) que se importa donde haga falta. Fuentes Newsreader + Geist con expo-font.</div>
+        <div style="font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--sub); margin-top: 14px; line-height: 1.7;">src/theme.js          ← tokens<br>assets/fonts/         ← Newsreader, Geist<br>src/animations/       ← Reanimated 3</div>
+      </div>
+    </div>
+
+    <div style="margin-top: 18px; padding: 18px 22px; background: #FFF8EC; border-radius: 14px; border-left: 4px solid #d97757; display: flex; gap: 14px;">
+      <div style="font-size: 22px;">✗</div>
+      <div>
+        <div style="font-family: Geist; font-size: 13px; font-weight: 700; color: #8a5a1a;">Lo que NO se hace</div>
+        <div style="font-family: Geist; font-size: 12.5px; color: var(--sub); margin-top: 4px; line-height: 1.55;">No migrar a NativeWind/Tailwind · No migrar a expo-router · No reescribir pantallas existentes desde cero. El cambio es visual y se aplica pantalla por pantalla, sin tocar la arquitectura.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- THEME.JS -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 6px;">03 · theme.js</div>
+        <div class="section-title">Tokens listos para pegar.</div>
+      </div>
+      <div class="section-sub">Un solo archivo. Importás <code class="inline">theme</code> donde haga falta — radius, spacing, colors, fonts, shadow. Compatible con StyleSheet sin librerías extra.</div>
+    </div>
+
+<pre>// src/theme.js
+// Sistema de diseño alboom v1 · pegar tal cual
+
+export const colors = {
+  brand:     '#D4537E',
+  brandSoft: '#FBE7EE',
+  ink:       '#1A1614',
+  sub:       '#5A514C',
+  muted:     '#8A807A',
+  cream:     '#F7F5F2',  // bg principal
+  soft:      '#F0EEEA',  // bg secundario / cards
+  line:      'rgba(26,22,20,0.08)',
+  sage:      '#7EB88E',  // éxito / activo (oklch .72 .10 145)
+  warn:      '#D97757',
+  danger:    '#C9404B',
+  white:     '#FFFFFF',
+};
+
+export const fonts = {
+  display: 'Newsreader',          // títulos, números hero, wordmark
+  displayItalic: 'Newsreader-Italic',
+  ui:      'Geist',               // todo el UI
+  uiMedium:'Geist-Medium',
+  uiBold:  'Geist-Bold',
+  mono:    'JetBrains Mono',
+};
+
+export const type = {
+  // display (Newsreader)
+  heroXL:  { fontFamily: fonts.display, fontSize: 56, letterSpacing: -1.5, lineHeight: 56 },
+  heroL:   { fontFamily: fonts.display, fontSize: 36, letterSpacing: -1,   lineHeight: 38 },
+  title:   { fontFamily: fonts.display, fontSize: 24, letterSpacing: -0.5, lineHeight: 28 },
+  // ui (Geist)
+  bodyL:   { fontFamily: fonts.ui,      fontSize: 16, lineHeight: 22 },
+  body:    { fontFamily: fonts.ui,      fontSize: 14, lineHeight: 20 },
+  caption: { fontFamily: fonts.ui,      fontSize: 12, lineHeight: 16 },
+  micro:   { fontFamily: fonts.uiBold,  fontSize: 10, lineHeight: 12,
+             letterSpacing: 0.8, textTransform: 'uppercase' },
+};
+
+export const radius = { xs: 4, sm: 10, md: 14, lg: 18, xl: 22, pill: 9999 };
+
+export const spacing = { '0': 0, '1': 4, '2': 8, '3': 12, '4': 16,
+                         '5': 20, '6': 24, '8': 32, '10': 40, '12': 48 };
+
+export const shadow = {
+  sm: { shadowColor: '#000', shadowOpacity: 0.06, shadowRadius: 6,
+        shadowOffset: { width: 0, height: 2 }, elevation: 2 },
+  md: { shadowColor: '#000', shadowOpacity: 0.10, shadowRadius: 14,
+        shadowOffset: { width: 0, height: 6 }, elevation: 6 },
+  brand: { shadowColor: colors.brand, shadowOpacity: 0.4, shadowRadius: 16,
+        shadowOffset: { width: 0, height: 6 }, elevation: 8 },
+};
+
+export const motion = {
+  duration: { fast: 120, base: 240, slow: 420 },
+  easing:   { standard: [0.2, 0, 0, 1], emphasis: [0.3, 0, 0.1, 1] },
+};
+
+export default { colors, fonts, type, radius, spacing, shadow, motion };</pre>
+
+    <div style="margin-top: 22px; display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+      <div style="padding: 22px; background: var(--bg); border-radius: 16px;">
+        <div class="label" style="margin-bottom: 10px;">Carga de fuentes — App.js</div>
+<pre style="font-size: 10.5px; padding: 16px;">import { useFonts } from 'expo-font';
+
+const [loaded] = useFonts({
+  'Newsreader':        require('./assets/fonts/Newsreader-Regular.ttf'),
+  'Newsreader-Italic': require('./assets/fonts/Newsreader-Italic.ttf'),
+  'Geist':             require('./assets/fonts/Geist-Regular.ttf'),
+  'Geist-Medium':      require('./assets/fonts/Geist-Medium.ttf'),
+  'Geist-Bold':        require('./assets/fonts/Geist-Bold.ttf'),
+});
+if (!loaded) return null;</pre>
+      </div>
+      <div style="padding: 22px; background: var(--bg); border-radius: 16px;">
+        <div class="label" style="margin-bottom: 10px;">Uso en pantallas</div>
+<pre style="font-size: 10.5px; padding: 16px;">import { colors, type, radius,
+         spacing, shadow } from '../theme';
+
+const styles = StyleSheet.create({
+  card: {
+    backgroundColor: colors.white,
+    padding: spacing[4],
+    borderRadius: radius.lg,
+    ...shadow.sm,
+  },
+  title: { ...type.title, color: colors.ink },
+});</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- KICKOFF -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 6px;">03b · Kickoff con Claude Code</div>
+        <div class="section-title">Pegar en el repo existente.</div>
+      </div>
+      <div class="section-sub">Para usar dentro del proyecto actual. Asume que ya hay <code class="inline">App.js</code>, navegación y pantallas funcionando.</div>
+    </div>
+
+<pre>Soy el fundador de alboom. La app YA EXISTE en producción:
+  - React Native + Expo SDK 54
+  - StyleSheet (no NativeWind)
+  - React Navigation (no expo-router)
+  - Geofencing con expo-location + expo-task-manager
+
+NO migres nada. NO reescribas pantallas desde cero.
+Lo que vamos a hacer es PULIDO VISUAL incremental.
+
+PLAN
+  1. Crear src/theme.js con los tokens del handoff (paso 03).
+  2. Cargar fuentes Newsreader + Geist con expo-font en App.js.
+  3. Por cada pantalla existente, en este orden:
+        a. Login        d. Wizard nuevo álbum   g. Foto detalle
+        b. Onboarding   e. Álbum                h. Avisos
+        c. Home         f. Álbum activo         i. Ajustes  j. Paywall
+     Refactor del StyleSheet de la pantalla para consumir tokens
+     (colors, type, radius, spacing, shadow) en vez de hex/px sueltos.
+     Comparar contra el mockup correspondiente (assets/app/05..12.jpeg)
+     y matchear layout, jerarquía y copy.
+
+REGLAS DE COPY
+  - Acento neutro (sin "vos"/"che"). Usa "tú" o evita pronombre.
+  - Cursiva del serif se reserva para 1 palabra emocional por título.
+  - Pink (brand) solo aparece cuando algo está activo/sucediendo.
+  - Hit-targets mínimos 44px.
+
+MICROINTERACCIONES (sprint final, no ahora)
+  Usar react-native-reanimated v3 para:
+    - Entrada/salida de zona (pulse del dot + transición de pill)
+    - Subida automática (progreso de contador)
+    - Reacción long-press (escala + selector)
+    - Pull-to-refresh (logo Newsreader como spinner)
+
+EMPEZÁ POR:
+  Paso 1 — crear src/theme.js exactamente como está en el handoff.
+  Mostrame el diff antes de tocar pantallas.
+  Luego paso 2 (fuentes). Luego seguimos pantalla por pantalla.</pre>
+  </section>
+
+  <!-- COMPONENT SPECS -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 6px;">04 · Specs de componentes</div>
+        <div class="section-title">Medidas exactas.</div>
+      </div>
+      <div class="section-sub">Los 6 componentes que se repiten en toda la app. Copy de specs literal a tu codebase.</div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;">
+      <!-- Button Primary -->
+      <div style="background: var(--bg); border-radius: 18px; padding: 26px;">
+        <div class="label" style="margin-bottom: 14px;">Button — Primary</div>
+        <button style="all:unset; cursor:pointer; padding: 14px 22px; border-radius: 14px; background: var(--brand); color: white; font-family: Geist; font-size: 14px; font-weight: 700; box-shadow: 0 6px 16px -6px rgba(212,83,126,0.6); display: block; text-align: center;">Crear álbum</button>
+        <table class="spec" style="margin-top: 18px;">
+          <tr><td>height</td><td>48px (min hit)</td></tr>
+          <tr><td>padding</td><td>14px 22px</td></tr>
+          <tr><td>radius</td><td>14px (md)</td></tr>
+          <tr><td>bg</td><td>brand</td></tr>
+          <tr><td>color</td><td>white</td></tr>
+          <tr><td>font</td><td>Geist 700 · 14px</td></tr>
+          <tr><td>shadow</td><td>0 6px 16px -6px brand/60%</td></tr>
+          <tr><td>active</td><td>scale(0.97) · 120ms</td></tr>
+        </table>
+      </div>
+
+      <!-- Pill EN ZONA -->
+      <div style="background: var(--bg); border-radius: 18px; padding: 26px;">
+        <div class="label" style="margin-bottom: 14px;">Pill — Status (EN ZONA)</div>
+        <div style="display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px 8px 10px; border-radius: 100px; background: var(--ink); color: white; font-family: Geist; font-size: 12px; font-weight: 700; letter-spacing: 0.3px;">
+          <span style="width: 7px; height: 7px; border-radius: 50%; background: var(--sage); box-shadow: 0 0 0 4px rgba(126,184,142,0.3);"></span>
+          EN ZONA · 12 MIN
+        </div>
+        <table class="spec" style="margin-top: 18px;">
+          <tr><td>padding</td><td>8px 14px 8px 10px</td></tr>
+          <tr><td>radius</td><td>pill (∞)</td></tr>
+          <tr><td>bg</td><td>ink</td></tr>
+          <tr><td>color</td><td>white</td></tr>
+          <tr><td>font</td><td>Geist 700 · 12px · uppercase</td></tr>
+          <tr><td>dot</td><td>7px · sage · halo 4px sage/30%</td></tr>
+          <tr><td>animation</td><td>halo pulse 1.5s loop</td></tr>
+        </table>
+      </div>
+
+      <!-- Album Card -->
+      <div style="background: var(--bg); border-radius: 18px; padding: 26px;">
+        <div class="label" style="margin-bottom: 14px;">Album Card</div>
+        <div style="background: white; border-radius: 18px; padding: 16px; box-shadow: 0 2px 6px rgba(0,0,0,0.04); max-width: 260px;">
+          <div style="aspect-ratio: 1.4; border-radius: 12px; background: linear-gradient(135deg, oklch(0.68 0.13 340), oklch(0.48 0.12 20)); margin-bottom: 12px;"></div>
+          <div style="font-family: 'Newsreader', serif; font-size: 20px; letter-spacing: -0.4px; line-height: 1.1;">Cumple <em>de Tomi</em></div>
+          <div style="font-family: Geist; font-size: 11px; color: var(--muted); margin-top: 4px;">247 fotos · 8 personas</div>
+        </div>
+        <table class="spec" style="margin-top: 18px;">
+          <tr><td>padding</td><td>16px</td></tr>
+          <tr><td>radius</td><td>18px (lg)</td></tr>
+          <tr><td>cover ratio</td><td>1.4 : 1</td></tr>
+          <tr><td>cover radius</td><td>12px</td></tr>
+          <tr><td>title</td><td>Newsreader · 20px · -0.4px</td></tr>
+          <tr><td>meta</td><td>Geist · 11px · muted</td></tr>
+          <tr><td>shadow</td><td>sm (0 2px 6px /6%)</td></tr>
+        </table>
+      </div>
+
+      <!-- List Item -->
+      <div style="background: var(--bg); border-radius: 18px; padding: 26px;">
+        <div class="label" style="margin-bottom: 14px;">List Item — Notification</div>
+        <div style="background: white; border-radius: 14px; padding: 12px 14px; display: flex; align-items: center; gap: 12px; max-width: 320px;">
+          <div style="width: 38px; height: 38px; border-radius: 50%; background: oklch(0.70 0.12 200); display: flex; align-items: center; justify-content: center; color: white; font-family: Geist; font-size: 14px; font-weight: 600; flex-shrink: 0;">L</div>
+          <div style="flex: 1; min-width: 0;">
+            <div style="font-family: Geist; font-size: 13px;"><b>Lucas</b> subió 12 fotos</div>
+            <div style="font-family: Geist; font-size: 11px; color: var(--muted); margin-top: 2px;">hace 2 min</div>
+          </div>
+          <div style="width: 8px; height: 8px; border-radius: 50%; background: var(--brand); flex-shrink: 0;"></div>
+        </div>
+        <table class="spec" style="margin-top: 18px;">
+          <tr><td>min-height</td><td>62px</td></tr>
+          <tr><td>padding</td><td>12px 14px</td></tr>
+          <tr><td>radius</td><td>14px (md)</td></tr>
+          <tr><td>avatar</td><td>38px · color = hash(userId)</td></tr>
+          <tr><td>gap</td><td>12px</td></tr>
+          <tr><td>unread dot</td><td>8px · brand</td></tr>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- GEOFENCING -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 6px;">05 · Geofencing</div>
+        <div class="section-title">El corazón técnico.</div>
+      </div>
+      <div class="section-sub">Subida automática por zona — esto es lo que hay que ejecutar bien o el producto no existe. Pseudocódigo en RN.</div>
+    </div>
+
+<pre>// lib/geofence.ts — Expo + Background Tasks
+
+import * as Location from 'expo-location';
+import * as TaskManager from 'expo-task-manager';
+import * as MediaLibrary from 'expo-media-library';
+
+const GEOFENCE_TASK = 'alboom-geofence';
+
+// 1. Registrar la task que corre en background
+TaskManager.defineTask(GEOFENCE_TASK, async ({ data, error }) => {
+  if (error) return;
+  const { eventType, region } = data;
+
+  if (eventType === Location.GeofencingEventType.Enter) {
+    await onEnterZone(region.identifier);   // zone = albumId
+  } else if (eventType === Location.GeofencingEventType.Exit) {
+    await onExitZone(region.identifier);
+  }
+});
+
+// 2. Al crear/editar un álbum con zona, registrar el geofence
+export async function watchAlbumZone(album) {
+  await Location.requestBackgroundPermissionsAsync();
+  await Location.startGeofencingAsync(GEOFENCE_TASK, [{
+    identifier: album.id,
+    latitude:  album.zone.lat,
+    longitude: album.zone.lng,
+    radius:    album.zone.radius,   // metros
+    notifyOnEnter: true,
+    notifyOnExit: true,
+  }]);
+}
+
+// 3. Al entrar, marcar el álbum como "activo" + escuchar nuevas fotos
+async function onEnterZone(albumId) {
+  await supabase.from('user_state').upsert({
+    user_id, active_album_id: albumId, entered_at: new Date(),
+  });
+  // Subir cualquier foto tomada DESDE entered_at hasta exit
+  await uploadPhotosTaken({ albumId, from: new Date() });
+  await sendLocalNotif('Entraste a [album.name]');
+}
+
+// 4. Al salir, dejar de subir y mostrar resumen
+async function onExitZone(albumId) {
+  await supabase.from('user_state').update({
+    active_album_id: null, exited_at: new Date(),
+  });
+  await sendLocalNotif('Saliste · subiste N fotos');
+}
+
+// 5. MediaLibrary subscription (foreground)
+MediaLibrary.addListener(async ({ insertedAssets }) => {
+  const active = await getActiveAlbum();
+  if (!active) return;
+  for (const asset of insertedAssets) {
+    if (isInZone(asset.location, active.zone)) {
+      await uploadToAlbum(asset, active.id);
+    }
+  }
+});</pre>
+
+    <div style="margin-top: 18px; padding: 18px 22px; background: #FFF8EC; border-radius: 14px; border-left: 4px solid #d97757; display: flex; gap: 14px;">
+      <div style="font-size: 22px;">⚠</div>
+      <div>
+        <div style="font-family: Geist; font-size: 13px; font-weight: 700; color: #8a5a1a;">Ojo en iOS</div>
+        <div style="font-family: Geist; font-size: 12.5px; color: var(--sub); margin-top: 4px; line-height: 1.55;">iOS limita a <b>20 regiones por app</b>. Si un usuario tiene más de 20 álbumes con zona, hay que rotar dinámicamente las regiones activas (por proximidad geográfica del usuario actual).</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ROADMAP -->
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <div class="kicker" style="margin-bottom: 6px;">06 · Roadmap</div>
+        <div class="section-title">8 sprints.</div>
+      </div>
+      <div class="section-sub">De setup a App Store. Cada sprint = 1 semana asumiendo 1 dev full-time.</div>
+    </div>
+
+    <table class="spec">
+      <tr><td style="width: 90px;"><span class="pill p0">W1</span></td><td><b>Fundamento</b><div style="color: var(--sub); margin-top: 4px;">Crear <code class="inline">src/theme.js</code> con todos los tokens. Cargar fuentes Newsreader + Geist con expo-font. Verificar render en una pantalla cualquiera.</div></td></tr>
+      <tr><td><span class="pill p1">W2</span></td><td><b>Login + Onboarding</b><div style="color: var(--sub); margin-top: 4px;">Refactor de StyleSheets para consumir tokens. Aplicar Newsreader en títulos y cursiva selectiva. Match contra mockups 05–06.</div></td></tr>
+      <tr><td><span class="pill p1">W3</span></td><td><b>Home + Wizard nuevo álbum</b><div style="color: var(--sub); margin-top: 4px;">Album cards con jerarquía nueva. Nav inferior B (edge minimal). 3 pasos del wizard con mapa interactivo.</div></td></tr>
+      <tr><td><span class="pill p1">W4</span></td><td><b>Álbum + Foto detalle + Álbum activo</b><div style="color: var(--sub); margin-top: 4px;">Grilla de fotos. Visor con reacciones/comentarios. Estado "En zona" con pill animada.</div></td></tr>
+      <tr><td><span class="pill p2">W5</span></td><td><b>Avisos + Ajustes + Paywall</b><div style="color: var(--sub); margin-top: 4px;">Feed con tabs. Settings completo. Paywall opción B (focal con toggle).</div></td></tr>
+      <tr><td><span class="pill p3">W6</span></td><td><b>Microinteracciones + Polish</b><div style="color: var(--sub); margin-top: 4px;">Reanimated 3: enter/exit zone, upload progress, reacción long-press, pull-to-refresh. QA cross-platform.</div></td></tr>
+    </table>
+
+    <div style="margin-top: 18px; font-family: Geist; font-size: 12.5px; color: var(--sub); line-height: 1.6; padding: 16px 20px; background: var(--bg); border-radius: 12px;">
+      <b style="color: var(--ink);">Nota:</b> el roadmap es de <b>pulido visual</b>, no de features. La arquitectura, geofencing, auth y backend ya existen — no se tocan. Cada semana es 1 dev refactorizando estilos pantalla por pantalla contra los mockups.
+    </div>
+
+    <div style="display: flex; gap: 10px; margin-top: 22px; flex-wrap: wrap;">
+      <div class="pill p0">P0 · Bloquea lanzar</div>
+      <div class="pill p1">P1 · Diferencial central</div>
+      <div class="pill p2">P2 · Engagement</div>
+      <div class="pill p3">P3 · Pulido</div>
+    </div>
+  </section>
+
+  <!-- NEXT -->
+  <section class="section" style="background: var(--ink); color: white;">
+    <div class="section-head" style="margin-bottom: 18px;">
+      <div>
+        <div class="kicker" style="margin-bottom: 6px;">07 · Próximos pasos</div>
+        <div class="section-title" style="color: white;">Qué falta opcional.</div>
+      </div>
+    </div>
+
+    <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px;">
+      <div style="padding: 22px; background: rgba(255,255,255,0.06); border-radius: 16px;">
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">App Store assets</div>
+        <div style="font-family: Geist; font-size: 12.5px; color: rgba(255,255,255,0.6); margin-top: 8px; line-height: 1.55;">5 screenshots 1290×2796 + ícono App Store + copy de ficha + preview video 15s.</div>
+      </div>
+      <div style="padding: 22px; background: rgba(255,255,255,0.06); border-radius: 16px;">
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">Estados de error</div>
+        <div style="font-family: Geist; font-size: 12.5px; color: rgba(255,255,255,0.6); margin-top: 8px; line-height: 1.55;">Sin internet, sin permisos, storage lleno, foto demasiado grande, álbum eliminado por owner.</div>
+      </div>
+      <div style="padding: 22px; background: rgba(255,255,255,0.06); border-radius: 16px;">
+        <div style="font-family: 'Newsreader', serif; font-size: 22px; letter-spacing: -0.4px;">Landing v2</div>
+        <div style="font-family: Geist; font-size: 12.5px; color: rgba(255,255,255,0.6); margin-top: 8px; line-height: 1.55;">Refresh de la landing actual usando el sistema completo + screenshots reales de la app.</div>
+      </div>
+    </div>
+
+    <div style="margin-top: 28px; padding: 22px 26px; background: var(--brand); border-radius: 16px; display: flex; align-items: center; gap: 18px;">
+      <div style="flex: 1;">
+        <div style="font-family: 'Newsreader', serif; font-size: 24px; letter-spacing: -0.4px; color: white;">¿Listos para que arranque el dev?</div>
+        <div style="font-family: Geist; font-size: 12.5px; color: rgba(255,255,255,0.85); margin-top: 6px;">Decime cuál de los 3 anteriores prefieres y lo armamos. O si querés, paso a empaquetar todo en un zip descargable.</div>
+      </div>
+    </div>
+  </section>
+
+</div>
+
+</body>
+</html>

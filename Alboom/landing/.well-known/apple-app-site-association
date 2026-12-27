@@ -1,0 +1,13 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["REEMPLAZAR_TEAM_ID.app.alboom"],
+        "components": [
+          { "/": "/join/*", "comment": "Invitaciones a albumes" },
+          { "/": "/photo/*", "comment": "Fotos compartidas" }
+        ]
+      }
+    ]
+  }
+}

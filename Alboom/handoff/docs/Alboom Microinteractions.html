@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>alboom — Microinteracciones</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400;1,6..72,500&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; padding: 0; background: #e8e4dd; font-family: 'Geist', system-ui, sans-serif; }
+  * { box-sizing: border-box; }
+  ::-webkit-scrollbar { display: none; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" integrity="sha384-hD6/rw4ppMLGNu3tX5cjIb+uRZ7UkRJ6BPkLpg4hAu/6onKUg4lLsHAs9EBPT82L" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" integrity="sha384-u6aeetuaXnQ38mYT8rp6sbXaQe3NL9t+IBXmnYxwkUI2Hw4bsp2Wvmx4yRQF1uAm" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" integrity="sha384-m08KidiNqLdpJqLq95G/LEi8Qvjl/xUYll3QILypMoQ65QorJ9Lvtp2RXYGBFj1y" crossorigin="anonymous"></script>
+
+<script type="text/babel" src="design-canvas.jsx"></script>
+<script type="text/babel" src="animations.jsx"></script>
+<script type="text/babel" src="screens/icons.jsx"></script>
+<script type="text/babel" src="screens/microinteractions.jsx"></script>
+
+<script type="text/babel">
+function SceneFrame({ title, kicker, body, sceneId, children, duration = 6 }) {
+  return (
+    <div style={{ width: '100%', height: '100%', background: '#1a1614', borderRadius: 22, overflow: 'hidden', position: 'relative', display: 'flex' }}>
+      {/* left: caption */}
+      <div style={{ width: 280, padding: '32px 28px', display: 'flex', flexDirection: 'column', gap: 0, background: '#0a0708', color: 'white', flexShrink: 0 }}>
+        <div style={{ fontFamily: 'Geist', fontSize: 10, color: '#d4537e', fontWeight: 700, letterSpacing: 1.2, textTransform: 'uppercase' }}>{kicker}</div>
+        <div style={{ fontFamily: '"Newsreader", serif', fontSize: 26, letterSpacing: -0.5, lineHeight: 1.1, marginTop: 10 }}>{title}</div>
+        <div style={{ fontFamily: 'Geist', fontSize: 12.5, color: 'rgba(255,255,255,0.6)', lineHeight: 1.55, marginTop: 14 }}>{body}</div>
+        <div style={{ flex: 1 }} />
+        <div style={{ fontFamily: 'Geist', fontSize: 10, color: 'rgba(255,255,255,0.35)', letterSpacing: 0.5 }}>loop · {duration}s · espacio = play/pausa</div>
+      </div>
+      {/* right: stage holding the phone */}
+      <div style={{ flex: 1, position: 'relative' }}>
+        <Stage width={420} height={720} duration={duration} background="#1a1614" persistKey={'alboom-' + sceneId}>
+          <div style={{ position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            {children}
+          </div>
+        </Stage>
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  return (
+    <DesignCanvas>
+      <DCSection id="intro" title="Microinteracciones · alboom" subtitle="10 momentos clave, animados">
+        <DCArtboard id="overview" label="Resumen" width={780} height={300}>
+          <div style={{ padding: '32px 36px', background: 'white', borderRadius: 22, height: '100%', boxSizing: 'border-box' }}>
+            <div style={{ fontFamily: 'Geist', fontSize: 11, color: '#d4537e', fontWeight: 700, letterSpacing: 1.2, textTransform: 'uppercase' }}>Fase 4 · Movimiento</div>
+            <div style={{ fontFamily: '"Newsreader", serif', fontSize: 32, color: '#1a1614', letterSpacing: -0.6, lineHeight: 1.1, marginTop: 10 }}>
+              El producto se siente <span style={{ fontStyle: 'italic', color: '#d4537e' }}>vivo</span> en 10 momentos.
+            </div>
+            <div style={{ fontFamily: 'Geist', fontSize: 13, color: '#5a514c', lineHeight: 1.6, marginTop: 14, maxWidth: 620 }}>
+              Cada escena dura ~6s y hace loop. Las animaciones priorizan claridad sobre adorno: pulse en la zona = entraste; barra que se llena = subida en curso; corazón burst = engagement social; foto cae con borde brillante = primera vez. Espacio para play/pausa, flechas para scrub.
+            </div>
+            <div style={{ display: 'flex', gap: 10, marginTop: 18, flexWrap: 'wrap' }}>
+              {['Entrada a zona', 'Subida automática', 'Reacción ❤', 'Primera foto', 'Dibujar zona', 'Invitar', 'Salir de zona', 'Comentario live', 'Cambiar álbum', 'Pull to refresh'].map((s, i) => (
+                <div key={i} style={{ padding: '6px 12px', borderRadius: 100, background: '#fbe7ee', fontFamily: 'Geist', fontSize: 12, fontWeight: 600, color: '#d4537e' }}>{i+1}. {s}</div>
+              ))}
+            </div>
+          </div>
+        </DCArtboard>
+      </DCSection>
+
+      <DCSection id="scenes" title="Las animaciones" subtitle="cada una es scrubeable e independiente">
+        <DCArtboard id="zone-enter" label="01 · Entrada a la zona" width={780} height={520}>
+          <SceneFrame
+            sceneId="zone-enter"
+            kicker="El momento clave"
+            title="Entrar a la zona."
+            body="Cuando cruzás el radio, el pin late, una píldora baja desde arriba ('ENTRASTE A...') y el álbum se activa abajo con el punto verde. Es la confirmación inequívoca de que la magia ya empezó."
+            duration={6}
+          >
+            <ZoneEnterScene />
+          </SceneFrame>
+        </DCArtboard>
+
+        <DCArtboard id="auto-upload" label="02 · Subida automática" width={780} height={520}>
+          <SceneFrame
+            sceneId="auto-upload"
+            kicker="La promesa central"
+            title="Suben solas."
+            body="Flash de cámara, la foto aparece en una tarjeta de cola que se llena con progreso, hace check verde y se transforma en un tile dentro de la grilla — con un halo pink que marca 'recién llegada'."
+            duration={6}
+          >
+            <AutoUploadScene />
+          </SceneFrame>
+        </DCArtboard>
+
+        <DCArtboard id="reaction" label="03 · Reacción ❤" width={780} height={520}>
+          <SceneFrame
+            sceneId="reaction"
+            kicker="Toque social"
+            title="Doble tap = corazón."
+            body="Ripple blanco, corazón gigante con overshoot, partículas que suben, y el contador inferior late con un +1. Gestos físicos clásicos pero con la paleta y el ritmo de alboom."
+            duration={6}
+          >
+            <ReactionScene />
+          </SceneFrame>
+        </DCArtboard>
+
+        <DCArtboard id="first-photo" label="04 · La primera foto" width={780} height={520}>
+          <SceneFrame
+            sceneId="first-photo"
+            kicker="Primera vez"
+            title="¡Llegaron las primeras!"
+            body="El empty state desaparece, baja un toast de notificación y las fotos caen en cascada con un overshoot. La primera lleva un badge '¡PRIMERA!' que celebra el milestone sin gritar."
+            duration={7}
+          >
+            <FirstPhotoScene />
+          </SceneFrame>
+        </DCArtboard>
+
+        <DCArtboard id="zone-draw" label="05 · Dibujar la zona" width={780} height={520}>
+          <SceneFrame
+            sceneId="zone-draw"
+            kicker="Onboarding"
+            title="Pinch para el radio."
+            body="Un dedo fantasma toca el centro, arrastra hacia afuera y el círculo crece junto con una etiqueta de metros. Al soltar, un pulse de confirmación y aparece la card con radio + personas dentro."
+            duration={6}
+          >
+            <ZoneDrawScene />
+          </SceneFrame>
+        </DCArtboard>
+
+        <DCArtboard id="invite" label="06 · Invitar a alguien" width={780} height={520}>
+          <SceneFrame
+            sceneId="invite"
+            kicker="Crecer el álbum"
+            title="Invitá con un link."
+            body="Tap en 'Copiar' → flash + toast 'Link copiado'. Un sobre vuela hacia la lista de miembros, donde aparece el nuevo avatar con halo pink y status 'Mateo se unió'. Compartir nunca fue tan literal."
+            duration={7}
+          >
+            <InviteScene />
+          </SceneFrame>
+        </DCArtboard>
+
+        <DCArtboard id="zone-leave" label="07 · Salir de la zona" width={780} height={520}>
+          <SceneFrame
+            sceneId="zone-leave"
+            kicker="Cierre del momento"
+            title="Saliste de la zona."
+            body="La última foto termina de subir (compromiso de no perder nada), el pin sale del círculo, la zona se desatura, baja la pill 'SALISTE DE...' y aparece un resumen — 47 fotos, 23 ❤, 4 personas. Cierre limpio."
+            duration={6}
+          >
+            <ZoneLeaveScene />
+          </SceneFrame>
+        </DCArtboard>
+
+        <DCArtboard id="comment-live" label="08 · Comentario en vivo" width={780} height={520}>
+          <SceneFrame
+            sceneId="comment-live"
+            kicker="Conversación"
+            title="Burbujas que aparecen vivas."
+            body="Ana está escribiendo (tres puntos pulsando), su comentario entra desde abajo con overshoot. Tap del corazón hace burst sobre la burbuja. Tu respuesta sale del otro lado en pink. Chat coloreado al estilo alboom."
+            duration={6}
+          >
+            <CommentLiveScene />
+          </SceneFrame>
+        </DCArtboard>
+
+        <DCArtboard id="switch-album" label="09 · Cambiar álbum activo" width={780} height={520}>
+          <SceneFrame
+            sceneId="switch-album"
+            kicker="Navegación"
+            title="Swipe entre álbumes."
+            body="Carrusel horizontal con shadow y escala diferenciada para el activo. La pill de estado cambia (EN ZONA / AYER / INACTIVO) y los dots indican posición. Pasaje suave que respeta el ritmo: 1.2s entre snaps."
+            duration={6}
+          >
+            <SwitchAlbumScene />
+          </SceneFrame>
+        </DCArtboard>
+
+        <DCArtboard id="pull-refresh" label="10 · Pull to refresh" width={780} height={520}>
+          <SceneFrame
+            sceneId="pull-refresh"
+            kicker="Gesture clásico"
+            title="Pull para sincronizar."
+            body="El contenido baja, aparece el spinner en pink que gira mientras dice 'Buscando fotos nuevas…'. Al volver, 3 fotos nuevas caen al tope con halo brillante. Pequeña fricción que confirma el sync."
+            duration={6}
+          >
+            <PullRefreshScene />
+          </SceneFrame>
+        </DCArtboard>
+      </DCSection>
+
+      <DCSection id="principles" title="Principios de motion" subtitle="cuándo, cómo y por qué">
+        <DCArtboard id="principles-card" label="Reglas" width={780} height={420}>
+          <div style={{ padding: '32px 36px', background: 'white', borderRadius: 22, height: '100%', boxSizing: 'border-box' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 22 }}>
+              {[
+                { t: 'Confirmar, no decorar', b: 'Animaciones siempre comunican un estado nuevo: subiendo, listo, en zona. Nunca por moverse.' },
+                { t: '300-600ms es la zona dulce', b: 'Más rápido se siente accidental; más lento traba el flujo. Los pulse ring de zona pueden ir a 1-2s porque son ambientales.' },
+                { t: 'Overshoot suave', b: 'easeOutBack para entradas de elementos importantes (píldora, corazón). easeOutCubic para slides funcionales (queue card).' },
+                { t: 'El brand entra con la animación', b: 'Pink solo aparece cuando algo sucede: halo de foto nueva, fill de progress, pulse de zona. En idle el UI es neutro.' },
+              ].map((p, i) => (
+                <div key={i}>
+                  <div style={{ fontFamily: '"Newsreader", serif', fontSize: 20, color: '#1a1614', letterSpacing: -0.3, marginBottom: 6 }}>
+                    <span style={{ color: '#d4537e', fontStyle: 'italic' }}>{i+1}.</span> {p.t}
+                  </div>
+                  <div style={{ fontFamily: 'Geist', fontSize: 12.5, color: '#5a514c', lineHeight: 1.55 }}>{p.b}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </DCArtboard>
+      </DCSection>
+    </DesignCanvas>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
