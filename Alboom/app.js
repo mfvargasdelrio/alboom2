@@ -3381,8 +3381,8 @@ function AlbumDetailScreen({ route, navigation }) {
           </TouchableOpacity>
         </View>
 
-        {/* EN VIVO pill si el álbum está activo */}
-        {isInDateRange() && (
+        {/* EN VIVO: en fecha y sin pausar (pausado no recibe fotos) */}
+        {isActive && isInDateRange() && (
           <View style={styles.albumLivePill}>
             <View style={{ width: 7, height: 7, justifyContent: 'center', alignItems: 'center' }}>
               {isUserInZone && (
