@@ -46,6 +46,13 @@ export const EventIcon = {
       <Path d="M18 7l7 7" stroke={c} strokeWidth={1.5} />
     </Svg>
   ),
+  house: (c, s = 26) => (
+    <Svg width={s} height={s} viewBox="0 0 32 32" fill="none">
+      <Path d="M4 15L16 5l12 10" stroke={c} strokeWidth={1.5} strokeLinecap="round" strokeLinejoin="round" />
+      <Path d="M7 13v14h18V13" stroke={c} strokeWidth={1.5} strokeLinejoin="round" />
+      <Path d="M13 27v-8h6v8" stroke={c} strokeWidth={1.5} strokeLinejoin="round" />
+    </Svg>
+  ),
   clock: (c, s = 26) => (
     <Svg width={s} height={s} viewBox="0 0 24 24" fill="none">
       <Circle cx={12} cy={12} r={9} stroke={c} strokeWidth={1.6} />
@@ -60,8 +67,9 @@ export const EventIcon = {
 export const EVENTS = [
   { id: 'cumple',   label: 'Cumpleaños',    icon: EventIcon.birthday, emoji: '🎂' },
   { id: 'boda',     label: 'Boda',          icon: EventIcon.ring,     emoji: '💍' },
-  { id: 'empresa',  label: 'Empresa',       icon: EventIcon.building, emoji: '🏢' },
   { id: 'viaje',    label: 'Viaje',         icon: EventIcon.plane,    emoji: '✈️' },
+  { id: 'casa',     label: 'Casa',          icon: EventIcon.house,    emoji: '🏠' },
+  { id: 'empresa',  label: 'Empresa',       icon: EventIcon.building, emoji: '🏢' },
   { id: 'festival', label: 'Festival',      icon: EventIcon.tent,     emoji: '🎪' },
   { id: 'custom',   label: 'Personalizado', icon: EventIcon.pencil,   emoji: '✏️' },
 ];

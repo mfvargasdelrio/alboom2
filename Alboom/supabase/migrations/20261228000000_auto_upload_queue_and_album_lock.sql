@@ -1,6 +1,6 @@
 -- ===========================================================================
 -- Subida automática (activación por persona y álbum + cola por teléfono)
--- y clave de álbumes privados.
+-- clave de álbumes privados, y entrar a un álbum con el link de invitación.
 --
 -- Cómo ejecutarlo: Supabase → SQL Editor → pegar todo → Run. Se puede repetir.
 -- Si algo falla no queda nada a medias (todo va en una transacción). Al final
@@ -314,17 +314,85 @@ begin
 end;
 $$;
 
--- ── 10. Quién puede llamar a cada función ───────────────────────────────────
+-- Ocultar guarda un solo valor por álbum, así que en uno compartido lo escondería a
+-- todos. Hasta que sea por persona, la base no lo permite en álbumes compartidos.
+create or replace function public.guard_album_lock()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if tg_table_name = 'albums' then
+    if new.is_locked and (new.privacy = 'publico' or exists (
+      select 1 from public.album_collaborators c where c.album_id = new.id and c.user_id <> new.owner_id
+    )) then
+      raise exception 'Un álbum compartido no se puede ocultar con clave';
+    end if;
+  elsif exists (select 1 from public.albums a where a.id = new.album_id and a.is_locked and a.owner_id <> new.user_id) then
+    raise exception 'Este álbum no está recibiendo invitados';
+  end if;
+  return new;
+end;
+$$;
+drop trigger if exists guard_album_lock on public.albums;
+create trigger guard_album_lock before insert or update of is_locked, privacy on public.albums
+  for each row when (new.is_locked) execute function public.guard_album_lock();
+drop trigger if exists guard_album_lock on public.album_collaborators;
+create trigger guard_album_lock before insert on public.album_collaborators
+  for each row execute function public.guard_album_lock();
+
+-- ── 10. Entrar con el link de invitación ────────────────────────────────────
+-- El link es la invitación: su identificador no se puede adivinar. Sin esto, el link
+-- de un álbum privado le decía "Link inválido" a quien todavía no era miembro.
+create or replace function public.get_album_invite(p_album uuid)
+returns table (album_id uuid, album_name text, album_emoji text, is_member boolean)
+language sql stable security definer set search_path = public
+as $$
+  select a.id, a.name::text, a.emoji::text, m.is_member
+  from public.albums a
+  cross join lateral (select a.owner_id = auth.uid() or exists (
+    select 1 from public.album_collaborators c where c.album_id = a.id and c.user_id = auth.uid()
+  ) as is_member) m
+  where a.id = p_album and auth.uid() is not null and (m.is_member or not a.is_locked);
+$$;
+
+create or replace function public.join_album(p_album uuid)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  owner uuid;
+begin
+  if auth.uid() is null then
+    raise exception 'Inicia sesión para unirte';
+  end if;
+  select a.owner_id into owner from public.albums a where a.id = p_album;
+  if not found then
+    raise exception 'Este álbum ya no existe';
+  end if;
+  -- Quien ya es parte conserva su rol
+  if owner = auth.uid() or exists (
+    select 1 from public.album_collaborators c where c.album_id = p_album and c.user_id = auth.uid()
+  ) then
+    return;
+  end if;
+  insert into public.album_collaborators (album_id, user_id, role) values (p_album, auth.uid(), 'collab');
+end;
+$$;
+
+-- ── 11. Quién puede llamar a cada función ───────────────────────────────────
 revoke execute on function
   public.can_auto_upload(uuid, uuid),
   public.remember_uploaded_asset(),
+  public.guard_album_lock(),
   public.set_auto_upload(uuid, boolean),
   public.enqueue_auto_uploads(text, jsonb),
   public.claim_pending_uploads(text, integer),
   public.has_album_lock(),
   public.verify_album_lock(text),
   public.set_album_lock(text, text),
-  public.clear_album_lock(text)
+  public.clear_album_lock(text),
+  public.get_album_invite(uuid),
+  public.join_album(uuid)
 from public, anon, authenticated;
 grant execute on function
   public.set_auto_upload(uuid, boolean),
@@ -333,7 +401,9 @@ grant execute on function
   public.has_album_lock(),
   public.verify_album_lock(text),
   public.set_album_lock(text, text),
-  public.clear_album_lock(text)
+  public.clear_album_lock(text),
+  public.get_album_invite(uuid),
+  public.join_album(uuid)
 to authenticated;
 
 commit;
@@ -358,5 +428,6 @@ from (values
     'photos.media_type no acepta photo o video'),
   ('Clave de álbumes privados', to_regprocedure('public.set_album_lock(text,text)') is not null
     and exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'albums' and column_name = 'is_locked'),
-    'falta la columna o la función')
+    'falta la columna o la función'),
+  ('Entrar con el link', to_regprocedure('public.join_album(uuid)') is not null, 'falta la función')
 ) as t(revision, bien, detalle);

@@ -4,9 +4,9 @@ import Svg, { Path } from 'react-native-svg';
 import { colors, F } from '../../theme';
 
 const STEPS = [
-  { n: 1, l: 'Básico' },
-  { n: 2, l: 'Detalles' },
-  { n: 3, l: 'Zona' },
+  { n: 1, l: 'Qué' },
+  { n: 2, l: 'Dónde' },
+  { n: 3, l: 'Cuándo' },
 ];
 
 // Stepper editorial: línea que se llena de rosa al avanzar, números en

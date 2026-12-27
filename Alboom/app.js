@@ -41,11 +41,11 @@ import { ReactionPicker } from './src/components/animations/ReactionPicker';
 import { RefreshLogo } from './src/components/animations/RefreshLogo';
 import { AnimatedTabBar } from './src/components/animations/AnimatedTabBar';
 import { CopyLinkButton } from './src/components/animations/CopyLinkButton';
-import { WizardSuccessScreen } from './src/components/animations/WizardSuccessScreen';
+import { QrCode } from './src/components/QrCode';
 import { PhotoActionsRow } from './src/components/PhotoActionsRow';
 import { Image as ExpoImage } from 'expo-image';
 import Stepper from './src/screens/CreateAlbum/Stepper';
-import { EVENTS, EventIcon } from './src/screens/CreateAlbum/EventTypeIcons';
+import { EVENTS } from './src/screens/CreateAlbum/EventTypeIcons';
 import { GoogleIcon, OnbCamera, OnbZone, OnbPeople, OnbPlans } from './src/screens/auth/Illustrations';
 import { PinIcon, PinCheckIcon, CameraIcon, EditIcon, RefreshIcon, SearchIcon, TrashIcon, CheckIcon, UploadIcon } from './src/screens/AutoUpload/AutoUploadIcons';
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
@@ -57,6 +57,7 @@ import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtRelative, formatByte
 import { albumHasZone, isInZone } from './src/utils/geo';
 import { dbToAlbum, normalizeRole, roleCanUpload, roleIsEditor } from './src/utils/album';
 import { getAssetKey } from './src/utils/autoUploadDecision';
+import { WHEN_OPTIONS, defaultsFor, rangeFor, stepRadius } from './src/utils/albumDefaults';
 import { classifyMedia } from './src/utils/cameraMedia';
 import { albumDateStart, albumDateEnd, passesDateFilter as assetPassesDateFilter } from './src/utils/dateFilters';
 import { sanitizeText, isValidUUID, validateImageBuffer, validateDeepLinkId } from './src/utils/security';
@@ -473,7 +474,7 @@ const addUploadedAssetIds = async (assetIds) => {
 
 // ── Pantalla para editar un álbum existente ──────────────────────────────
 // Dueño: todos los ajustes. Editor: nombre, emoji, calidad y fechas.
-// No edita la geometría de la zona (eso queda fijo al crear).
+// El dueño también puede mover y cambiar el radio de las zonas circulares.
 function EditAlbumScreen({ route, navigation }) {
   const C = useC();
   const styles = useStyles();
@@ -486,6 +487,7 @@ function EditAlbumScreen({ route, navigation }) {
     {id: 'empresa',  emoji: '🏢', label: 'Empresa'},
     {id: 'viaje',    emoji: '✈️',  label: 'Viaje'},
     {id: 'festival', emoji: '🎪', label: 'Festival'},
+    {id: 'casa',     emoji: '🏠', label: 'Casa'},
     {id: 'custom',   emoji: '✏️', label: 'Personalizado'},
   ];
 
@@ -514,6 +516,17 @@ function EditAlbumScreen({ route, navigation }) {
       setIsOwner(!!user && user.id === album.ownerId);
     })();
   }, []);
+
+  // Zonas: se guardan todas, aunque solo se editen los círculos
+  const [zones, setZones] = React.useState(() => Array.isArray(album.zones) && album.zones.length > 0 ? album.zones
+    : album.lat != null && album.zone_type !== 'polygon' ? [{ id: '1', name: 'Zona 1', type: 'circle', lat: album.lat, lon: album.lon, radius_km: album.radiusKm }] : []);
+  const [zonesChanged, setZonesChanged] = React.useState(false);
+  const [zoneIndex, setZoneIndex] = React.useState(() => Math.max(0, zones.findIndex(z => z.type === 'circle')));
+  const zone = zones[zoneIndex]?.type === 'circle' ? zones[zoneIndex] : null;
+  const changeZone = (values) => {
+    setZones(prev => prev.map((z, i) => i === zoneIndex ? { ...z, ...values } : z));
+    setZonesChanged(true);
+  };
 
   const formatDateUI = (date) => date.toLocaleDateString('es-CL', {day: 'numeric', month: 'short', year: 'numeric'});
   const formatTimeUI = (date) => date.toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit'});
@@ -544,6 +557,10 @@ function EditAlbumScreen({ route, navigation }) {
       payload.allow_collab_invites = allowCollabInvites;
       payload.allow_download = allowDownload;
       payload.max_photos_per_user = maxPhotosPerUser;
+      if (zonesChanged) {
+        payload.zones = JSON.stringify(zones);
+        if (zones[0].type === 'circle') Object.assign(payload, { lat: zones[0].lat, lon: zones[0].lon, radius_km: zones[0].radius_km });
+      }
     }
     const { error } = await supabase.from('albums').update(payload).eq('id', album.id);
 
@@ -551,6 +568,7 @@ function EditAlbumScreen({ route, navigation }) {
     if (error) {
       Alert.alert('Error', 'No se pudo guardar: ' + (error.message || ''));
     } else {
+      if (zonesChanged) registerGeofences().catch(() => {});
       Alert.alert('Cambios guardados', 'El álbum se actualizó correctamente.', [
         { text: 'OK', onPress: () => navigation.goBack() },
       ]);
@@ -692,6 +710,42 @@ function EditAlbumScreen({ route, navigation }) {
           </View>
         )}
 
+        {/* Lugar: mover el círculo y cambiar su radio */}
+        {isOwner && zone && (
+          <>
+            <Text style={[styles.editFieldLabel, {marginTop: 28}]}>LUGAR</Text>
+            {zones.length > 1 && (
+              <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10}}>
+                {zones.map((z, i) => z.type === 'circle' && (
+                  <TouchableOpacity key={z.id || i} onPress={() => setZoneIndex(i)} style={{minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 22, borderWidth: 1, borderColor: i === zoneIndex ? C.brand : C.border, backgroundColor: i === zoneIndex ? C.brandLight : C.surface}}>
+                    <Text style={{fontSize: 13, fontFamily: F.medium, color: C.text}}>{z.name || 'Zona ' + (i + 1)}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+            <View style={{height: 240, borderRadius: 16, overflow: 'hidden'}}>
+              <MapView
+                key={zoneIndex}
+                style={{flex: 1}}
+                initialRegion={{latitude: zone.lat, longitude: zone.lon, latitudeDelta: Math.max(0.01, zone.radius_km / 25), longitudeDelta: Math.max(0.01, zone.radius_km / 25)}}
+                poiClickEnabled={false}
+                onPress={(e) => { const { latitude, longitude } = e.nativeEvent.coordinate; changeZone({ lat: latitude, lon: longitude }); }}>
+                <Circle center={{latitude: zone.lat, longitude: zone.lon}} radius={zone.radius_km * 1000} strokeColor="rgba(212,83,126,0.9)" fillColor="rgba(212,83,126,0.15)" strokeWidth={2} />
+              </MapView>
+            </View>
+            <View style={{flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10}}>
+              <TouchableOpacity onPress={() => changeZone({ radius_km: stepRadius(zone.radius_km, -1) })} accessibilityLabel="Achicar la zona" style={{width: 44, height: 44, borderRadius: 22, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center'}}>
+                <Text style={{fontSize: 20, color: C.text}}>−</Text>
+              </TouchableOpacity>
+              <Text style={{fontSize: 15, fontFamily: F.semibold, color: C.text, minWidth: 64, textAlign: 'center'}}>{formatRadiusKm(zone.radius_km)}</Text>
+              <TouchableOpacity onPress={() => changeZone({ radius_km: stepRadius(zone.radius_km, 1) })} accessibilityLabel="Agrandar la zona" style={{width: 44, height: 44, borderRadius: 22, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center'}}>
+                <Text style={{fontSize: 20, color: C.text}}>+</Text>
+              </TouchableOpacity>
+              <Text style={{flex: 1, fontSize: 12, color: C.textFaint, fontFamily: F.regular}}>Toca el mapa para mover el círculo.</Text>
+            </View>
+          </>
+        )}
+
         {/* Calidad de subida */}
         <Text style={[styles.editFieldLabel, {marginTop: 28}]}>CALIDAD DE SUBIDA</Text>
         <View style={styles.editTabs}>
@@ -777,41 +831,36 @@ function NewAlbumScreen({ navigation }) {
   const [step, setStep] = React.useState(1);
   const [name, setName] = React.useState('');
   const [preset, setPreset] = React.useState('');
-  const [privacy, setPrivacy] = React.useState('privado');
   const [polygon, setPolygon] = React.useState([]);
   const [drawing, setDrawing] = React.useState(false);
-  const [startDate, setStartDate] = React.useState(new Date());
-  const [endDate, setEndDate] = React.useState(new Date(Date.now() + 5 * 24 * 60 * 60 * 1000));
-  const [showStartDate, setShowStartDate] = React.useState(false);
-  const [showStartTime, setShowStartTime] = React.useState(false);
-  const [showEndDate, setShowEndDate] = React.useState(false);
-  const [showEndTime, setShowEndTime] = React.useState(false);
-  const [showShareModal, setShowShareModal] = React.useState(false);
-  const [showSuccess, setShowSuccess] = React.useState(false);
-  const [createdLink, setCreatedLink] = React.useState('');
+  // Cuándo: la opción elegida y las fechas que resultan (null = mientras esté activo)
+  const [when, setWhen] = React.useState('today');
+  const [range, setRange] = React.useState(() => rangeFor({ when: 'today' }));
+  const [picking, setPicking] = React.useState(null); // selector de fecha u hora abierto
+  const [created, setCreated] = React.useState(null); // álbum recién creado
   const [saving, setSaving] = React.useState(false);
   // Zona geográfica
-  const [dateFilter, setDateFilter] = React.useState(true);
   const [maxPhotosPerUser, setMaxPhotosPerUser] = React.useState(null); // null = ilimitado
   const [albumQuality, setAlbumQuality] = React.useState('media');
   const [allowCollabInvites, setAllowCollabInvites] = React.useState(false);
   const [allowDownload, setAllowDownload] = React.useState(true);
   const [zoneType, setZoneType] = React.useState('circle');
-  const [radiusKm, setRadiusKm] = React.useState(0.5);
+  const [radiusKm, setRadiusKm] = React.useState(defaultsFor('').radiusKm);
   const [locationSearch, setLocationSearch] = React.useState('');
   const [locationSearching, setLocationSearching] = React.useState(false);
-  // Zonas del álbum. Una zona queda agregada apenas se marca en el mapa. La "activa"
-  // es la que se está editando: tocar el mapa la mueve, − / + cambian su radio y el
-  // campo de texto le pone nombre (opcional).
+  // Zonas del álbum. Una zona se agrega con un gesto: tocar el mapa o "Estoy aquí". La
+  // "activa" es la que se edita: tocar el mapa la mueve y − / + cambian su radio.
   const [zones, setZones] = React.useState([]);
   const [activeZoneId, setActiveZoneId] = React.useState(null);
-  const [mapHintSeen, setMapHintSeen] = React.useState(false);
+  // Hasta saber dónde está la persona, o qué lugar buscó, el mapa espera: no se puede
+  // marcar por error la ubicación inicial de Santiago.
+  const [mapPlaced, setMapPlaced] = React.useState(false);
   const [showAdvanced, setShowAdvanced] = React.useState(false);
   const [userLocation, setUserLocation] = React.useState(null);
   const [locating, setLocating] = React.useState(false);
   // El mapa NO se controla con estado: eso re-dibujaba toda la pantalla en cada
   // movimiento y peleaba con los gestos. Se mueve con mapRef; la última región
-  // conocida queda en regionRef (sirve de región inicial al volver al paso 3).
+  // conocida queda en regionRef (sirve de región inicial al volver al paso 2).
   const mapRef = React.useRef(null);
   const mapReadyRef = React.useRef(false);
   const regionRef = React.useRef({
@@ -828,7 +877,30 @@ function NewAlbumScreen({ navigation }) {
   // Cada búsqueda de "Mi ubicación" tiene su número; si cambia, la anterior quedó cancelada.
   const locateRun = React.useRef(0);
 
-  const albumLink = createdLink; // link real del álbum, disponible tras crearlo
+  const kind = defaultsFor(preset);
+  // El tipo propone radio, fechas y calidad. No pisa un lugar ya marcado en el mapa.
+  const choosePreset = (id) => {
+    const d = defaultsFor(id);
+    setPreset(id);
+    setWhen(d.when);
+    setRange(rangeFor({ when: d.when, type: id }));
+    setAlbumQuality(d.quality);
+    if (zones.length === 0) setRadiusKm(d.radiusKm);
+  };
+  const chooseWhen = (id) => {
+    setWhen(id);
+    setRange(rangeFor({ when: id, type: preset }));
+    if (id === 'day') setPicking('day');
+  };
+  // Fechas y horas exactas (Opciones avanzadas) y días de "Otro día"
+  const onPicked = (event, date) => {
+    const field = picking;
+    setPicking(null);
+    if (!date || event?.type === 'dismissed') return;
+    if (field === 'day') setRange(rangeFor({ when: 'day', type: preset, day: date }));
+    else if (field === 'lastDay') setRange(rangeFor({ when: 'day', type: preset, day: range.start, lastDay: date }));
+    else setRange(r => ({ ...r, [field.startsWith('start') ? 'start' : 'end']: date }));
+  };
 
   // Ubicación del teléfono.
   // · Aproximada: la última conocida, inmediata. Solo sirve para CENTRAR el mapa.
@@ -856,9 +928,9 @@ function NewAlbumScreen({ navigation }) {
     return toCoords(fresh);
   };
 
-  // Al llegar al paso 3, centrar el mapa en la ubicación del usuario (sin crear zona)
+  // Al llegar al paso 2, centrar el mapa en la ubicación del usuario (sin crear zona)
   React.useEffect(() => {
-    if (step !== 3) {
+    if (step !== 2) {
       mapReadyRef.current = false;
       locateRun.current++;       // cancela un "Mi ubicación" que siga esperando
       setLocating(false);
@@ -872,6 +944,7 @@ function NewAlbumScreen({ navigation }) {
         const coords = (await getRoughCoords()) || (await getPreciseCoords({ anyAccuracy: true }));
         if (!alive) return;
         setUserLocation(coords);
+        setMapPlaced(true);
         // Si ya hay zonas marcadas, no le movemos el mapa al usuario
         if ((latest.current.zones || []).length === 0) {
           moveMap({ ...coords, latitudeDelta: 0.02, longitudeDelta: 0.02 });
@@ -884,7 +957,7 @@ function NewAlbumScreen({ navigation }) {
   // Si se sale de la pantalla completa (botón atrás), cancelar también la búsqueda
   React.useEffect(() => () => { locateRun.current++; }, []);
 
-  // Botón "Mi ubicación": centra el mapa de inmediato y, en modo radio, deja la zona
+  // Botón "Estoy aquí": centra el mapa de inmediato y, en modo radio, deja la zona
   // donde estás, pero solo cuando tiene una posición precisa.
   const goToMyLocation = async () => {
     if (locating) return;
@@ -920,12 +993,14 @@ function NewAlbumScreen({ navigation }) {
       if (cancelled()) return;
       if (rough) {
         moveMap({ ...rough, latitudeDelta: 0.02, longitudeDelta: 0.02 });
+        setMapPlaced(true);
         centered = true;
       }
       // 2) La zona se marca solo con una posición precisa
       const coords = await getPreciseCoords();
       if (cancelled()) return;
       setUserLocation(coords);
+      setMapPlaced(true);
       if (userTouchedZones()) return;
       moveMap({ ...coords, latitudeDelta: 0.02, longitudeDelta: 0.02 });
       if (latest.current.zoneType === 'circle') latest.current.placeCircle(coords);
@@ -935,26 +1010,16 @@ function NewAlbumScreen({ navigation }) {
         'No pudimos ubicarte con precisión',
         centered
           ? 'El mapa quedó centrado cerca de ti. Toca el punto exacto para marcar la zona.'
-          : 'Revisa que el GPS esté activado y vuelve a intentarlo, o toca el mapa para marcar la zona.'
+          : 'Revisa que el GPS esté activado y vuelve a intentarlo, o busca el lugar por su nombre.'
       );
     } finally {
       if (!cancelled()) setLocating(false);
     }
   };
 
-  const presets = [
-    {id: 'cumple', emoji: '🎂', label: 'Cumpleanos'},
-    {id: 'boda', emoji: '💍', label: 'Boda'},
-    {id: 'empresa', emoji: '🏢', label: 'Empresa'},
-    {id: 'viaje', emoji: '✈️', label: 'Viaje'},
-    {id: 'festival', emoji: '🎪', label: 'Festival'},
-    {id: 'custom', emoji: '✏️', label: 'Personalizado'},
-  ];
-
-  const formatDate = (date) => date.toLocaleDateString('es-CL', {day: 'numeric', month: 'short', year: 'numeric'});
-  const formatDateNoYear = (date) => date.toLocaleDateString('es-CL', {day: 'numeric', month: 'short'});
+  const formatDay = (date) => date.toLocaleDateString('es-CL', {weekday: 'short', day: 'numeric', month: 'short'});
   const formatTime = (date) => date.toLocaleTimeString('es-CL', {hour: '2-digit', minute: '2-digit'});
-  const periodDays = Math.max(1, Math.ceil((endDate - startDate) / 86400000));
+  const describeRange = (r) => r ? 'Del ' + formatDay(r.start) + ' al ' + formatDay(r.end) : 'Sin fecha de término: tú decides cuándo cerrarlo';
 
   // Calcula el centroide de un polígono (para guardar lat/lon del álbum)
   const polygonCentroid = (points) => ({
@@ -969,12 +1034,8 @@ function NewAlbumScreen({ navigation }) {
       const results = await Location.geocodeAsync(locationSearch.trim());
       if (results && results.length > 0) {
         const { latitude, longitude } = results[0];
-        const newCoords = { latitude, longitude };
-        moveMap({ latitude, longitude, latitudeDelta: 0.05, longitudeDelta: 0.05 });
-        // Buscar un lugar equivale a marcarlo: en modo radio la zona activa queda ahí.
-        // En modo polígono se empieza un área nueva, para no unir puntos de dos lugares.
-        if (latest.current.zoneType === 'circle') latest.current.placeCircle(newCoords);
-        else latest.current.startNewZone();
+        moveMap({ latitude, longitude, latitudeDelta: 0.02, longitudeDelta: 0.02 });
+        setMapPlaced(true); // buscar solo acerca el mapa: la zona se marca tocándolo
       } else {
         Alert.alert('Ubicación no encontrada', 'Prueba con otro nombre (ej: "Roma, Italia")');
       }
@@ -1011,7 +1072,7 @@ function NewAlbumScreen({ navigation }) {
 
       const { data, error } = await supabase.from('albums').insert([{
         name: safeName,
-        emoji: presets.find(p => p.id === preset)?.emoji || '📸',
+        emoji: EVENTS.find(p => p.id === preset)?.emoji || '📸',
         owner_id: user.id,
         lat,
         lon,
@@ -1019,10 +1080,10 @@ function NewAlbumScreen({ navigation }) {
         polygon: polygonData,
         zone_type: zoneTypePrimary,
         zones: JSON.stringify(finalZones),
-        start_date: dateFilter ? startDate.toISOString() : null,
-        end_date: dateFilter ? endDate.toISOString() : null,
-        date_filter: dateFilter,
-        privacy,
+        start_date: range ? range.start.toISOString() : null,
+        end_date: range ? range.end.toISOString() : null,
+        date_filter: !!range,
+        privacy: 'privado',
         invite_link: link,
         plan: 'Free',
         max_photos_per_user: maxPhotosPerUser,
@@ -1049,37 +1110,15 @@ function NewAlbumScreen({ navigation }) {
     setSaving(true);
     const data = await saveAlbumToSupabase();
     setSaving(false);
-    if (data) { setCreatedLink(buildJoinUrl(data.id)); setShowSuccess(true); }
+    if (data) setCreated(data);
   };
 
-  const shareWhatsApp = () => {
-    const msg = encodeURIComponent(buildInviteMessage(name, albumLink));
-    Linking.openURL('whatsapp://send?text=' + msg);
-  };
-
-  const shareEmail = () => {
-    const subject = encodeURIComponent('Te invito al álbum ' + name + ' en alboom');
-    const body = encodeURIComponent(buildInviteMessage(name, albumLink));
-    Linking.openURL('mailto:?subject=' + subject + '&body=' + body);
-  };
-
-  const shareSMS = () => {
-    const msg = encodeURIComponent(buildInviteMessage(name, albumLink));
-    Linking.openURL('sms:?body=' + msg);
-  };
-
-  const shareNative = () => {
-    Share.share({message: buildInviteMessage(name, albumLink)});
-  };
-
-  const canCreate = zones.length > 0;
   const activeZone = zones.find(z => z.id === activeZoneId) || null;
   const zoneLabel = (z, i) => (z.name || '').trim() || 'Zona ' + (i + 1);
   const radiusLabel = formatRadiusKm(radiusKm);
 
   // Modo radio: marcar la zona. Si hay un círculo activo lo mueve; si no, crea uno.
   const placeCircle = (coord) => {
-    setMapHintSeen(true);
     if (activeZone && activeZone.type === 'circle') {
       setZones(prev => prev.map(z => z.id === activeZone.id
         ? { ...z, lat: coord.latitude, lon: coord.longitude } : z));
@@ -1093,59 +1132,51 @@ function NewAlbumScreen({ navigation }) {
     setActiveZoneId(id);
   };
 
-  const changeRadius = (deltaKm) => {
-    const next = +Math.max(0.1, radiusKm + deltaKm).toFixed(1);
+  const changeRadius = (direction) => {
+    const next = stepRadius(radiusKm, direction);
     setRadiusKm(next);
     if (activeZone && activeZone.type === 'circle') {
       setZones(prev => prev.map(z => z.id === activeZone.id ? { ...z, radius_km: next } : z));
     }
   };
 
-  // Modo polígono: 'polygon' guarda los puntos del área en curso. Con 3 o más puntos
-  // el área ya es una zona del álbum; con menos todavía no lo es (o deja de serlo).
+  // Afinar el borde: dibujar a mano el contorno de un círculo ya marcado. El círculo
+  // sigue siendo la zona hasta que hay 3 puntos, y se guarda para poder volver a él.
+  const circlesRef = React.useRef({}); // id de zona → círculo original
+  const refineBorder = () => {
+    circlesRef.current[activeZone.id] = activeZone;
+    setZoneType('polygon');
+    setDrawing(true);
+    setPolygon([]);
+  };
   const syncPolygon = (points) => {
     setPolygon(points);
-    const editingId = activeZone && activeZone.type === 'polygon' ? activeZone.id : null;
-    if (points.length >= 3) {
-      const center = polygonCentroid(points);
-      if (editingId) {
-        setZones(prev => prev.map(z => z.id === editingId
-          ? { ...z, lat: center.latitude, lon: center.longitude, points } : z));
-      } else {
-        const id = Date.now().toString();
-        setZones(prev => [...prev, {
-          id, name: '', type: 'polygon',
-          lat: center.latitude, lon: center.longitude, points,
-        }]);
-        setActiveZoneId(id);
-      }
-    } else if (editingId) {
-      setZones(prev => prev.filter(z => z.id !== editingId));
-      setActiveZoneId(null);
-    }
+    const circle = circlesRef.current[activeZoneId];
+    if (!circle) return;
+    const center = points.length >= 3 ? polygonCentroid(points) : null;
+    setZones(prev => prev.map(z => z.id !== circle.id ? z : center
+      ? { id: z.id, name: z.name, type: 'polygon', lat: center.latitude, lon: center.longitude, points }
+      : { ...circle, name: z.name }));
+  };
+  const backToCircle = () => {
+    syncPolygon([]);
+    setZoneType('circle');
+    setDrawing(false);
   };
 
-  // Deja de editar la zona actual: el próximo toque en el mapa crea otra.
+  // Agregar otro lugar (viajes): el próximo toque en el mapa crea una zona nueva.
   const startNewZone = () => {
     setActiveZoneId(null);
+    setZoneType('circle');
+    setDrawing(false);
     setPolygon([]);
-    setMapHintSeen(false);
-  };
-
-  // Cambiar entre Radio y Polígono no borra lo ya marcado: empieza una zona nueva.
-  const switchZoneType = (type) => {
-    if (type === zoneType) return;
-    setZoneType(type);
-    setDrawing(type === 'polygon');
-    startNewZone();
   };
 
   // Tocar una zona de la lista la deja activa para moverla, renombrarla o ajustarla.
   const selectZone = (z) => {
     setActiveZoneId(z.id);
     setZoneType(z.type);
-    setDrawing(false);
-    setMapHintSeen(true);
+    setDrawing(z.type === 'polygon');
     if (z.type === 'circle') { setRadiusKm(z.radius_km); setPolygon([]); }
     else { setPolygon(z.points); }
     moveMap({ ...regionRef.current, latitude: z.lat, longitude: z.lon });
@@ -1153,7 +1184,7 @@ function NewAlbumScreen({ navigation }) {
 
   const removeZone = (z) => {
     setZones(prev => prev.filter(x => x.id !== z.id));
-    if (z.id === activeZoneId) { setActiveZoneId(null); setPolygon([]); }
+    if (z.id === activeZoneId) startNewZone();
   };
 
   const renameActiveZone = (text) => {
@@ -1163,8 +1194,7 @@ function NewAlbumScreen({ navigation }) {
 
   // Un toque (o toque largo) en cualquier parte del mapa
   const handleMapTap = (coord) => {
-    if (!coord) return;
-    setMapHintSeen(true);
+    if (!coord || !mapPlaced) return;
     if (zoneType === 'circle') placeCircle(coord);
     else if (drawing) syncPolygon([...polygon, coord]);
   };
@@ -1180,12 +1210,12 @@ function NewAlbumScreen({ navigation }) {
     }
   };
 
-  // Por qué "Crear álbum" está deshabilitado (null = se puede crear)
-  const createBlockedReason = (saving || canCreate) ? null
-    : zoneType === 'circle' ? 'Toca el mapa para marcar la zona del álbum.'
-    : polygon.length > 0 ? 'Marca al menos 3 puntos para cerrar el área (llevas ' + polygon.length + ').'
-    : drawing ? 'Toca el mapa para marcar los puntos del área.'
-    : 'Pulsa "Dibujar" y toca el mapa para marcar el área.';
+  // Una sola línea bajo el mapa: qué hacer ahora
+  const mapHint = zoneType === 'polygon'
+    ? (polygon.length < 3 ? 'Toca el mapa para marcar el borde: ' + polygon.length + ' de 3 puntos.' : 'Sigue tocando el mapa para ajustar el borde.')
+    : activeZone ? 'Las fotos sacadas dentro del círculo entran al álbum. Toca el mapa para moverlo.'
+    : zones.length > 0 ? 'Toca el mapa donde está el otro lugar.'
+    : 'Toca el mapa donde es, o usa "Estoy aquí".';
 
   // Resumen de las opciones avanzadas, visible con la sección cerrada
   const advancedSummary = [
@@ -1196,32 +1226,61 @@ function NewAlbumScreen({ navigation }) {
     allowDownload ? 'Con descargas' : 'Sin descargas',
   ].join(' · ');
 
-  latest.current = { zones, zoneType, placeCircle, startNewZone };
+  latest.current = { zones, zoneType, placeCircle };
 
-  if (step === 3) {
+  // ── Listo: el código y el link, nada más ──
+  if (created) {
+    const link = buildJoinUrl(created.id);
+    return (
+      <ScrollView style={styles.container} contentContainerStyle={{flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 14}}>
+        <Text style={{fontSize: 30, fontFamily: F.display, color: C.text, letterSpacing: -0.6, textAlign: 'center'}}>
+          Comparte el <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>código</Text>
+        </Text>
+        <Text style={[T.body, {color: C.textSoft, textAlign: 'center'}]}>
+          Quien lo escanee o abra el link entra a "{created.name}" y puede subir fotos.
+        </Text>
+        <View style={{borderRadius: 18, overflow: 'hidden', marginVertical: 8}}>
+          <QrCode value={link} size={240} />
+        </View>
+        <Text selectable style={[T.caption, {color: C.textFaint, textAlign: 'center'}]}>{link}</Text>
+        <TouchableOpacity
+          style={[styles.btnPrimary, {alignSelf: 'stretch', marginHorizontal: 0, marginBottom: 0}]}
+          onPress={() => Share.share({message: buildInviteMessage(created.name, link)}).catch(() => {})}>
+          <Text style={styles.btnText}>Compartir link</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.btnGhost, {alignSelf: 'stretch', marginHorizontal: 0, marginTop: 0}]}
+          onPress={() => navigation.replace('AlbumDetail', { album: dbToAlbum(created) })}>
+          <Text style={styles.btnGhostText}>Ir al álbum</Text>
+        </TouchableOpacity>
+      </ScrollView>
+    );
+  }
+
+  if (step === 2) {
     return (
       <View style={{flex: 1, backgroundColor: C.bg}}>
 
-        {/* ── Hero pink compacto para step 3 ── */}
+        {/* ── Hero compacto del mapa ── */}
         <View style={styles.wizardHeroCompact}>
-          <TouchableOpacity onPress={() => setStep(2)} style={styles.albumHeroIconBtn} accessibilityLabel="Atrás">
+          <TouchableOpacity onPress={() => setStep(1)} style={styles.albumHeroIconBtn} accessibilityLabel="Atrás">
             <Text style={{fontSize: 18, color: 'white', fontFamily: F.semibold}}>←</Text>
           </TouchableOpacity>
           <Text style={styles.wizardHeroTitleCompact}>
-            Zona <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>geográfica</Text>
+            ¿<Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>Dónde</Text> es?
           </Text>
         </View>
 
-        {/* Stepper editorial — paso 3 */}
+        {/* Stepper editorial — paso 2 */}
         <View style={{paddingTop: 6, paddingBottom: 4}}>
-          <Stepper current={3} />
+          <Stepper current={2} />
         </View>
 
         {/* Buscador de ubicación */}
         <View style={{flexDirection: 'row', marginHorizontal: 16, marginBottom: 8, gap: 8}}>
           <TextInput
-            style={[styles.input, {flex: 1, marginBottom: 0, height: 40, fontSize: 13, paddingVertical: 0, paddingHorizontal: 14}]}
-            placeholder="Buscar ciudad o lugar..."
+            style={[styles.input, {flex: 1, marginBottom: 0, height: 44, fontSize: 14, paddingVertical: 0, paddingHorizontal: 14}]}
+            placeholder="Busca una dirección o lugar"
             placeholderTextColor={C.textFaint}
             value={locationSearch}
             onChangeText={setLocationSearch}
@@ -1229,7 +1288,7 @@ function NewAlbumScreen({ navigation }) {
             returnKeyType="search"
           />
           <TouchableOpacity
-            style={{backgroundColor: C.brand, borderRadius: 12, width: 40, height: 40, alignItems: 'center', justifyContent: 'center'}}
+            style={{backgroundColor: C.surface2, borderRadius: 12, width: 44, height: 44, alignItems: 'center', justifyContent: 'center'}}
             onPress={searchLocation}
             disabled={locationSearching}
             accessibilityLabel="Buscar ubicación">
@@ -1285,11 +1344,13 @@ function NewAlbumScreen({ navigation }) {
                   fillColor={fill}
                   strokeWidth={2}
                 />
-                <StaticMarker identifier={'zone:' + z.id} signature={zoneLabel(z, i) + (isActive ? '|activa' : '|otra')} coordinate={{ latitude: z.lat, longitude: z.lon }} anchor={{x: 0.5, y: 1}}>
+                <StaticMarker identifier={'zone:' + z.id} signature={(zones.length > 1 ? zoneLabel(z, i) : '') + (isActive ? '|activa' : '|otra')} coordinate={{ latitude: z.lat, longitude: z.lon }} anchor={{x: 0.5, y: 1}}>
                   <View style={{alignItems: 'center'}}>
+                    {zones.length > 1 && (
                     <View style={{backgroundColor: tagBg, borderRadius: 8, paddingHorizontal: 6, paddingVertical: 2, marginBottom: 2}}>
                       <Text style={{fontSize: 10, color: 'white', fontFamily: F.medium}}>{zoneLabel(z, i)}</Text>
                     </View>
+                    )}
                     <View style={{width: 10, height: 10, borderRadius: 5, backgroundColor: tagBg, borderWidth: 2, borderColor: 'white'}} />
                   </View>
                 </StaticMarker>
@@ -1319,135 +1380,42 @@ function NewAlbumScreen({ navigation }) {
           )}
         </MapView>
 
-        {/* ── Overlay: centrar en mi ubicación (esquina superior izquierda) ── */}
-        <TouchableOpacity
-          accessibilityLabel="Centrar en mi ubicación"
-          style={{
-            position: 'absolute', top: 10, left: 10,
-            backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 20,
-            paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm,
-            flexDirection: 'row', alignItems: 'center', gap: 6,
-          }}
-          onPress={goToMyLocation}
-          disabled={locating}>
-          {locating
-            ? <ActivityIndicator size="small" color={C.brand} />
-            : <Text style={{fontSize: 14}}>📍</Text>}
-          <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>{locating ? 'Buscando…' : 'Mi ubicación'}</Text>
-        </TouchableOpacity>
-
-        {/* ── Overlay: tipo de zona (esquina superior derecha del mapa) ── */}
-        <View style={{
-          position: 'absolute', top: 10, right: 10,
-          gap: 6,
-        }}>
+        {/* ── "Estoy aquí": marca la zona donde está la persona ── */}
+        {mapPlaced && zoneType === 'circle' && (
           <TouchableOpacity
             style={{
-              backgroundColor: zoneType === 'circle' ? C.brand : 'rgba(255,255,255,0.95)',
-              borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7,
-              ...C.shadowSm,
+              position: 'absolute', top: 10, left: 10, minHeight: 44,
+              backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 22,
+              paddingHorizontal: 16, ...C.shadowSm,
+              flexDirection: 'row', alignItems: 'center', gap: 8,
             }}
-            onPress={() => switchZoneType('circle')}>
-            <Text style={{fontSize: 12, fontFamily: F.semibold, color: zoneType === 'circle' ? 'white' : C.text}}>
-              📍 Radio
-            </Text>
+            onPress={goToMyLocation}
+            disabled={locating}>
+            {locating && <ActivityIndicator size="small" color={C.brand} />}
+            <Text style={{fontSize: 14, fontFamily: F.semibold, color: '#1A1614'}}>{locating ? 'Buscando…' : 'Estoy aquí'}</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            style={{
-              backgroundColor: zoneType === 'polygon' ? C.brand : 'rgba(255,255,255,0.95)',
-              borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7,
-              ...C.shadowSm,
-            }}
-            onPress={() => switchZoneType('polygon')}>
-            <Text style={{fontSize: 12, fontFamily: F.semibold, color: zoneType === 'polygon' ? 'white' : C.text}}>
-              ✏️ Polígono
-            </Text>
-          </TouchableOpacity>
-        </View>
+        )}
 
-        {/* ── Overlay: controles de radio (modo círculo) ── */}
-        {zoneType === 'circle' && (
-          <View style={{
-            position: 'absolute', bottom: 10, left: 10,
-            flexDirection: 'row', alignItems: 'center', gap: 6,
-          }}>
+        {/* ── Sin ubicación todavía: el mapa espera ── */}
+        {!mapPlaced && (
+          <View style={{...StyleSheet.absoluteFillObject, backgroundColor: C.bg, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 16}}>
+            <Text style={[T.body, {color: C.textSoft, textAlign: 'center'}]}>Busca el lugar arriba, o usa tu ubicación si ya estás ahí.</Text>
             <TouchableOpacity
-              style={{backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm}}
-              onPress={() => changeRadius(-0.5)}>
-              <Text style={{fontSize: 13, fontFamily: F.semibold, color: C.text}}>−</Text>
-            </TouchableOpacity>
-            <View style={{backgroundColor: C.brand, borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm}}>
-              <Text style={{fontSize: 12, fontFamily: F.bold, color: 'white'}}>{radiusLabel}</Text>
-            </View>
-            <TouchableOpacity
-              style={{backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm}}
-              onPress={() => changeRadius(0.5)}>
-              <Text style={{fontSize: 13, fontFamily: F.semibold, color: C.text}}>+</Text>
+              style={[styles.btnGhost, {marginHorizontal: 0, marginTop: 0, minHeight: 48, paddingHorizontal: 24, flexDirection: 'row', gap: 10}]}
+              onPress={goToMyLocation}
+              disabled={locating}>
+              {locating && <ActivityIndicator size="small" color={C.brand} />}
+              <Text style={styles.btnGhostText}>{locating ? 'Buscando…' : 'Estoy aquí'}</Text>
             </TouchableOpacity>
           </View>
         )}
-
-        {/* ── Overlay: controles de polígono ── */}
-        {zoneType === 'polygon' && (
-          <View style={{
-            position: 'absolute', bottom: 10, left: 10,
-            flexDirection: 'row', gap: 6, alignItems: 'center',
-          }}>
-            <TouchableOpacity
-              style={{
-                backgroundColor: drawing ? C.brand : 'rgba(255,255,255,0.95)',
-                borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm,
-              }}
-              onPress={() => setDrawing(!drawing)}>
-              <Text style={{fontSize: 12, fontFamily: F.semibold, color: drawing ? 'white' : C.text}}>
-                {drawing ? `✏️ ${polygon.length} pts` : '✏️ Dibujar'}
-              </Text>
-            </TouchableOpacity>
-            {polygon.length > 1 && (
-              <TouchableOpacity
-                style={{backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 20, paddingHorizontal: 12, paddingVertical: 7, ...C.shadowSm}}
-                onPress={() => syncPolygon(polygon.slice(0, -1))}>
-                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>↩</Text>
-              </TouchableOpacity>
-            )}
-            {polygon.length > 0 && (
-              <TouchableOpacity
-                style={{backgroundColor: 'rgba(255,255,255,0.95)', borderRadius: 20, paddingHorizontal: 10, paddingVertical: 7, ...C.shadowSm}}
-                onPress={() => syncPolygon([])}>
-                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.error}}>✕</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        )}
-
-        {/* ── Ayuda: una sola línea pegada abajo (no tapa el centro del mapa) y solo
-            hasta el primer toque. Vuelve al pedir "Otra zona" o cambiar de modo. ── */}
-        {!mapHintSeen && (
-          <View style={{
-            position:'absolute', bottom: 52, left: 16, right: 16,
-            alignItems:'center', pointerEvents:'none',
-          }}>
-            <View style={{
-              backgroundColor:'rgba(20,5,20,0.80)', borderRadius:14,
-              paddingHorizontal:14, paddingVertical:7,
-              borderWidth:1, borderColor:'rgba(201,75,117,0.45)',
-            }}>
-              <Text numberOfLines={1} style={{color:'white', fontSize:12, fontFamily:F.medium, textAlign:'center'}}>
-                {zoneType === 'circle'
-                  ? (zones.length === 0 ? '📍 Toca el mapa para marcar la zona' : '📍 Toca el mapa para marcar otra zona')
-                  : '✏️ Toca el mapa para marcar los puntos del área'}
-              </Text>
-            </View>
-          </View>
-        )}
-
         </View>{/* fin wrapper mapa */}
 
         {/* ── Panel inferior ── */}
         <View style={{backgroundColor: C.bg, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16}}>
 
           {/* Zonas del álbum: tocar una la deja activa para editarla */}
-          {zones.length > 0 && (
+          {zones.length > 1 && (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{marginBottom: 10}}>
               <View style={{flexDirection: 'row', gap: 6}}>
                 {zones.map((z, i) => {
@@ -1461,12 +1429,11 @@ function NewAlbumScreen({ navigation }) {
                       style={{
                         flexDirection: 'row', alignItems: 'center', gap: 6,
                         backgroundColor: isActive ? C.brandLight : C.successBg, borderRadius: 20,
-                        paddingHorizontal: 10, paddingVertical: 5,
+                        paddingHorizontal: 14, minHeight: 44,
                         borderWidth: 1, borderColor: isActive ? C.brand : C.successDark,
                       }}>
                       <Text style={{fontSize: 12, color: isActive ? C.brand : C.success, fontFamily: F.medium}}>
-                        {z.type === 'circle' ? '📍' : '✏️'} {zoneLabel(z, i)}
-                        {' · '}{z.type === 'circle' ? formatRadiusKm(z.radius_km) : 'polígono'}
+                        {zoneLabel(z, i)}{z.type === 'circle' ? ' · ' + formatRadiusKm(z.radius_km) : ''}
                       </Text>
                       <TouchableOpacity
                         onPress={() => removeZone(z)}
@@ -1481,91 +1448,79 @@ function NewAlbumScreen({ navigation }) {
             </ScrollView>
           )}
 
-          {/* Nombre (opcional) de la zona activa + empezar otra zona */}
-          <View style={{flexDirection: 'row', gap: 8, marginBottom: 10}}>
-            <TextInput
-              style={[styles.input, {flex: 1, marginBottom: 0, height: 42, fontSize: 13, paddingVertical: 0, paddingHorizontal: 14, opacity: activeZone ? 1 : 0.5}]}
-              placeholder={activeZone ? 'Nombre de la zona (opcional)' : 'Nombre de la zona: marca primero el mapa'}
-              placeholderTextColor={C.textFaint}
-              value={activeZone ? activeZone.name : ''}
-              onChangeText={renameActiveZone}
-              editable={!!activeZone}
-            />
-            <TouchableOpacity
-              style={{
-                backgroundColor: C.surface2,
-                borderRadius: 12, paddingHorizontal: 14, height: 42,
-                alignItems: 'center', justifyContent: 'center',
-                borderWidth: 1, borderColor: C.border,
-              }}
-              onPress={startNewZone}
-              disabled={!activeZone}
-              accessibilityLabel="Agregar otra zona">
-              <Text style={{fontSize: 13, fontFamily: F.semibold, color: activeZone ? C.text : C.textFaint}}>
-                + Otra zona
-              </Text>
-            </TouchableOpacity>
-          </View>
+          {mapPlaced && <Text style={[T.caption, {color: C.textSoft, marginBottom: 10}]}>{mapHint}</Text>}
+
+          {/* Tamaño del círculo, o ajuste del borde dibujado */}
+          {activeZone && (
+            <View style={{flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12}}>
+              {zoneType === 'circle' ? (
+                <>
+                  <TouchableOpacity
+                    onPress={() => changeRadius(-1)}
+                    accessibilityLabel="Achicar la zona"
+                    style={{width: 44, height: 44, borderRadius: 22, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center'}}>
+                    <Text style={{fontSize: 20, color: C.text}}>−</Text>
+                  </TouchableOpacity>
+                  <Text style={{fontSize: 15, fontFamily: F.semibold, color: C.text, minWidth: 64, textAlign: 'center'}}>{radiusLabel}</Text>
+                  <TouchableOpacity
+                    onPress={() => changeRadius(1)}
+                    accessibilityLabel="Agrandar la zona"
+                    style={{width: 44, height: 44, borderRadius: 22, backgroundColor: C.surface2, alignItems: 'center', justifyContent: 'center'}}>
+                    <Text style={{fontSize: 20, color: C.text}}>+</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <TouchableOpacity
+                  onPress={() => syncPolygon(polygon.slice(0, -1))}
+                  disabled={polygon.length === 0}
+                  style={{minHeight: 44, justifyContent: 'center', paddingRight: 12, opacity: polygon.length === 0 ? 0.4 : 1}}>
+                  <Text style={{fontSize: 14, fontFamily: F.semibold, color: C.text}}>Deshacer punto</Text>
+                </TouchableOpacity>
+              )}
+              <View style={{flex: 1}} />
+              {(zoneType === 'circle' || circlesRef.current[activeZoneId]) && (
+                <TouchableOpacity onPress={zoneType === 'circle' ? refineBorder : backToCircle} style={{minHeight: 44, justifyContent: 'center'}}>
+                  <Text style={{fontSize: 13, fontFamily: F.medium, color: C.textFaint, textDecorationLine: 'underline'}}>
+                    {zoneType === 'circle' ? 'Afinar el borde' : 'Volver al círculo'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
+
+          {/* Viajes: varios lugares, con nombre opcional */}
+          {kind.severalPlaces && activeZone && (
+            <View style={{flexDirection: 'row', gap: 8, marginBottom: 12}}>
+              <TextInput
+                style={[styles.input, {flex: 1, marginBottom: 0, height: 44, fontSize: 14, paddingVertical: 0, paddingHorizontal: 14}]}
+                placeholder="Nombre del lugar (opcional)"
+                placeholderTextColor={C.textFaint}
+                value={activeZone.name}
+                onChangeText={renameActiveZone}
+              />
+              <TouchableOpacity
+                style={{backgroundColor: C.surface2, borderRadius: 12, paddingHorizontal: 14, height: 44, alignItems: 'center', justifyContent: 'center'}}
+                onPress={startNewZone}>
+                <Text style={{fontSize: 13, fontFamily: F.semibold, color: C.text}}>Agregar otro lugar</Text>
+              </TouchableOpacity>
+            </View>
+          )}
 
           {/* Botones principales */}
           <View style={{flexDirection: 'row', gap: 10}}>
             <TouchableOpacity
               style={[styles.btnGhost, {flex: 1, marginHorizontal: 0, marginTop: 0, marginBottom: 0}]}
-              onPress={() => setStep(2)}>
+              onPress={() => setStep(1)}>
               <Text style={styles.btnGhostText}>← Atrás</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              style={[styles.btnPrimary, {flex: 2, marginHorizontal: 0, marginTop: 0, marginBottom: 0,
-                backgroundColor: '#1A1614',
-                opacity: (!canCreate || saving) ? 0.5 : 1}]}
-              disabled={!canCreate || saving}
-              onPress={handleCreateAlbum}>
-              <Text style={styles.btnText}>{saving ? 'Creando...' : 'Crear álbum ✓'}</Text>
+              style={[styles.btnPrimary, {flex: 2, marginHorizontal: 0, marginTop: 0, marginBottom: 0, opacity: zones.length === 0 ? 0.5 : 1}]}
+              disabled={zones.length === 0}
+              onPress={() => setStep(3)}>
+              <Text style={styles.btnText}>Siguiente: Cuándo →</Text>
             </TouchableOpacity>
           </View>
-          {createBlockedReason && (
-            <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular, textAlign: 'center', marginTop: 8}}>
-              {createBlockedReason}
-            </Text>
-          )}
         </View>
-
-        {/* Modal de compartir (igual que antes) */}
-        <Modal visible={showShareModal} transparent animationType="slide">
-          <View style={{flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end'}}>
-            <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 28, paddingBottom: 48}}>
-              <Text style={{fontSize: 20, fontFamily: F.medium, color: C.text, marginBottom: 6}}>Álbum creado 🎉</Text>
-              <Text style={{fontSize: 14, color: C.textFaint, marginBottom: 24}}>Comparte el link con tus colaboradores</Text>
-              <View style={{backgroundColor: C.surface2, borderRadius: 12, padding: 14, marginBottom: 20}}>
-                <Text style={{fontSize: 12, color: C.textSoft}}>{albumLink}</Text>
-              </View>
-              <TouchableOpacity onPress={shareWhatsApp} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: '#25D366', borderRadius: 14, padding: 16, marginBottom: 10}}>
-                <Text style={{fontSize: 22}}>💬</Text>
-                <Text style={{fontSize: 15, fontFamily: F.medium, color: 'white'}}>Compartir por WhatsApp</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={shareEmail} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, borderRadius: 14, padding: 16, marginBottom: 10, borderWidth: 0.5, borderColor: C.border}}>
-                <Text style={{fontSize: 22}}>📧</Text>
-                <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text}}>Enviar por Email</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={shareSMS} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, borderRadius: 14, padding: 16, marginBottom: 10, borderWidth: 0.5, borderColor: C.border}}>
-                <Text style={{fontSize: 22}}>📱</Text>
-                <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text}}>Enviar por SMS</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={shareNative} style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.surface, borderRadius: 14, padding: 16, marginBottom: 20, borderWidth: 0.5, borderColor: C.border}}>
-                <Text style={{fontSize: 22}}>↗️</Text>
-                <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text}}>Mas opciones</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => { setShowShareModal(false); navigation.goBack(); }} style={{alignItems: 'center', padding: 14}}>
-                <Text style={{fontSize: 14, color: C.textFaint}}>Saltar por ahora</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </Modal>
-        <WizardSuccessScreen
-          visible={showSuccess}
-          albumName={name}
-          onDone={() => { setShowSuccess(false); setShowShareModal(true); }}
-        />
       </View>
     );
   }
@@ -1574,14 +1529,16 @@ function NewAlbumScreen({ navigation }) {
     <ScrollView style={styles.container} keyboardShouldPersistTaps="handled" contentContainerStyle={{paddingBottom: 40}}>
       {/* ── Hero pink con título "Nuevo álbum" italic ── */}
       <View style={styles.wizardHero}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.albumHeroIconBtn} accessibilityLabel="Volver">
+        <TouchableOpacity onPress={() => step === 1 ? navigation.goBack() : setStep(2)} style={styles.albumHeroIconBtn} accessibilityLabel="Volver">
           <Text style={{fontSize: 18, color: 'white', fontFamily: F.semibold}}>←</Text>
         </TouchableOpacity>
         <Text style={styles.wizardHeroTitle}>
-          Nuevo <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>álbum</Text>
+          {step === 1
+            ? <>Nuevo <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>álbum</Text></>
+            : <>¿<Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>Cuándo</Text> es?</>}
         </Text>
         <Text style={styles.wizardHeroSub}>
-          Paso {step} de 3 · {step === 1 ? 'Información básica' : step === 2 ? 'Detalles' : 'Zona geográfica'}
+          Paso {step} de 3
         </Text>
       </View>
 
@@ -1611,7 +1568,7 @@ function NewAlbumScreen({ navigation }) {
                 return (
                   <TouchableOpacity
                     key={p.id}
-                    onPress={() => setPreset(p.id)}
+                    onPress={() => choosePreset(p.id)}
                     style={{
                       width: '31.5%', aspectRatio: 1 / 1.1, borderRadius: 16,
                       alignItems: 'center', justifyContent: 'center', gap: 8,
@@ -1632,27 +1589,48 @@ function NewAlbumScreen({ navigation }) {
               })}
             </View>
           </View>
-          <View style={styles.newAlbumSection}>
-            <Text style={styles.newAlbumLabel}>Privacidad</Text>
-            <View style={{flexDirection: 'row', gap: 8, backgroundColor: C.surface2, borderRadius: 14, padding: 4}}>
-              {[{id: 'privado', l: 'Solo invitados'}, {id: 'publico', l: 'Público'}].map(p => {
-                const active = privacy === p.id;
-                return (
-                  <TouchableOpacity
-                    key={p.id}
-                    onPress={() => setPrivacy(p.id)}
-                    style={[
-                      {flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center'},
-                      active && {backgroundColor: C.surface, ...shadow.sm},
-                    ]}>
-                    <Text style={{fontSize: 13, fontFamily: active ? F.semibold : F.regular, color: active ? C.text : C.textFaint}}>
-                      {p.l}
-                    </Text>
+          <TouchableOpacity
+            style={[styles.btnPrimary, {marginBottom: 20, opacity: name.trim().length < 2 ? 0.5 : 1}]}
+            disabled={name.trim().length < 2}
+            onPress={() => setStep(2)}>
+            <Text style={styles.btnText}>Siguiente: Dónde →</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {step === 3 && (
+        <View>
+          <View style={[styles.newAlbumSection, {gap: 8}]}>
+            {WHEN_OPTIONS.map(o => {
+              const active = when === o.id;
+              return (
+                <TouchableOpacity
+                  key={o.id}
+                  onPress={() => chooseWhen(o.id)}
+                  accessibilityRole="radio"
+                  accessibilityState={{checked: active}}
+                  style={{
+                    minHeight: 56, borderRadius: 16, paddingHorizontal: 18, paddingVertical: 10, justifyContent: 'center',
+                    backgroundColor: active ? C.brandLight : C.surface,
+                    borderWidth: active ? 1.5 : 1, borderColor: active ? C.brand : C.border,
+                  }}>
+                  <Text style={{fontSize: 16, fontFamily: active ? F.semibold : F.regular, color: C.text}}>{o.label}</Text>
+                  {active && <Text style={[T.caption, {color: C.textSoft, marginTop: 2}]}>{describeRange(range)}</Text>}
+                </TouchableOpacity>
+              );
+            })}
+            {when === 'day' && (
+              <View style={styles.configBlock}>
+                {[['day', preset === 'viaje' ? 'Desde' : 'Qué día', range.start], ...(preset === 'viaje' ? [['lastDay', 'Hasta', range.end]] : [])].map(([field, label, date]) => (
+                  <TouchableOpacity key={field} style={[styles.configRow, {minHeight: 48}]} onPress={() => setPicking(field)}>
+                    <Text style={styles.configLabel}>{label}</Text>
+                    <Text style={styles.configVal}>{formatDay(date)}</Text>
                   </TouchableOpacity>
-                );
-              })}
-            </View>
+                ))}
+              </View>
+            )}
           </View>
+
           {/* Opciones avanzadas: plegable y cerrada por defecto (permisos de colaboradores) */}
           <View style={styles.newAlbumSection}>
             <TouchableOpacity
@@ -1675,6 +1653,20 @@ function NewAlbumScreen({ navigation }) {
             </TouchableOpacity>
             {showAdvanced && (
               <View style={{marginTop: 14}}>
+            {range && (
+              <>
+                <Text style={styles.newAlbumLabel}>Fecha y hora exactas</Text>
+                <View style={[styles.configBlock, {marginBottom: 20}]}>
+                  {[['startDate', 'Empieza', formatDay(range.start)], ['startTime', 'Hora de inicio', formatTime(range.start)],
+                    ['endDate', 'Termina', formatDay(range.end)], ['endTime', 'Hora de término', formatTime(range.end)]].map(([field, label, value]) => (
+                    <TouchableOpacity key={field} style={[styles.configRow, {minHeight: 44}]} onPress={() => setPicking(field)}>
+                      <Text style={styles.configLabel}>{label}</Text>
+                      <Text style={styles.configVal}>{value}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </>
+            )}
             <Text style={styles.newAlbumLabel}>Permisos de colaboradores</Text>
             <View style={styles.configBlock}>
 
@@ -1747,104 +1739,30 @@ function NewAlbumScreen({ navigation }) {
             )}
           </View>
 
-          <TouchableOpacity
-            style={[styles.btnPrimary, {marginBottom: 20, opacity: name.length < 2 ? 0.5 : 1}]}
-            onPress={() => name.length >= 2 && setStep(2)}>
-            <Text style={styles.btnText}>Siguiente: Detalles →</Text>
-          </TouchableOpacity>
-        </View>
-      )}
 
-      {step === 2 && (
-        <View>
-          {/* Toggle filtro de fecha */}
-          <View style={styles.newAlbumSection}>
-            <View style={styles.configBlock}>
-              <View style={[styles.configRow, {borderBottomWidth: 0}]}>
-                <View style={{flex: 1}}>
-                  <Text style={styles.configLabel}>Limitar por fecha y hora</Text>
-                  <Text style={{fontSize: 11, color: C.textFaint, fontFamily: F.regular, marginTop: 2}}>
-                    {dateFilter ? 'Las fotos solo se suben durante el período definido' : 'Sin límite de tiempo — solo filtra por lugar'}
-                  </Text>
-                </View>
-                <AppToggle value={dateFilter} onPress={() => setDateFilter(v => !v)} accessibilityLabel="Filtrar por fecha" />
-              </View>
-            </View>
-          </View>
+          {picking && (
+            <DateTimePicker
+              value={picking === 'day' || picking.startsWith('start') ? range.start : range.end}
+              mode={picking.endsWith('Time') ? 'time' : 'date'}
+              display="default"
+              onChange={onPicked}
+            />
+          )}
 
-          {/* Pickers de fecha — solo si filtro está activado */}
-          {dateFilter && (
-            <>
-              <View style={styles.newAlbumSection}>
-                <Text style={styles.newAlbumLabel}>Inicio del evento</Text>
-                <View style={styles.configBlock}>
-                  <TouchableOpacity style={styles.configRow} onPress={() => setShowStartDate(true)}>
-                    <Text style={styles.configLabel}>Fecha inicio</Text>
-                    <Text style={styles.configVal}>{formatDate(startDate)}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]} onPress={() => setShowStartTime(true)}>
-                    <Text style={styles.configLabel}>Hora inicio</Text>
-                    <Text style={styles.configVal}>{formatTime(startDate)}</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-              <View style={styles.newAlbumSection}>
-                <Text style={styles.newAlbumLabel}>Cierre del evento</Text>
-                <View style={styles.configBlock}>
-                  <TouchableOpacity style={styles.configRow} onPress={() => setShowEndDate(true)}>
-                    <Text style={styles.configLabel}>Fecha cierre</Text>
-                    <Text style={styles.configVal}>{formatDate(endDate)}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={[styles.configRow, {borderBottomWidth: 0}]} onPress={() => setShowEndTime(true)}>
-                    <Text style={styles.configLabel}>Hora cierre</Text>
-                    <Text style={styles.configVal}>{formatTime(endDate)}</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-              <View style={styles.newAlbumSection}>
-                <View style={{flexDirection: 'row', alignItems: 'center', gap: 14, backgroundColor: C.brandLight, borderRadius: 18, padding: 16}}>
-                  <View style={{width: 44, height: 44, borderRadius: 12, backgroundColor: C.surface, alignItems: 'center', justifyContent: 'center'}}>
-                    {EventIcon.clock(C.brand, 22)}
-                  </View>
-                  <View style={{flex: 1}}>
-                    <Text style={{fontSize: 11, letterSpacing: 1.2, textTransform: 'uppercase', color: C.brand, fontFamily: F.semibold, marginBottom: 3}}>
-                      {periodDays} día{periodDays !== 1 ? 's' : ''}
-                    </Text>
-                    <Text style={{fontSize: 16, color: C.text, fontFamily: F.display}}>
-                      <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>Del </Text>
-                      {formatDateNoYear(startDate)}
-                      <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}> al </Text>
-                      {formatDate(endDate)}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-            </>
-          )}
-          {showStartDate && (
-            <DateTimePicker value={startDate} mode="date" display="default"
-              onChange={(e, d) => { setShowStartDate(false); if (d) setStartDate(d); }} />
-          )}
-          {showStartTime && (
-            <DateTimePicker value={startDate} mode="time" display="default"
-              onChange={(e, d) => { setShowStartTime(false); if (d) setStartDate(d); }} />
-          )}
-          {showEndDate && (
-            <DateTimePicker value={endDate} mode="date" display="default"
-              onChange={(e, d) => { setShowEndDate(false); if (d) setEndDate(d); }} />
-          )}
-          {showEndTime && (
-            <DateTimePicker value={endDate} mode="time" display="default"
-              onChange={(e, d) => { setShowEndTime(false); if (d) setEndDate(d); }} />
-          )}
           <View style={styles.actionRow}>
-            <TouchableOpacity style={[styles.btnGhost, {flex: 1, marginHorizontal: 0, marginRight: 8, marginTop: 0}]} onPress={() => setStep(1)}>
+            <TouchableOpacity style={[styles.btnGhost, {flex: 1, marginHorizontal: 0, marginRight: 8, marginTop: 0}]} onPress={() => setStep(2)}>
               <Text style={styles.btnGhostText}>← Atrás</Text>
             </TouchableOpacity>
-            <TouchableOpacity style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginTop: 0, marginBottom: 0}]} onPress={() => setStep(3)}>
-              <Text style={styles.btnText}>Siguiente: Zona →</Text>
+            <TouchableOpacity
+              style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginTop: 0, marginBottom: 0, opacity: saving || (range && range.end < range.start) ? 0.5 : 1}]}
+              disabled={saving || (range && range.end < range.start)}
+              onPress={handleCreateAlbum}>
+              <Text style={styles.btnText}>{saving ? 'Creando…' : 'Crear álbum'}</Text>
             </TouchableOpacity>
           </View>
+          {range && range.end < range.start && (
+            <Text style={[T.caption, {color: C.error, textAlign: 'center', marginTop: 8}]}>La fecha de término es anterior a la de inicio.</Text>
+          )}
         </View>
       )}
     </ScrollView>
@@ -7311,6 +7229,17 @@ function ShareAlbumScreen({ route, navigation }) {
     });
   }, []);
 
+  // La clave guarda un valor por álbum: en uno compartido lo ocultaría a todos. Se ofrece
+  // solo si no hay nadie más, y mientras está oculto no se puede invitar.
+  const isOwner = !!currentUserId && currentUserId === album.ownerId;
+  const [isShared, setIsShared] = React.useState(true); // hasta confirmar que no hay nadie más
+  React.useEffect(() => {
+    supabase.from('album_collaborators').select('user_id', { count: 'exact', head: true })
+      .eq('album_id', album.id).neq('user_id', album.ownerId)
+      .then(({ count, error }) => { if (!error) setIsShared(count > 0); });
+  }, []);
+  const canInvite = !isLocked && (isOwner || album.allowCollabInvites || isPublic);
+
   const inviteLink = buildJoinUrl(album?.id);
   const shareText = buildInviteMessage(album?.name || 'álbum', inviteLink);
 
@@ -7337,25 +7266,25 @@ function ShareAlbumScreen({ route, navigation }) {
     }
     const newVal = !isLocked;
     if (newVal) {
-      // Para bloquear necesitás tener una clave de álbumes privados creada.
       const { data: has } = await supabase.rpc('has_album_lock');
       if (!has) {
         Alert.alert(
           'Falta tu clave',
-          'Primero crea tu clave de álbumes privados en Perfil → Álbumes privados, y después bloquea este álbum.'
+          'Primero crea tu clave de álbumes privados en Perfil → Álbumes privados, y después oculta este álbum.'
         );
         return;
       }
     }
-    setIsLocked(newVal);
     setSavingPrivacy(true);
-    await supabase
+    const { error } = await supabase
       .from('albums')
       .update({ is_locked: newVal })
       .eq('id', album.id)
       .eq('owner_id', currentUserId);
     setSavingPrivacy(false);
-    if (newVal) AlbumLock.set(true); // el dueño acaba de bloquearlo; mantené visible esta sesión
+    if (error) { Alert.alert('No se pudo cambiar', 'Los álbumes compartidos no se pueden ocultar. Si no lo es, revisa tu conexión.'); return; }
+    setIsLocked(newVal);
+    if (newVal) AlbumLock.set(true); // recién ocultado: sigue visible en esta sesión
   };
 
   const handleShare = (method) => {
@@ -7398,23 +7327,25 @@ function ShareAlbumScreen({ route, navigation }) {
               <Text style={styles.configVal}>Album publico</Text>
               <Text style={styles.notifSettingDesc}>
                 {isPublic
-                  ? 'Cualquier persona con el link puede ver las fotos'
-                  : 'Solo los colaboradores invitados pueden ver las fotos'}
+                  ? 'Cualquier persona con cuenta en alboom puede ver las fotos'
+                  : 'Solo entra quien tenga el link o una invitación'}
               </Text>
             </View>
             <AppToggle value={isPublic} onPress={togglePrivacy} accessibilityLabel="Álbum público" />
           </View>
+          {(isLocked || (isOwner && !isPublic && !isShared)) && (
           <View style={[styles.configRow, { borderBottomWidth: 0 }]}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.configVal}>🔒 Álbum privado (con clave)</Text>
+              <Text style={styles.configVal}>Ocultar de tu inicio</Text>
               <Text style={styles.notifSettingDesc}>
                 {isLocked
-                  ? 'Oculto del listado; se abre con tu clave de álbumes privados'
-                  : 'Protegelo con tu clave personal (Carpeta privada)'}
+                  ? 'Oculto: se muestra con tu clave. Para invitar a alguien, primero deja de ocultarlo.'
+                  : 'Se muestra solo con tu clave. Disponible mientras no lo compartas.'}
               </Text>
             </View>
-            <AppToggle value={isLocked} onPress={toggleLock} accessibilityLabel="Álbum privado con clave" />
+            <AppToggle value={isLocked} onPress={toggleLock} accessibilityLabel="Ocultar de tu inicio" />
           </View>
+          )}
         </View>
         {savingPrivacy && (
           <Text style={{ fontSize: 12, color: C.textFaint, marginTop: 6, paddingHorizontal: 2 }}>
@@ -7423,18 +7354,21 @@ function ShareAlbumScreen({ route, navigation }) {
         )}
       </View>
 
-      {/* Link */}
+      {canInvite && (
+      <>
+      {/* Código QR y link: la forma principal de invitar */}
       <View style={styles.newAlbumSection}>
-        <Text style={styles.newAlbumLabel}>Link del album</Text>
-        <View style={[styles.inviteLinkBox, { marginBottom: 10, opacity: isPublic ? 1 : 0.45 }]}>
-          <Text style={[styles.inviteLinkText, { flex: 1 }]} numberOfLines={1}>{inviteLink}</Text>
-          <CopyLinkButton onPress={() => handleShare('link')} disabled={!isPublic} />
+        <Text style={styles.newAlbumLabel}>Código para unirse</Text>
+        <View style={{ alignItems: 'center', paddingVertical: 16, backgroundColor: C.surface, borderRadius: 16, ...C.shadowSm }}>
+          <QrCode value={inviteLink} size={220} />
+          <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginTop: 10 }}>
+            Quien lo escanee entra al álbum y puede subir fotos
+          </Text>
         </View>
-        {!isPublic && (
-          <View style={styles.shareWarning}>
-            <Text style={styles.shareWarningText}>Activa el album publico para compartir el link</Text>
-          </View>
-        )}
+        <View style={[styles.inviteLinkBox, { marginTop: 10 }]}>
+          <Text style={[styles.inviteLinkText, { flex: 1 }]} numberOfLines={1}>{inviteLink}</Text>
+          <CopyLinkButton onPress={() => handleShare('link')} />
+        </View>
       </View>
 
       {/* Botones de compartir */}
@@ -7449,9 +7383,9 @@ function ShareAlbumScreen({ route, navigation }) {
           ].map(s => (
             <TouchableOpacity
               key={s.label}
-              style={[styles.shareOption, !isPublic && { opacity: 0.4 }]}
-              onPress={() => isPublic && handleShare(s.method)}
-              activeOpacity={isPublic ? 0.7 : 1}>
+              style={styles.shareOption}
+              onPress={() => handleShare(s.method)}
+              activeOpacity={0.7}>
               <View style={styles.shareOptionIcon}>
                 <Text style={{ fontSize: 24 }}>{s.emoji}</Text>
               </View>
@@ -7461,8 +7395,14 @@ function ShareAlbumScreen({ route, navigation }) {
         </View>
       </View>
 
+      </>
+      )}
+      {!canInvite && !isLocked && currentUserId && (
+        <Text style={{ fontSize: 13, color: C.textFaint, paddingHorizontal: 20, marginBottom: 16 }}>Solo quien creó este álbum puede invitar.</Text>
+      )}
+
       {/* Invitar colaboradores directos — solo si el anfitrión lo permite */}
-      {(album.allowCollabInvites || currentUserId === album.ownerId) && (
+      {!isLocked && (album.allowCollabInvites || isOwner) && (
         <View style={styles.newAlbumSection}>
           <Text style={styles.newAlbumLabel}>Invitar colaboradores</Text>
           <TouchableOpacity
@@ -7491,23 +7431,6 @@ function ShareAlbumScreen({ route, navigation }) {
           </View>
         </View>
       </View>
-      {/* Código QR del álbum */}
-      {isPublic && (
-        <View style={styles.newAlbumSection}>
-          <Text style={styles.newAlbumLabel}>Código QR</Text>
-          <View style={{ alignItems: 'center', paddingVertical: 16, backgroundColor: C.surface, borderRadius: 16, ...C.shadowSm }}>
-            <Image
-              source={{ uri: `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(inviteLink)}&bgcolor=ffffff&color=000000&qzone=2` }}
-              style={{ width: 220, height: 220, borderRadius: 10 }}
-              resizeMode="contain"
-            />
-            <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginTop: 10 }}>
-              Escanea para unirte al álbum
-            </Text>
-          </View>
-        </View>
-      )}
-
       <View style={{ height: 40 }} />
     </ScrollView>
   );
@@ -9942,61 +9865,43 @@ function App() {
         AsyncStorage.setItem('pendingJoinUrl', url).catch(() => {});
         return;
       }
-      // Buscar el álbum: por ID (UUID) o por invite_link (slug-code)
-      let albumQuery;
-      if (isUUID) {
-        albumQuery = supabase.from('albums').select('*').eq('id', albumId).single();
-      } else {
-        albumQuery = supabase.from('albums').select('*').eq('invite_link', `alubum://join/${albumId}`).single();
+      const openAlbum = async (id) => {
+        const { data: row } = await supabase.from('albums').select('*').eq('id', id).maybeSingle();
+        if (!row || !navigationRef.current) return;
+        navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
+        setTimeout(() => {
+          navigationRef.current?.navigate('Inicio', { screen: 'AlbumDetail', params: { album: dbToAlbum(row) } });
+        }, 400);
+      };
+      // Links antiguos (nombre + código): se busca el id del álbum
+      let id = isUUID ? albumId : null;
+      if (!id) {
+        const { data } = await supabase.from('albums').select('id').eq('invite_link', `alubum://join/${albumId}`).maybeSingle();
+        id = data?.id;
       }
-      const { data: album } = await albumQuery;
-      if (!album) {
-        Alert.alert('Link inválido', 'No encontramos el álbum asociado a este link. Puede que haya sido eliminado o el link sea incorrecto.');
+      // El link es la invitación: la base entrega el nombre aunque el álbum sea privado
+      const { data: found, error } = id ? await supabase.rpc('get_album_invite', { p_album: id }) : {};
+      if (error) {
+        Alert.alert('No pudimos abrir la invitación', 'Revisa tu conexión y vuelve a tocar el link.');
         return;
       }
-      // Verificar si ya es colaborador
-      const { data: existing } = await supabase
-        .from('album_collaborators')
-        .select('user_id')
-        .eq('album_id', album.id)
-        .eq('user_id', user.id)
-        .maybeSingle();
-      if (existing) {
-        // Ya es miembro — navegar directamente sin preguntar
-        if (navigationRef.current) {
-          navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
-          setTimeout(() => {
-            navigationRef.current?.navigate('Inicio', {
-              screen: 'AlbumDetail',
-              params: { album: dbToAlbum(album) },
-            });
-          }, 400);
-        }
+      const invite = found?.[0];
+      if (!invite) {
+        Alert.alert('Link inválido', 'Este álbum ya no existe o no está recibiendo invitados. Pídele a quien te invitó que te lo envíe de nuevo.');
         return;
       }
-      // Mostrar confirmación antes de unirse
+      if (invite.is_member) { openAlbum(id); return; }
       Alert.alert(
-        `Unirte a "${album.name}"`,
-        `${album.emoji || '📸'} Alguien te invitó a este álbum compartido. ¿Quieres unirte como colaborador?`,
+        `Unirte a "${invite.album_name}"`,
+        `${invite.album_emoji || '📸'} Vas a poder ver las fotos de todos y subir las tuyas.`,
         [
-          { text: 'Cancelar', style: 'cancel' },
+          { text: 'Ahora no', style: 'cancel' },
           {
             text: 'Unirme',
             onPress: async () => {
-              // Unir al usuario como colaborador
-              await supabase.from('album_collaborators').upsert(
-                { album_id: album.id, user_id: user.id, role: 'collab' },
-                { onConflict: 'album_id,user_id' }
-              );
-              if (navigationRef.current) {
-                navigationRef.current.reset({ index: 0, routes: [{ name: 'Main' }] });
-                setTimeout(() => {
-                  navigationRef.current?.navigate('Inicio', {
-                    screen: 'AlbumDetail',
-                    params: { album: dbToAlbum(album) },
-                  });
-                }, 400);
-              }
+              const { error: joinError } = await supabase.rpc('join_album', { p_album: id });
+              if (joinError) { Alert.alert('No pudimos unirte', 'Revisa tu conexión y vuelve a tocar el link.'); return; }
+              openAlbum(id);
             },
           },
         ]

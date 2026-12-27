@@ -14,6 +14,7 @@ export const PRESETS = [
   { id: 'empresa', emoji: '🏢', label: 'Empresa' },
   { id: 'viaje', emoji: '✈️', label: 'Viaje' },
   { id: 'festival', emoji: '🎪', label: 'Festival' },
+  { id: 'casa', emoji: '🏠', label: 'Casa' },
   { id: 'custom', emoji: '✏️', label: 'Personalizado' },
 ];
 
