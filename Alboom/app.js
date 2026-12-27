@@ -100,7 +100,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 19 · link seguro';
+const BUILD_TAG = 'build 20 · inicio en grilla';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -3754,7 +3754,7 @@ function AlbumDetailScreen({ route, navigation }) {
                   <View style={{flex:1}}>
                     <Text style={[styles.configLabel, {fontSize: 14}]}>Álbum activo</Text>
                     <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
-                      {isActive ? 'Aceptando fotos de todos' : 'Pausado — nadie puede subir fotos'}
+                      {isActive ? 'Aceptando fotos de todos' : 'Pausado: las fotos no se suben solas'}
                     </Text>
                   </View>
                   <AppToggle value={isActive} onPress={() => toggleAlbumActive(!isActive)} accessibilityLabel="Activar álbum" />
@@ -3765,7 +3765,7 @@ function AlbumDetailScreen({ route, navigation }) {
                   <View style={{flex:1}}>
                     <Text style={[styles.configLabel, {fontSize: 14}]}>Mis subidas</Text>
                     <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
-                      {uploadPaused ? 'Pausadas — no subirás fotos a este álbum' : 'Activas'}
+                      {uploadPaused ? 'Pausadas: tus fotos no se suben solas' : 'Activas'}
                     </Text>
                   </View>
                   <AppToggle value={!uploadPaused} onPress={() => toggleMyUploadPaused(!uploadPaused)} accessibilityLabel="Activar subida de fotos" />
