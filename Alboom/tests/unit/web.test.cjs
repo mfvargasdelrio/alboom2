@@ -9,7 +9,7 @@ const plain = (v) => JSON.parse(JSON.stringify(v)); // los objetos vienen de otr
 const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 
 const form = (extra) => ({
-  name: ' Cumpleaños de Sofía ', preset: 'cumple', privacy: 'privado', dateFilter: true,
+  name: ' Cumpleaños de Sofía ', preset: 'cumple', dateFilter: true,
   start: '2026-12-27', end: '2026-12-31', maxPhotos: null, quality: 'media', allowInvites: false, allowDownload: true,
   zones: [{ id: '1', name: '', type: 'circle', lat: -33.4, lon: -70.6, radius_km: 0.5 }], ...extra,
 });

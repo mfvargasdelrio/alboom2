@@ -15,7 +15,7 @@
   var $ = function (id) { return document.getElementById(id); };
   var show = function (id, visible) { $(id).hidden = !visible; };
 
-  // El id viene en la ruta (/join/<id>) o, como respaldo, en ?id=<id>.
+  // El código de invitación viene en la ruta (/join/<código>) o, como respaldo, en ?id=<id>.
   // UUID, o el formato antiguo nombre-código (ese se puede adivinar: solo abre la app).
   var id = (function () {
     var fromPath = location.pathname.match(/\/join\/([^/]+)/);
@@ -39,7 +39,7 @@
   // ── Servidor ──────────────────────────────────────────────────────────────
   // Error con .code: no_existe | clave | clave_incorrecta | espera | servidor | red
   function ask(extra) {
-    var body = Object.assign({ album: id, clave: password }, extra);
+    var body = Object.assign({ codigo: id, clave: password }, extra);
     return fetch(SUPABASE_URL + '/functions/v1/album-web', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     }).then(function (res) {
@@ -87,7 +87,7 @@
 
   function invalid() {
     $('title').innerHTML = 'Link de invitación <em>inválido</em>';
-    text($('status'), 'Este link está incompleto o el álbum ya no existe. Pídele a quien te invitó que te lo envíe de nuevo.');
+    text($('status'), 'Este link está incompleto, lo cambiaron o el álbum ya no existe. Pídele a quien te invitó que te lo envíe de nuevo.');
   }
 
   $('retry').onclick = start;
@@ -177,8 +177,7 @@
 
   // ── Unirme: abre la app; si no está, explica cómo conseguirla ─────────────
   function join() {
-    // unirme=1: la persona ya eligió aquí, la app no vuelve a preguntar.
-    var appLink = 'alboom://join/' + id + '?unirme=1';
+    var appLink = 'alboom://join/' + id;
     var phone = stores.isAndroid || stores.isIOS;
     $('install-text').textContent = !phone
       ? 'Las fotos se suben desde el teléfono: abre este mismo link ahí y toca «Unirme y subir fotos».'
@@ -329,7 +328,7 @@
         if (!user) return askAccount(sb, false);
         return sb.rpc('get_album_invite', { p_album: id }).then(function (r) {
           var invite = check(r)[0];
-          return invite && invite.is_member ? { sb: sb, user: user } : askAccount(sb, true);
+          return invite && invite.is_member ? { sb: sb, user: user, albumId: invite.album_id } : askAccount(sb, true);
         });
       });
     });
@@ -387,7 +386,9 @@
           }
           return sb.rpc('join_album', { p_album: id }).then(function (r) {
             check(r);
-            result = { sb: sb, user: user };
+            return sb.rpc('get_album_invite', { p_album: id });
+          }).then(function (r) {
+            result = { sb: sb, user: user, albumId: check(r)[0].album_id };
             $('account').close();
           });
         }).catch(function (e) {
@@ -442,15 +443,15 @@
   function notify(me, photo, type, what, body) {
     var name = (me.user.user_metadata && me.user.user_metadata.full_name) || 'Alguien';
     Promise.all([
-      me.sb.from('album_collaborators').select('user_id').eq('album_id', id),
-      me.sb.from('albums').select('owner_id').eq('id', id).maybeSingle()
+      me.sb.from('album_collaborators').select('user_id').eq('album_id', me.albumId),
+      me.sb.from('albums').select('owner_id').eq('id', me.albumId).maybeSingle()
     ]).then(function (r) {
       var people = new Set((r[0].data || []).map(function (c) { return c.user_id; }));
       if (r[1].data) people.add(r[1].data.owner_id);
       people.delete(me.user.id);
       if (people.size === 0) return;
       return me.sb.from('notifications').insert(Array.from(people, function (userId) {
-        return { user_id: userId, type: type, title: name + what, body: body, data: { album_id: id, photo_id: photo.id }, read: false };
+        return { user_id: userId, type: type, title: name + what, body: body, data: { album_id: me.albumId, photo_id: photo.id }, read: false };
       }));
     }).catch(function () {});
   }

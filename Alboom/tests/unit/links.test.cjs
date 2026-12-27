@@ -147,12 +147,16 @@ test('links: app.json y .well-known coinciden con JOIN_HOSTS y app.alboom', () =
   assert.deepEqual(detail.components.map((c) => c['/']).sort(), ['/join/*', '/photo/*']);
 });
 
-test('links: solo el boton "Unirme" de la web entra al album sin preguntar', () => {
-  const chosen = `alboom://join/${UUID}?unirme=1`;
-  assert.equal(links.choseToJoin(chosen), true);
-  assert.equal(links.parseJoinUrl(chosen), UUID);
-  for (const url of [`alboom://join/${UUID}`, links.buildJoinUrl(UUID), links.buildJoinUrl(UUID) + '?unirme=1', `alboom://photo/${UUID}?unirme=1`, null, undefined]) {
-    assert.equal(links.choseToJoin(url), false, String(url));
+test('links: el link sale del codigo de invitacion, no del id del album', () => {
+  const invites = loadModule('src/services/invites.js', { react: { default: {} }, '../../supabase': { supabase: {} } });
+  const ready = invites.inviteFrom({ data: [{ code: UUID, enabled: true }] });
+  assert.equal(ready.link, links.buildJoinUrl(UUID));
+  assert.deepEqual([ready.state, ready.enabled], ['ready', true]);
+  const off = invites.inviteFrom({ data: [{ code: UUID, enabled: false }] });
+  assert.deepEqual([off.state, off.link], ['ready', null], 'apagado: no hay link que compartir');
+  assert.deepEqual(['denied', 'error'], [invites.inviteFrom({ data: [] }).state, invites.inviteFrom({ error: {} }).state]);
+  for (const file of ['app.js', 'web/main.js']) {
+    assert.doesNotMatch(read(file), /buildJoinUrl\((created|album)|JOIN_URL_BASE \+ row\.id/, file);
+    assert.doesNotMatch(read(file), /'publico'/, file + ': ya no se ofrece el album publico');
   }
-  assert.ok(read('landing/assets/album.js').includes("'alboom://join/' + id + '?unirme=1'"));
 });

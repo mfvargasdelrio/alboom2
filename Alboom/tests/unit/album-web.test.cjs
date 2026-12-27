@@ -11,7 +11,9 @@ const photo = (n, album, extra) => ({
   id: uuid(100 + n), album_id: album, storage_path: `${album}/${ANA}/1700000000000_foto${n}.jpg`, file_name: `1700000000000_foto${n}.jpg`,
   media_type: 'photo', taken_at: new Date(2027, 0, 1, 0, n).toISOString(), uploaded_by: ANA, lat: -33.4, lon: -70.6, ...extra,
 });
+const codigo = (n) => 'c0d190aa-0000-4000-8000-' + String(n).padStart(12, '0'); // el del link
 const tables = {
+  album_invites: [ABIERTO, CON_CLAVE, SIN_DESCARGA].map((album_id, n) => ({ album_id, code: codigo(n), enabled: true })),
   albums: [
     { id: ABIERTO, name: 'Cumple', emoji: '🎂', is_locked: false, allow_download: true, owner_id: ANA, privacy: 'privado' },
     { id: CON_CLAVE, name: 'Secreto', emoji: '🔒', is_locked: true, allow_download: true, owner_id: ANA },
@@ -23,8 +25,10 @@ const tables = {
   profiles: [{ id: ANA, full_name: 'Ana Pérez', email: 'ana@privado.cl' }],
 };
 const checkKey = (album, clave) => (clave === 'correcta' ? 'ok' : clave === 'demasiadas' ? 'espera' : 'incorrecta');
-const call = async (body, options = { checkKey }) => {
-  const res = await loadAlbumWeb(tables, options)(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }));
+const LINK = { [ABIERTO]: codigo(0), [CON_CLAVE]: codigo(1), [SIN_DESCARGA]: codigo(2) };
+const call = async ({ album, ...rest }, options = { checkKey }, data = tables) => {
+  const body = album === undefined ? rest : { codigo: LINK[album], ...rest };
+  const res = await loadAlbumWeb(data, options)(new Request('http://x', { method: 'POST', body: JSON.stringify(body) }));
   const raw = await res.text();
   return { status: res.status, raw, data: JSON.parse(raw) };
 };
@@ -69,9 +73,26 @@ test('web: si falta el SQL de la clave, el álbum con clave queda cerrado', asyn
 test('web: el link de un álbum no abre fotos de otro, ni acepta ids inventados', async () => {
   assert.equal((await call({ album: ABIERTO, foto: uuid(170) })).status, 404);
   assert.equal((await call({ album: ABIERTO, foto: 'x' })).status, 404);
-  for (const album of [uuid(77), 'cumple-sofia-x7k2', '', null, undefined, [ABIERTO, CON_CLAVE], { id: ABIERTO }]) {
-    assert.equal((await call({ album })).status, 404, String(album));
+  for (const malo of [uuid(77), 'cumple-sofia-x7k2', '', null, undefined, [codigo(0)], { id: codigo(0) }]) {
+    assert.equal((await call({ codigo: malo })).status, 404, String(malo));
   }
+});
+
+test('web: el identificador del álbum no abre nada, ni un link cambiado o apagado', async () => {
+  assert.equal((await call({ codigo: ABIERTO })).status, 404);
+  assert.equal((await call({ codigo: ABIERTO, foto: uuid(100) })).status, 404);
+  const apagado = { ...tables, album_invites: [{ album_id: ABIERTO, code: codigo(0), enabled: false }] };
+  assert.deepEqual((await call({ album: ABIERTO }, undefined, apagado)).data, { error: 'no_existe' });
+  const cambiado = { ...tables, album_invites: [{ album_id: ABIERTO, code: codigo(9), enabled: true }] };
+  assert.equal((await call({ album: ABIERTO }, undefined, cambiado)).status, 404);
+  assert.equal((await call({ codigo: codigo(9) }, undefined, cambiado)).status, 200);
+});
+
+test('web: no firma un archivo de otra persona registrado con una ruta falsa', async () => {
+  const falsa = photo(200, ABIERTO, { uploaded_by: uuid(6) }); // la ruta es de la carpeta de Ana
+  const data = { ...tables, photos: [falsa, photo(201, ABIERTO)] };
+  assert.deepEqual((await call({ album: ABIERTO }, undefined, data)).data.fotos.map((f) => f.id), [uuid(301)]);
+  assert.equal((await call({ album: ABIERTO, foto: falsa.id }, undefined, data)).status, 404);
 });
 
 test('web: respeta "no permitir descargas"', async () => {

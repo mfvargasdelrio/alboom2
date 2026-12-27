@@ -28,9 +28,10 @@ export const JOIN_URL_BASE = `https://${JOIN_HOSTS[0]}/join/`;
 // Único lugar donde se arma el link de invitación que se MUESTRA o COMPARTE.
 // albums.invite_link sigue guardando `alubum://join/<uuid>` (compatibilidad con
 // links antiguos); parseJoinUrl acepta ambos formatos.
-export const buildJoinUrl = (albumId) => `${JOIN_URL_BASE}${albumId || ''}`;
+// Recibe el código de invitación vigente (src/services/invites.js), no el id del álbum.
+export const buildJoinUrl = (code) => `${JOIN_URL_BASE}${code || ''}`;
 
-// Extrae el id de un link de la app del tipo `kind` ('join' o 'photo'), o null.
+// Extrae el código o id de un link de la app del tipo `kind` ('join' o 'photo'), o null.
 // Acepta alubum://<kind>/<id>, alboom://<kind>/<id> y https://<JOIN_HOSTS>/<kind>/<id>.
 const parseAppUrl = (kind, url) => {
   if (typeof url !== 'string') return null;
@@ -42,11 +43,6 @@ const parseAppUrl = (kind, url) => {
 
 // Devuelve el id de un link de invitación, o null si la URL no es una invitación.
 export const parseJoinUrl = (url) => parseAppUrl('join', url);
-
-// La página web de invitación agrega ?unirme=1 cuando la persona ya tocó "Unirme y
-// subir fotos": la app entra directo, sin volver a preguntar. Solo con el esquema de
-// la app; un link https abierto en la app sigue preguntando.
-export const choseToJoin = (url) => /^(alubum|alboom):\/\/join\/[^?#]+\?unirme=1$/i.test(url || '');
 
 // Link de una foto que se MUESTRA o COMPARTE: https://<dominio>/photo/<uuid>.
 // Solo la puede abrir quien ya tiene acceso al álbum; lo decide el RLS de la base

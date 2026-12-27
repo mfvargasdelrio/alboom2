@@ -219,7 +219,7 @@ export const buildAlbumRow = (form, userId, code) => {
     start_date: form.dateFilter ? dayStart(form.start).toISOString() : null,
     end_date: form.dateFilter ? dayEnd(form.end).toISOString() : null,
     date_filter: form.dateFilter,
-    privacy: form.privacy === 'publico' ? 'publico' : 'privado',
+    privacy: 'privado',
     invite_link: 'alubum://join/' + slug + '-' + code, // provisional: luego se cambia por el id real
     plan: 'Free',
     max_photos_per_user: form.maxPhotos || null,

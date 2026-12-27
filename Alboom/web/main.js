@@ -619,7 +619,7 @@ async function uploadDialog(album, files, onDone) {
 const ymd = (d) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 
 function createScreen(me) {
-  const form = { name: '', preset: '', privacy: 'privado', dateFilter: true, start: ymd(new Date()), end: ymd(new Date(Date.now() + 5 * 86400000)), zones: [], maxPhotos: null, quality: 'media', allowInvites: false, allowDownload: true };
+  const form = { name: '', preset: '', dateFilter: true, start: ymd(new Date()), end: ymd(new Date(Date.now() + 5 * 86400000)), zones: [], maxPhotos: null, quality: 'media', allowInvites: false, allowDownload: true };
   let mode = 'circle', radius = 0.5, activeId = null, points = [], saving = false;
   const active = () => form.zones.find((z) => z.id === activeId) || null;
 
@@ -657,8 +657,6 @@ function createScreen(me) {
     el('label', { class: 'field' }, el('span', {}, 'Nombre del álbum'), el('input', { class: 'input', maxLength: 80, placeholder: 'Ej: Cumpleaños de Sofía', oninput: (e) => { form.name = e.target.value; update(); } })),
     group('Tipo de evento', choice(L$.PRESETS.map((p) => ({ id: p.id, label: p.emoji + ' ' + p.label })), () => form.preset, (v) => { form.preset = v; })),
     group('Fechas', check('Solo fotos entre estas fechas', true, (v) => { form.dateFilter = v; }), dates),
-    group('Quién puede entrar', choice([{ id: 'privado', label: 'Solo invitados' }, { id: 'publico', label: 'Público' }], () => form.privacy, (v) => { form.privacy = v; }),
-      el('p', { class: 'small muted' }, 'Si es público, cualquier persona con cuenta en alboom puede ver las fotos.')),
     el('details', {}, el('summary', {}, 'Opciones avanzadas'), el('div', {},
       group('Calidad de las fotos', choice([{ id: 'alta', label: 'Alta' }, { id: 'media', label: 'Media' }, { id: 'baja', label: 'Baja' }], () => form.quality, (v) => { form.quality = v; })),
       el('label', { class: 'field' }, el('span', {}, 'Máximo de fotos por persona'), el('input', { class: 'input', type: 'number', min: 1, step: 1, placeholder: 'Sin límite', oninput: (e) => { const n = Math.floor(+e.target.value); form.maxPhotos = n > 0 ? n : null; } })),
@@ -761,9 +759,11 @@ function createScreen(me) {
       const row = must(await sb.from('albums').insert([L$.buildAlbumRow(form, user.id, Math.random().toString(36).slice(2, 6))]).select().single());
       await sb.from('albums').update({ invite_link: 'alubum://join/' + row.id }).eq('id', row.id);
       if (me !== screen) return;
-      const link = L$.JOIN_URL_BASE + row.id;
+      const { data: invites } = await sb.rpc('get_invite_code', { p_album: row.id });
       location.hash = '#/album/' + row.id;
-      const dlg = dialog('Álbum creado', [el('p', {}, 'Comparte este link con quienes quieras invitar. Se abre desde el teléfono.'), el('input', { class: 'input', readOnly: true, value: link, 'aria-label': 'Link de invitación', onfocus: (ev) => ev.target.select() })],
+      if (!invites || !invites[0]) { toast('Álbum creado. No pudimos cargar el link: compártelo desde la app.'); return; }
+      const link = L$.JOIN_URL_BASE + invites[0].code;
+      const dlg = dialog('Álbum creado', [el('p', {}, 'Comparte este link con quienes quieras invitar. Quien lo tenga puede ver las fotos y unirse.'), el('input', { class: 'input', readOnly: true, value: link, 'aria-label': 'Link de invitación', onfocus: (ev) => ev.target.select() })],
         [el('button', { class: 'btn', onclick: () => dlg.close() }, 'Cerrar'), el('button', { class: 'btn primary', onclick: async (ev) => { try { await navigator.clipboard.writeText(link); ev.target.textContent = 'Link copiado'; } catch (_) { toast('Selecciona el link y cópialo con Ctrl + C.'); } } }, 'Copiar link')]);
     } catch (err) {
       console.error(err);

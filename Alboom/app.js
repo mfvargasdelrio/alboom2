@@ -51,11 +51,12 @@ import { PinIcon, PinCheckIcon, CameraIcon, EditIcon, RefreshIcon, SearchIcon, T
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
 import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system/legacy'; // el módulo nuevo desactivó downloadAsync
-import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, choseToJoin, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
+import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
 import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtRelative, formatBytes, formatRadiusKm } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
 import { splitHomeAlbums } from './src/utils/homeAlbums';
+import { useInvite } from './src/services/invites';
 import { dbToAlbum, normalizeRole, roleCanUpload, roleIsEditor } from './src/utils/album';
 import { getAssetKey } from './src/utils/autoUploadDecision';
 import { WHEN_OPTIONS, defaultsFor, rangeFor, stepRadius } from './src/utils/albumDefaults';
@@ -496,7 +497,6 @@ function EditAlbumScreen({ route, navigation }) {
   const [name, setName] = React.useState(album.name || '');
   const initialPreset = presets.find(p => p.emoji === album.emoji)?.id || 'custom';
   const [preset, setPreset] = React.useState(initialPreset);
-  const [privacy, setPrivacy] = React.useState(album.privacy || 'privado');
   const [allowCollabInvites, setAllowCollabInvites] = React.useState(album.allowCollabInvites === true);
   const [allowDownload, setAllowDownload] = React.useState(album.allowDownload !== false);
   const [albumQuality, setAlbumQuality] = React.useState(album.uploadQuality || 'media');
@@ -554,7 +554,6 @@ function EditAlbumScreen({ route, navigation }) {
     };
     // Campos reservados al dueño (el trigger del servidor también los protege)
     if (isOwner) {
-      payload.privacy = privacy;
       payload.allow_collab_invites = allowCollabInvites;
       payload.allow_download = allowDownload;
       payload.max_photos_per_user = maxPhotosPerUser;
@@ -638,23 +637,6 @@ function EditAlbumScreen({ route, navigation }) {
             </TouchableOpacity>
           ))}
         </View>
-
-        {/* Privacidad */}
-        {isOwner && (<>
-        <Text style={[styles.editFieldLabel, {marginTop: 28}]}>PRIVACIDAD</Text>
-        <View style={styles.editTabs}>
-          <TouchableOpacity
-            onPress={() => setPrivacy('privado')}
-            style={[styles.editTab, privacy === 'privado' && styles.editTabActive]}>
-            <Text style={[styles.editTabText, privacy === 'privado' && styles.editTabTextActive]}>Solo invitados</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => setPrivacy('publico')}
-            style={[styles.editTab, privacy === 'publico' && styles.editTabActive]}>
-            <Text style={[styles.editTabText, privacy === 'publico' && styles.editTabTextActive]}>Público</Text>
-          </TouchableOpacity>
-        </View>
-        </>)}
 
         {/* Toggles */}
         <View style={[styles.configBlock, {marginTop: 20, marginHorizontal: 0}]}>
@@ -839,6 +821,7 @@ function NewAlbumScreen({ navigation }) {
   const [range, setRange] = React.useState(() => rangeFor({ when: 'today' }));
   const [picking, setPicking] = React.useState(null); // selector de fecha u hora abierto
   const [created, setCreated] = React.useState(null); // álbum recién creado
+  const createdInvite = useInvite(created?.id);
   const [saving, setSaving] = React.useState(false);
   // Zona geográfica
   const [maxPhotosPerUser, setMaxPhotosPerUser] = React.useState(null); // null = ilimitado
@@ -1231,15 +1214,16 @@ function NewAlbumScreen({ navigation }) {
 
   // ── Listo: el código y el link, nada más ──
   if (created) {
-    const link = buildJoinUrl(created.id);
+    const { link } = createdInvite;
     return (
       <ScrollView style={styles.container} contentContainerStyle={{flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 14}}>
         <Text style={{fontSize: 30, fontFamily: F.display, color: C.text, letterSpacing: -0.6, textAlign: 'center'}}>
           Comparte el <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>código</Text>
         </Text>
         <Text style={[T.body, {color: C.textSoft, textAlign: 'center'}]}>
-          Quien lo escanee o abra el link entra a "{created.name}" y puede subir fotos.
+          Quien lo escanee o abra el link puede ver "{created.name}" y unirse para subir fotos.
         </Text>
+        {link ? (<>
         <View style={{borderRadius: 18, overflow: 'hidden', marginVertical: 8}}>
           <QrCode value={link} size={240} />
         </View>
@@ -1249,6 +1233,7 @@ function NewAlbumScreen({ navigation }) {
           onPress={() => Share.share({message: buildInviteMessage(created.name, link)}).catch(() => {})}>
           <Text style={styles.btnText}>Compartir link</Text>
         </TouchableOpacity>
+        </>) : <InviteStatus invite={createdInvite} />}
         <TouchableOpacity
           style={[styles.btnGhost, {alignSelf: 'stretch', marginHorizontal: 0, marginTop: 0}]}
           onPress={() => navigation.replace('AlbumDetail', { album: dbToAlbum(created) })}>
@@ -2693,7 +2678,7 @@ function AlbumDetailScreen({ route, navigation }) {
     if (currentUserId !== album.ownerId) return;
     Alert.alert(
       `Quitar a ${collab.name}`,
-      `¿Eliminar a ${collab.name} de "${album.name}"? Ya no podrá subir fotos ni ver el álbum.`,
+      `¿Eliminar a ${collab.name} de "${album.name}"? Ya no podrá subir fotos ni ver el álbum. El link de invitación también cambia, para que no vuelva a entrar con el anterior.`,
       [
         { text: 'Cancelar', style: 'cancel' },
         {
@@ -7232,11 +7217,28 @@ function AlbumStatsScreen({ route, navigation }) {
   );
 }
 
+// Mientras no hay link para mostrar: cargando, o el motivo y cómo seguir
+function InviteStatus({ invite }) {
+  const C = useC();
+  if (invite.state === 'loading') return <ActivityIndicator color={C.brand} style={{ marginVertical: 24 }} />;
+  if (invite.state === 'error') {
+    return (
+      <TouchableOpacity onPress={invite.load} style={{ paddingVertical: 14 }}>
+        <Text style={{ fontSize: 14, color: C.textSoft, fontFamily: F.regular, textAlign: 'center' }}>No pudimos cargar el link. Toca aquí para reintentar.</Text>
+      </TouchableOpacity>
+    );
+  }
+  return (
+    <Text style={{ fontSize: 14, color: C.textSoft, fontFamily: F.regular, textAlign: 'center', paddingVertical: 14 }}>
+      {invite.state === 'denied' ? 'Solo quien creó este álbum puede invitar.' : 'El link de invitación está apagado.'}
+    </Text>
+  );
+}
+
 function ShareAlbumScreen({ route, navigation }) {
   const C = useC();
   const styles = useStyles();
   const { album } = route.params;
-  const [isPublic, setIsPublic] = React.useState(album?.privacy === 'publico');
   const [isLocked, setIsLocked] = React.useState(album?.isLocked === true);
   const [savingPrivacy, setSavingPrivacy] = React.useState(false);
   const [currentUserId, setCurrentUserId] = React.useState(null);
@@ -7256,25 +7258,29 @@ function ShareAlbumScreen({ route, navigation }) {
       .eq('album_id', album.id).neq('user_id', album.ownerId)
       .then(({ count, error }) => { if (!error) setIsShared(count > 0); });
   }, []);
-  const canInvite = !isLocked && (isOwner || album.allowCollabInvites || isPublic);
-
-  const inviteLink = buildJoinUrl(album?.id);
+  const invite = useInvite(album.id);
+  const inviteLink = invite.link;
   const shareText = buildInviteMessage(album?.name || 'álbum', inviteLink);
 
-  const togglePrivacy = async () => {
-    if (!currentUserId || currentUserId !== album.ownerId) {
-      Alert.alert('Sin permiso', 'Solo el dueño del álbum puede cambiar la privacidad.');
-      return;
-    }
-    const newVal = !isPublic;
-    setIsPublic(newVal);
+  const changeLink = async (enabled) => {
     setSavingPrivacy(true);
-    await supabase
-      .from('albums')
-      .update({ privacy: newVal ? 'publico' : 'privado' })
-      .eq('id', album.id)
-      .eq('owner_id', currentUserId);
+    const saved = await invite.reset(enabled);
     setSavingPrivacy(false);
+    if (!saved) Alert.alert('No se pudo cambiar el link', 'Puede que el link anterior siga funcionando. Revisa tu conexión y vuelve a intentar.');
+    else if (enabled) Alert.alert('Link nuevo listo', 'El anterior ya no sirve. Compártelo solo con quien quieras invitar.');
+  };
+  const confirmNewLink = () => Alert.alert(
+    'Cambiar link',
+    'El link y el código actuales dejarán de servir. Quienes ya están en el álbum siguen adentro.',
+    [{ text: 'Cancelar', style: 'cancel' }, { text: 'Cambiar link', style: 'destructive', onPress: () => changeLink(true) }]
+  );
+  const toggleLink = () => {
+    if (!invite.enabled) { changeLink(true); return; }
+    Alert.alert(
+      'Apagar el link',
+      'Nadie más podrá entrar ni ver las fotos con el link. Quienes ya están en el álbum siguen adentro. Si lo vuelves a encender, será un link nuevo.',
+      [{ text: 'Cancelar', style: 'cancel' }, { text: 'Apagar', style: 'destructive', onPress: () => changeLink(false) }]
+    );
   };
 
   const toggleLock = async () => {
@@ -7302,6 +7308,7 @@ function ShareAlbumScreen({ route, navigation }) {
     setSavingPrivacy(false);
     if (error) { Alert.alert('No se pudo cambiar', 'Los álbumes compartidos no se pueden ocultar. Si no lo es, revisa tu conexión.'); return; }
     setIsLocked(newVal);
+    if (!newVal) invite.load();
     if (newVal) AlbumLock.set(true); // recién ocultado: sigue visible en esta sesión
   };
 
@@ -7338,20 +7345,23 @@ function ShareAlbumScreen({ route, navigation }) {
 
       {/* Visibilidad */}
       <View style={styles.newAlbumSection}>
-        <Text style={styles.newAlbumLabel}>Visibilidad del album</Text>
+        <Text style={styles.newAlbumLabel}>Quién puede ver las fotos</Text>
         <View style={styles.configBlock}>
           <View style={styles.configRow}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.configVal}>Album publico</Text>
+              <Text style={styles.configVal}>Link de invitación</Text>
               <Text style={styles.notifSettingDesc}>
-                {isPublic
-                  ? 'Cualquier persona con cuenta en alboom puede ver las fotos'
-                  : 'Solo entra quien tenga el link o una invitación'}
+                {isLocked ? 'Apagado mientras el álbum esté oculto.'
+                  : invite.enabled ? 'Quien tenga el link puede ver las fotos y unirse, también si se lo reenvían.'
+                  : invite.state === 'ready' ? 'Apagado: solo ven las fotos quienes ya están en el álbum.'
+                  : 'Entran quienes tengan el link o una invitación.'}
               </Text>
             </View>
-            <AppToggle value={isPublic} onPress={togglePrivacy} accessibilityLabel="Álbum público" />
+            {isOwner && !isLocked && invite.state === 'ready' && (
+              <AppToggle value={invite.enabled} onPress={() => !savingPrivacy && toggleLink()} accessibilityLabel="Link de invitación" />
+            )}
           </View>
-          {(isLocked || (isOwner && !isPublic && !isShared)) && (
+          {(isLocked || (isOwner && !isShared)) && (
           <View style={[styles.configRow, { borderBottomWidth: 0 }]}>
             <View style={{ flex: 1 }}>
               <Text style={styles.configVal}>Ocultar de tu inicio</Text>
@@ -7372,7 +7382,7 @@ function ShareAlbumScreen({ route, navigation }) {
         )}
       </View>
 
-      {canInvite && (
+      {!isLocked && inviteLink && (
       <>
       {/* Código QR y link: la forma principal de invitar */}
       <View style={styles.newAlbumSection}>
@@ -7380,13 +7390,18 @@ function ShareAlbumScreen({ route, navigation }) {
         <View style={{ alignItems: 'center', paddingVertical: 16, backgroundColor: C.surface, borderRadius: 16, ...C.shadowSm }}>
           <QrCode value={inviteLink} size={220} />
           <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginTop: 10 }}>
-            Quien lo escanee entra al álbum y puede subir fotos
+            Quien lo escanee puede ver el álbum y unirse para subir fotos
           </Text>
         </View>
         <View style={[styles.inviteLinkBox, { marginTop: 10 }]}>
           <Text style={[styles.inviteLinkText, { flex: 1 }]} numberOfLines={1}>{inviteLink}</Text>
           <CopyLinkButton onPress={() => handleShare('link')} />
         </View>
+        {isOwner && (
+          <TouchableOpacity style={[styles.btnGhost, { marginHorizontal: 0 }]} onPress={confirmNewLink} disabled={savingPrivacy}>
+            <Text style={styles.btnGhostText}>Cambiar link</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* Botones de compartir */}
@@ -7415,9 +7430,7 @@ function ShareAlbumScreen({ route, navigation }) {
 
       </>
       )}
-      {!canInvite && !isLocked && currentUserId && (
-        <Text style={{ fontSize: 13, color: C.textFaint, paddingHorizontal: 20, marginBottom: 16 }}>Solo quien creó este álbum puede invitar.</Text>
-      )}
+      {!isLocked && !inviteLink && <InviteStatus invite={invite} />}
 
       {/* Invitar colaboradores directos — solo si el anfitrión lo permite */}
       {!isLocked && (album.allowCollabInvites || isOwner) && (
@@ -7437,7 +7450,7 @@ function ShareAlbumScreen({ route, navigation }) {
         <View style={styles.configBlock}>
           <View style={styles.configRow}>
             <Text style={styles.configLabel}>Pueden ver fotos</Text>
-            <Text style={styles.configVal}>{isPublic ? 'Todos' : 'Solo invitados'}</Text>
+            <Text style={styles.configVal}>{isLocked || (invite.state === 'ready' && !invite.enabled) ? 'Solo miembros' : 'Quien tenga el link'}</Text>
           </View>
           <View style={styles.configRow}>
             <Text style={styles.configLabel}>Pueden subir fotos</Text>
@@ -7721,6 +7734,7 @@ function InviteScreen({ route, navigation }) {
   const [contactsOnApp, setContactsOnApp] = React.useState([]);   // usuarios registrados
   const [contactsOff, setContactsOff] = React.useState([]);       // no registrados
   const [contactsLoaded, setContactsLoaded] = React.useState(false);
+  const invite = useInvite(album?.id);
 
   // Cargar colaboradores actuales del album y el usuario actual
   React.useEffect(() => {
@@ -7887,15 +7901,14 @@ function InviteScreen({ route, navigation }) {
   };
 
   const handleCopyLink = () => {
-    const link = buildJoinUrl(album?.id);
-    Share.share({ message: buildInviteMessage(album?.name || 'álbum', link) });
+    Share.share({ message: buildInviteMessage(album?.name || 'álbum', invite.link) });
     setLinkCopied(true);
     setTimeout(() => setLinkCopied(false), 2500);
   };
 
   const inviteByWhatsApp = (contact) => {
-    const link = buildJoinUrl(album?.id);
-    const msg = encodeURIComponent(buildInviteMessage(album?.name || 'álbum', link));
+    if (!invite.link) { Alert.alert('No hay link para enviar', 'El link de invitación está apagado o no cargó. Revísalo en Compartir álbum.'); return; }
+    const msg = encodeURIComponent(buildInviteMessage(album?.name || 'álbum', invite.link));
     Linking.openURL(`whatsapp://send?text=${msg}`);
   };
 
@@ -8083,17 +8096,19 @@ function InviteScreen({ route, navigation }) {
       {/* Link de invitación */}
       <View style={styles.newAlbumSection}>
         <Text style={styles.newAlbumLabel}>O invita por link</Text>
+        {invite.link ? (<>
         <View style={styles.inviteLinkBox}>
           <Text style={[styles.inviteLinkText, { flex: 1 }]} numberOfLines={1}>
-            {buildJoinUrl(album?.id)}
+            {invite.link}
           </Text>
           <TouchableOpacity style={styles.inviteLinkCopy} onPress={handleCopyLink}>
             <Text style={styles.inviteLinkCopyText}>{linkCopied ? '✓ Listo' : 'Compartir'}</Text>
           </TouchableOpacity>
         </View>
         <Text style={{ fontSize: 12, color: C.textFaint, marginTop: 6 }}>
-          Solo funciona si el destinatario tiene alboom instalado
+          Quien lo tenga puede ver las fotos y unirse
         </Text>
+        </>) : <InviteStatus invite={invite} />}
       </View>
 
       {/* Selector de permiso para los invitados seleccionados */}
@@ -9905,16 +9920,15 @@ function App() {
       }
       const invite = found?.[0];
       if (!invite) {
-        Alert.alert('Link inválido', 'Este álbum ya no existe o no está recibiendo invitados. Pídele a quien te invitó que te lo envíe de nuevo.');
+        Alert.alert('Este link ya no sirve', 'Lo cambiaron, o el álbum no está recibiendo invitados. Pídele a quien te invitó que te lo envíe de nuevo.');
         return;
       }
-      if (invite.is_member) { openAlbum(id); return; }
+      if (invite.is_member) { openAlbum(invite.album_id); return; }
       const join = async () => {
         const { error: joinError } = await supabase.rpc('join_album', { p_album: id });
         if (joinError) { Alert.alert('No pudimos unirte', 'Revisa tu conexión y vuelve a tocar el link.'); return; }
-        openAlbum(id);
+        openAlbum(invite.album_id);
       };
-      if (choseToJoin(url)) { join(); return; } // ya eligió "Unirme" en la página web
       Alert.alert(
         `Unirte a "${invite.album_name}"`,
         `${invite.album_emoji || '📸'} Vas a poder ver las fotos de todos y subir las tuyas.`,

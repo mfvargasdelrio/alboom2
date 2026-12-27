@@ -2,7 +2,8 @@
  * album-web — Supabase Edge Function (Deno)
  *
  * Lo que ve en la web quien recibe un link de invitación, sin tener cuenta.
- * El link es la invitación: su identificador (uuid) no se puede adivinar.
+ * El link es la invitación: lleva un código (uuid) que no se puede adivinar y que el
+ * dueño puede cambiar o apagar; el identificador del álbum no sirve aquí.
  *
  * - Es SOLO LECTURA y responde por un único álbum: el del link. No lista álbumes.
  * - No cambia el RLS ni las reglas de Storage: el bucket sigue privado y las fotos
@@ -11,8 +12,8 @@
  * - Un álbum con clave no entrega nada (ni su nombre) hasta recibir la correcta.
  *
  * POST /functions/v1/album-web
- *   { album, clave?, desde? }  → álbum y una página de fotos
- *   { album, clave?, foto }    → una foto con sus reacciones y comentarios
+ *   { codigo, clave?, desde? }  → álbum y una página de fotos
+ *   { codigo, clave?, foto }    → una foto con sus reacciones y comentarios
  *
  * Se publica SIN verificación de JWT ("Verify JWT" apagado): quien mira no tiene sesión.
  */
@@ -44,7 +45,11 @@ const must = ({ data, error }) => {
   return data;
 };
 
-const PHOTO_COLUMNS = 'id, storage_path, file_name, media_type';
+const PHOTO_COLUMNS = 'id, storage_path, file_name, media_type, uploaded_by';
+
+// Aquí se firma con permisos de servidor: solo archivos de la carpeta de quien subió la
+// foto. Así nadie obtiene un archivo ajeno registrando una foto con una ruta falsa.
+const ownFile = (photo) => String(photo.storage_path).split('/')[1] === photo.uploaded_by;
 
 const toPhoto = (photo, url) => ({
   id: photo.id,
@@ -61,8 +66,9 @@ const albumPage = async (db, album, from) => {
   // PGRST103: se pidió una página más allá del final
   if (error && error.code !== 'PGRST103') throw error;
   const rows = data || [];
-  const signed = rows.length === 0 ? [] : must(await db.storage.from(BUCKET)
-    .createSignedUrls(rows.map((p) => p.storage_path), SIGNED_SECONDS));
+  const valid = rows.filter(ownFile);
+  const signed = valid.length === 0 ? [] : must(await db.storage.from(BUCKET)
+    .createSignedUrls(valid.map((p) => p.storage_path), SIGNED_SECONDS));
   const urls = new Map(signed.map((s) => [s.path, s.signedUrl]));
   return {
     nombre: album.name || 'Álbum',
@@ -71,7 +77,7 @@ const albumPage = async (db, album, from) => {
     invitados: !album.is_locked, // la base no acepta invitados en un álbum con clave
     total: count || 0,
     siguiente: rows.length === PAGE_SIZE ? from + PAGE_SIZE : null,
-    fotos: rows.filter((p) => urls.get(p.storage_path)).map((p) => toPhoto(p, urls.get(p.storage_path))),
+    fotos: valid.filter((p) => urls.get(p.storage_path)).map((p) => toPhoto(p, urls.get(p.storage_path))),
   };
 };
 
@@ -79,7 +85,7 @@ const onePhoto = async (db, album, photoId) => {
   // Se busca por foto Y álbum: el link de un álbum no abre fotos de otro
   const photo = must(await db.from('photos').select(PHOTO_COLUMNS)
     .eq('id', photoId).eq('album_id', album.id).not('storage_path', 'is', null).maybeSingle());
-  if (!photo) return null;
+  if (!photo || !ownFile(photo)) return null;
 
   const files = db.storage.from(BUCKET);
   const [view, download, likes, comments] = await Promise.all([
@@ -114,13 +120,15 @@ Deno.serve(async (req) => {
 
   try {
     const body = await req.json().catch(() => null);
-    if (!body || !UUID.test(body.album)) return reply(404, { error: 'no_existe' });
+    if (!body || !UUID.test(body.codigo)) return reply(404, { error: 'no_existe' });
 
     const db = createClient(Deno.env.get('SUPABASE_URL'), Deno.env.get('SUPABASE_SERVICE_ROLE_KEY'), {
       auth: { persistSession: false, autoRefreshToken: false },
     });
+    const invite = must(await db.from('album_invites').select('album_id, enabled').eq('code', body.codigo).maybeSingle());
+    if (!invite || !invite.enabled) return reply(404, { error: 'no_existe' });
     const album = must(await db.from('albums')
-      .select('id, name, emoji, is_locked, allow_download').eq('id', body.album).maybeSingle());
+      .select('id, name, emoji, is_locked, allow_download').eq('id', invite.album_id).maybeSingle());
     if (!album) return reply(404, { error: 'no_existe' });
 
     if (album.is_locked) {
