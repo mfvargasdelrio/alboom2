@@ -13,7 +13,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
 import React from 'react';
-import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, KeyboardAvoidingView, Dimensions, ActivityIndicator } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, KeyboardAvoidingView, Dimensions, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { useColorScheme } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -1921,9 +1921,9 @@ function AlbumCardAnimated({ album, navigation }) {
   );
 }
 
-// Album card compacto para el rail horizontal de Home
+// Album card compacto para la grilla de Home
 // Diseño: cuadrado con cover + name (Newsreader) + meta debajo
-function AlbumCardRail({ album, dateText, navigation }) {
+function AlbumCardGrid({ album, dateText, width, navigation }) {
   const C = useC();
   const styles = useStyles();
   const scaleAnim = React.useRef(new Animated.Value(1)).current;
@@ -1950,9 +1950,9 @@ function AlbumCardRail({ album, dateText, navigation }) {
       onPressIn={() => Animated.spring(scaleAnim, {toValue: 0.96, useNativeDriver: true}).start()}
       onPressOut={() => Animated.spring(scaleAnim, {toValue: 1, useNativeDriver: true}).start()}
       onPress={() => navigation.navigate('AlbumDetail', {album})}>
-      <Animated.View style={[styles.railCard, {transform: [{scale: scaleAnim}]}]}>
+      <Animated.View style={[styles.gridCard, {width, transform: [{scale: scaleAnim}]}]}>
         {/* COVER cuadrado */}
-        <View style={styles.railCover}>
+        <View style={styles.gridCover}>
           {album.cover_url ? (
             <SignedImage path={album.cover_url} style={StyleSheet.absoluteFill} resizeMode="cover" />
           ) : (
@@ -1963,15 +1963,20 @@ function AlbumCardRail({ album, dateText, navigation }) {
           )}
         </View>
         {/* BODY: name + meta */}
-        <View style={styles.railBody}>
-          <Text style={styles.railName} numberOfLines={1}>{album.name}</Text>
-          {dateText && <Text style={styles.railMeta} numberOfLines={1}>{dateText}</Text>}
-          <Text style={styles.railMeta} numberOfLines={1}>{formatPhotoCount()}</Text>
+        <View style={styles.gridBody}>
+          <Text style={styles.gridName} numberOfLines={1}>{album.name}</Text>
+          {dateText && <Text style={styles.gridMeta} numberOfLines={1}>{dateText}</Text>}
+          <Text style={styles.gridMeta} numberOfLines={1}>{formatPhotoCount()}</Text>
         </View>
       </Animated.View>
     </TouchableOpacity>
   );
 }
+
+// Grilla del inicio: dos columnas en teléfonos, más si la pantalla es ancha
+const HOME_PADDING = 20;
+const HOME_GAP = 16;
+const HOME_FINISHED_MAX = 4; // terminados a la vista antes de "Ver todos"
 
 function HomeScreen({ navigation }) {
   const C = useC();
@@ -1985,6 +1990,10 @@ function HomeScreen({ navigation }) {
   const [sharedCount, setSharedCount] = React.useState(0); // álbumes donde otros también colaboran
   const unlocked = useAlbumUnlocked();
   const [unlockModal, setUnlockModal] = React.useState(false);
+  const [showAllFinished, setShowAllFinished] = React.useState(false);
+  const gridWidth = useWindowDimensions().width - HOME_PADDING * 2;
+  const columns = Math.max(2, Math.floor((gridWidth + HOME_GAP) / (220 + HOME_GAP)));
+  const cardWidth = Math.floor((gridWidth - HOME_GAP * (columns - 1)) / columns);
   const HOME_MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB plan Free
   const fadeAnim = React.useRef(new Animated.Value(0)).current;
   const slideAnim = React.useRef(new Animated.Value(30)).current;
@@ -2169,19 +2178,19 @@ function HomeScreen({ navigation }) {
   const visibleAlbums = unlocked ? albums : albums.filter(a => !a.isLocked);
   // Primero lo que sigue abierto; lo terminado, más abajo
   const { active, finished } = splitHomeAlbums(visibleAlbums, new Date());
-  const renderRail = (title, items, style) => items.length > 0 && (
-    <View style={style}>
+  const hasMoreFinished = finished.length > HOME_FINISHED_MAX;
+  const shownFinished = showAllFinished ? finished : finished.slice(0, HOME_FINISHED_MAX);
+  const renderGrid = (title, items, action) => items.length > 0 && (
+    <View style={styles.gridSection}>
       <View style={styles.sectionTitleRow}>
         <Text style={styles.sectionTitleV2}>{title}</Text>
+        {action}
       </View>
-      <FlatList
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        data={items}
-        keyExtractor={({ album }) => album.id}
-        renderItem={({ item }) => <AlbumCardRail album={item.album} dateText={item.dateText} navigation={navigation} />}
-        contentContainerStyle={{paddingHorizontal: 20, gap: 12, paddingBottom: 12}}
-      />
+      <View style={styles.albumGrid}>
+        {items.map(({ album, dateText }) => (
+          <AlbumCardGrid key={album.id} album={album} dateText={dateText} width={cardWidth} navigation={navigation} />
+        ))}
+      </View>
     </View>
   );
 
@@ -2189,7 +2198,7 @@ function HomeScreen({ navigation }) {
     <View style={{ flex: 1 }}>
     <ScrollView
       style={styles.container}
-      contentContainerStyle={{paddingBottom: 40}}
+      contentContainerStyle={{paddingBottom: 12}}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
@@ -2216,8 +2225,15 @@ function HomeScreen({ navigation }) {
         </>
       ) : (
         <>
-          {renderRail(finished.length > 0 ? 'Activos' : 'Tus álbumes', active)}
-          {renderRail('Terminados', finished, active.length > 0 && {marginTop: 24})}
+          {renderGrid(finished.length > 0 ? 'Activos' : 'Tus álbumes', active)}
+          {renderGrid('Terminados', shownFinished, hasMoreFinished && (
+            <TouchableOpacity
+              accessibilityRole="button"
+              hitSlop={{top: 14, bottom: 14, left: 14, right: 14}}
+              onPress={() => setShowAllFinished(v => !v)}>
+              <Text style={styles.gridAction}>{showAllFinished ? 'Ver menos' : `Ver todos (${finished.length})`}</Text>
+            </TouchableOpacity>
+          ))}
         </>
       )}
 
@@ -2244,11 +2260,13 @@ function HomeScreen({ navigation }) {
           <Text style={{ color: C.textFaint, fontSize: 18 }}>›</Text>
         </TouchableOpacity>
       )}
-
-      <TouchableOpacity style={styles.btnPrimary} onPress={() => navigation.navigate('NewAlbum')}>
+    </ScrollView>
+    {/* Fijo abajo: es la única entrada para crear un álbum */}
+    <View style={styles.homeFooter}>
+      <TouchableOpacity style={[styles.btnPrimary, {marginTop: 0, marginBottom: 0}]} onPress={() => navigation.navigate('NewAlbum')}>
         <Text style={styles.btnText}>+ Crear nuevo álbum</Text>
       </TouchableOpacity>
-    </ScrollView>
+    </View>
     <RefreshLogo refreshing={refreshing} />
     <LockPasswordModal
       visible={unlockModal}
@@ -10144,32 +10162,35 @@ function makeStyles(C) {
     letterSpacing: -0.2,
   },
 
-  // ── Album card rail (horizontal scroll) ──────────────────────────────────────
-  railCard: {
-    width: 160,
+  // ── Grilla de álbumes del inicio ─────────────────────────────────────────────
+  gridSection:        {marginBottom: 24},
+  albumGrid:          {flexDirection: 'row', flexWrap: 'wrap', columnGap: HOME_GAP, rowGap: 20, paddingHorizontal: HOME_PADDING},
+  gridAction:         {fontSize: 14, fontFamily: F.medium, color: C.brand},
+  homeFooter:         {paddingTop: 10, paddingBottom: 18, backgroundColor: C.bg, borderTopWidth: 1, borderTopColor: C.border},
+  gridCard: {
     backgroundColor: 'transparent',
   },
-  railCover: {
-    width: 160,
-    height: 200,
+  gridCover: {
+    width: '100%',
+    aspectRatio: 1,
     borderRadius: 18,
     backgroundColor: C.surface2,
     overflow: 'hidden',
     position: 'relative',
     ...shadow.md,
   },
-  railBody: {
+  gridBody: {
     paddingTop: 10,
     paddingHorizontal: 2,
   },
-  railName: {
+  gridName: {
     fontSize: 16,
     fontFamily: F.display,
     color: C.text,
     letterSpacing: -0.2,
     marginBottom: 2,
   },
-  railMeta: {
+  gridMeta: {
     fontSize: 12,
     fontFamily: F.regular,
     color: C.textFaint,

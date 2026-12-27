@@ -79,11 +79,15 @@ test('inicio: fechas cortas, y "Hasta el" solo cuando ya empezó', () => {
 
 test('inicio: ya no usa la pastilla EN VIVO en las tarjetas ni corta a 6', () => {
   const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-  const card = app.slice(app.indexOf('function AlbumCardRail('), app.indexOf('function HomeScreen('));
+  const card = app.slice(app.indexOf('function AlbumCardGrid('), app.indexOf('function HomeScreen('));
   const home = app.slice(app.indexOf('function HomeScreen('), app.indexOf('// ─── Slideshow Modal'));
   assert.doesNotMatch(card, /EN VIVO|isLive|railBadge/);
   assert.doesNotMatch(home, /slice\(0, 6\)/);
   assert.match(home, /splitHomeAlbums\(visibleAlbums/);
+  assert.match(app, /function AlbumCardGrid\(/);
+  assert.doesNotMatch(home, /<FlatList|horizontal/, 'grilla: sin deslizar de lado');
+  // El botón de crear queda fuera de lo que se desplaza
+  assert.ok(home.indexOf("navigate('NewAlbum')") > home.indexOf('</ScrollView>'));
 });
 
 test('álbum: la pastilla EN VIVO usa la misma regla de fechas que la subida', () => {
