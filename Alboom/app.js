@@ -75,6 +75,8 @@ import {
 import { initPurchases, purchaseProduct, restorePurchases, PRODUCT_IDS } from './src/services/payments';
 import { getPendingUploads } from './src/services/uploadQueue';
 import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoUpload, runAutoUpload, removeLegacyPending } from './src/services/autoUpload';
+import { useUploadFacts } from './src/services/uploadStatus';
+import { uploadStatusLine } from './src/utils/uploadStatus';
 import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
@@ -2609,9 +2611,10 @@ function AlbumDetailScreen({ route, navigation }) {
       Alert.alert('No se pudo cambiar', 'Revisa tu conexión e inténtalo de nuevo.');
       return;
     }
-    if (!val) { registerGeofences().catch(() => {}); return; }
+    if (!val) { registerGeofences().catch(() => {}); refreshUploadFacts(); return; }
     const media = await MediaLibrary.requestPermissionsAsync();
     const background = await enableBackgroundUpload();
+    refreshUploadFacts();
     if (media.status !== 'granted') {
       Alert.alert('Falta un permiso', 'Da acceso a tus fotos en los ajustes del teléfono para que alboom pueda subirlas.');
     } else if ((await AsyncStorage.getItem(AUTO_UPLOAD_ENABLED_KEY)) === 'false') {
@@ -2624,6 +2627,21 @@ function AlbumDetailScreen({ route, navigation }) {
   // Preguntar una sola vez por álbum. La respuesta queda en el servidor.
   const [autoUploadState, setAutoUploadState] = React.useState(null);
   React.useEffect(() => { if (autoUploadState) setAutoUpload(autoUploadState.enabled); }, [autoUploadState]);
+  // La línea bajo "Subida automática": si mis fotos se suben solas, o por qué no
+  const { facts: uploadFacts, refresh: refreshUploadFacts } = useUploadFacts(album.id, navigation);
+  const uploadStatus = uploadFacts && (myRole || uploadFacts.offline) ? uploadStatusLine({
+    ...uploadFacts,
+    enabled: autoUploadState?.available ? autoUpload : null,
+    paused: uploadPaused,
+    albumOn: isActive && (uploadFacts.ownerOn ?? album.autoUpload !== false),
+    ended: isAlbumClosed,
+  }) : null;
+  // Entró sin señal y volvió: recién ahora se puede saber si la tenía activada
+  React.useEffect(() => {
+    if (uploadFacts && !uploadFacts.offline && autoUploadState && !autoUploadState.available) {
+      getAutoUploadState(album.id).then(setAutoUploadState).catch(() => {});
+    }
+  }, [uploadFacts]); // eslint-disable-line
   const askedAutoUploadRef = React.useRef(false);
   React.useEffect(() => {
     if (askedAutoUploadRef.current || !autoUploadState?.available || autoUploadState.asked) return;
@@ -3446,9 +3464,15 @@ function AlbumDetailScreen({ route, navigation }) {
         <View style={{flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, marginTop: 14}}>
           <View style={{flex: 1}}>
             <Text style={{fontSize: 14, fontFamily: F.semibold, color: C.text}}>Subida automática</Text>
-            <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginTop: 1}}>
-              {autoUpload ? 'Tus fotos tomadas en la zona se suben solas' : 'Apagada: tú eliges qué subir'}
-            </Text>
+            {/* Mientras se revisa queda el espacio, para que nada salte */}
+            {(uploadStatus || !isAlbumClosed) && (
+              <Text
+                style={{fontSize: 12, color: uploadStatus?.toSettings ? C.brand : C.textFaint, fontFamily: F.regular, marginTop: 1}}
+                accessibilityRole={uploadStatus?.toSettings ? 'link' : 'text'}
+                onPress={uploadStatus?.toSettings ? () => Linking.openSettings() : undefined}>
+                {uploadStatus?.text || ' '}
+              </Text>
+            )}
           </View>
           <AppToggle value={autoUpload} onPress={() => toggleAutoUpload(!autoUpload)} accessibilityLabel="Activar subida automática" />
         </View>
@@ -3595,7 +3619,7 @@ function AlbumDetailScreen({ route, navigation }) {
     </View>
   ), [album, photoCount, collaborators, C, isAlbumClosed, daysRemaining, photos.length, loadingPhotos,
       isInDateRange, formatDateRange, searchQuery, rtBanner, selectionMode, selectedPhotos.size,
-      batchDownloading, batchDeleting, batchMoving, currentUserId, uploadPaused, autoUpload,
+      batchDownloading, batchDeleting, batchMoving, currentUserId, uploadPaused, autoUpload, uploadStatus?.text,
       viewMode, setViewMode, isUserInZone, canDownload, myRole, canUpload, takingPhoto, quickCapture]); // eslint-disable-line
 
   // Las opciones se abren encima; al ir a otra pantalla primero se cierran.

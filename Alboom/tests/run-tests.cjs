@@ -8,3 +8,4 @@ require('./unit/auto-upload.test.cjs');
 require('./unit/album-defaults.test.cjs');
 require('./unit/home-albums.test.cjs');
 require('./unit/album-web.test.cjs');
+require('./unit/upload-status.test.cjs');
