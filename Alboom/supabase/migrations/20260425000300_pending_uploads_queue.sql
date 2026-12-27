@@ -1,3 +1,5 @@
+-- NO EJECUTAR: nunca se aplicó y la reemplaza 20261228000000_auto_upload_queue_and_album_lock.sql
+
 -- Reliable client-side upload queue.
 -- Rows represent local device assets that still need to be uploaded by the app.
 -- The unique dedupe key prevents duplicate uploads for the same asset/album.

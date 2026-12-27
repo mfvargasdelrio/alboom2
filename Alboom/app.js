@@ -55,6 +55,8 @@ import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJ
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
 import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtRelative, formatBytes, formatRadiusKm } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
+import { dbToAlbum, normalizeRole, roleCanUpload, roleIsEditor } from './src/utils/album';
+import { getAssetKey } from './src/utils/autoUploadDecision';
 import { classifyMedia } from './src/utils/cameraMedia';
 import { albumDateStart, albumDateEnd, passesDateFilter as assetPassesDateFilter } from './src/utils/dateFilters';
 import { sanitizeText, isValidUUID, validateImageBuffer, validateDeepLinkId } from './src/utils/security';
@@ -63,23 +65,14 @@ import {
   setupPushNotificationHandler,
   registerForPushNotifications,
   savePushToken,
-  sendPushToUsers,
   sendPushToUser,
   sendPushBatch,
   notifyAlbumCollaborators,
 } from './src/services/pushNotifications';
 import { initPurchases, purchaseProduct, restorePurchases, PRODUCT_IDS } from './src/services/payments';
-import {
-  enqueuePendingUploads,
-  claimPendingUploads,
-  getPendingUploadItems,
-  getPendingUploadSummary,
-  markPendingUploadFailed,
-  markPendingUploadSkipped,
-  markPendingUploadSucceeded,
-  getAssetMediaType,
-} from './src/services/uploadQueue';
-import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled, getPendingGeoUploads, uploadPendingForAlbum, clearPendingGeoUpload } from './src/services/geofencing';
+import { getPendingUploads } from './src/services/uploadQueue';
+import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoUpload, runAutoUpload, removeLegacyPending } from './src/services/autoUpload';
+import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
 
@@ -440,64 +433,7 @@ const Stack = createNativeStackNavigator();
 const HomeStackNav = createNativeStackNavigator();
 const ProfileStackNav = createNativeStackNavigator();
 
-// Permisos de colaborador. 3 roles + dueño:
-//   'view'   → ver, reaccionar y comentar
-//   'collab' → + subir fotos y borrar las propias
-//   'editor' → + borrar cualquier foto, editar zona/fechas y portada
-//   'owner'  → control total (resuelto aparte comparando con owner_id)
-// Normaliza valores históricos ('viewer' y 'editor' se usaban sin aplicarse).
-const normalizeRole = (r) => {
-  if (r === 'view' || r === 'viewer') return 'view';
-  if (r === 'editor' || r === 'admin') return 'editor';
-  return 'collab'; // default seguro: coincide con el comportamiento previo (subir + borrar propias)
-};
-const roleCanUpload = (role) => role === 'owner' || role === 'editor' || role === 'collab';
-const roleIsEditor = (role) => role === 'owner' || role === 'editor';
-
-// Convierte una fila de Supabase al formato interno del app
-const dbToAlbum = (row) => {
-  let polygonPoints = null;
-  if (row.polygon) {
-    try { polygonPoints = JSON.parse(row.polygon); } catch { polygonPoints = null; }
-  }
-  return {
-    id: row.id,
-    name: row.name || 'Sin nombre',
-    emoji: row.emoji || '📸',
-    photos: row.photo_count ?? 0,
-    plan: row.plan || 'Free',
-    collaborators: row.collaborators || [],
-    lat: row.lat ?? null,
-    lon: row.lon ?? null,
-    radiusKm: row.radius_km ?? 10,
-    zone_type: row.zone_type || 'circle',   // 'circle' | 'polygon'
-    polygonPoints,                           // [{latitude, longitude}] | null
-    startDate: row.start_date || null,
-    endDate: row.end_date || null,
-    dateFilter: row.date_filter !== false,
-    zones: row.zones
-      ? (typeof row.zones === 'string' ? JSON.parse(row.zones) : row.zones)
-      : null,
-    autoUpload: row.auto_upload !== false,
-    maxPhotosPerUser: row.max_photos_per_user ?? null,
-    uploadQuality: row.upload_quality || 'media',
-    allowCollabInvites: row.allow_collab_invites === true,
-    allowDownload: row.allow_download !== false, // default: descargas permitidas
-    ownerId: row.owner_id || null,
-    isActive: row.is_active !== false,
-    privacy: row.privacy || 'privado',
-    isLocked: row.is_locked === true,
-    invite_link: row.invite_link || '',
-    created_at: row.created_at,
-    cover_url: row.cover_url || null,
-  };
-};
-
-// ─── Auto-upload en background ────────────────────────────────────────────────
-const AUTO_UPLOAD_TASK        = 'alubum-auto-upload';
-const LAST_CHECK_KEY          = 'lastAutoUploadCheck';
-const LAST_NOTIFY_KEY         = 'lastNotifyTime';
-const AUTO_UPLOAD_ENABLED_KEY = 'autoUploadEnabled'; // global on/off
+// ─── Memoria local de fotos subidas y descartadas ─────────────────────────────
 const DISMISSED_PHOTOS_KEY    = 'alboom_dismissed_photos'; // IDs de fotos que el usuario descartó
 const UPLOADED_ASSETS_KEY     = 'alboom_uploaded_assets'; // IDs de fotos ya subidas (cache local)
 
@@ -521,118 +457,6 @@ const addUploadedAssetIds = async (assetIds) => {
     await AsyncStorage.setItem(UPLOADED_ASSETS_KEY, JSON.stringify(arr));
   } catch (_) {}
 };
-
-// Núcleo del auto-upload: busca fotos nuevas y las sube a los álbumes que correspondan
-const autoUploadCheck = async () => {
-  try {
-    // 0. Comprobar si la función está activada globalmente
-    const enabled = await AsyncStorage.getItem(AUTO_UPLOAD_ENABLED_KEY);
-    if (enabled === 'false') return 0;
-
-    // 1. Usuario logueado
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return 0;
-
-    // 2. Permiso de galería
-    const { status: mediaStatus } = await MediaLibrary.getPermissionsAsync();
-    if (mediaStatus !== 'granted') return 0;
-
-    // 3. Fotos creadas desde la última revisión
-    const lastCheckStr = await AsyncStorage.getItem(LAST_CHECK_KEY);
-    const lastCheck = lastCheckStr ? parseInt(lastCheckStr) : Date.now() - 10 * 60 * 1000;
-    const { assets } = await MediaLibrary.getAssetsAsync({
-      mediaType: MediaLibrary.MediaType.photo,
-      createdAfter: lastCheck,
-      sortBy: MediaLibrary.SortBy.creationTime,
-      first: 20,
-    });
-    // Actualizar timestamp antes de subir (evita duplicados si hay error)
-    await AsyncStorage.setItem(LAST_CHECK_KEY, Date.now().toString());
-    // Solo fotos de cámara: fuera capturas de pantalla, descargas, WhatsApp, etc.
-    const cameraAssets = (assets || []).filter(a => classifyMedia(a).verdict !== 'other');
-    if (cameraAssets.length === 0) return 0;
-
-    // 4. Ubicación actual
-    const { status: locStatus } = await Location.getForegroundPermissionsAsync();
-    if (locStatus !== 'granted') return 0;
-    const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-    const coords = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
-
-    // 5. Álbumes activos ahora (propios + colaborador)
-    const now = new Date().toISOString();
-    const { data: ownAlbums } = await supabase
-      .from('albums')
-      .select('*')
-      .eq('owner_id', user.id)
-      .neq('auto_upload', false);
-
-    const { data: collabRows } = await supabase
-      .from('album_collaborators')
-      .select('album_id')
-      .eq('user_id', user.id);
-
-    let collabAlbums = [];
-    if (collabRows && collabRows.length > 0) {
-      const ids = collabRows.map(r => r.album_id);
-      const { data } = await supabase
-        .from('albums')
-        .select('*')
-        .in('id', ids)
-        .neq('auto_upload', false);
-      collabAlbums = data || [];
-    }
-
-    // Filtrar: zona + fecha (solo si date_filter está activado)
-    const nowDate = new Date();
-    const allAlbums = [...(ownAlbums || []), ...collabAlbums].map(dbToAlbum);
-    const matchingAlbums = allAlbums.filter(album => {
-      if (!isInZone(coords, album)) return false;
-      if (!album.dateFilter) return true; // sin límite de tiempo
-      if (!album.startDate || !album.endDate) return true;
-      const sd = new Date(album.startDate); sd.setHours(0,0,0,0);
-      const ed = new Date(album.endDate); ed.setHours(23,59,59,999);
-      return nowDate >= sd && nowDate <= ed;
-    });
-    if (matchingAlbums.length === 0) return 0;
-
-    // 6. Encolar cada foto y dejar que la pantalla de subida procese reintentos.
-    const candidates = cameraAssets.map(asset => ({
-      id: asset.id,
-      asset,
-      targetAlbums: matchingAlbums,
-      selected: true,
-      gpsCoords: coords,
-    }));
-    const { requested = 0, inserted = 0, requeued = 0 } = await enqueuePendingUploads({
-      userId: user.id,
-      candidates,
-      source: 'background',
-    });
-
-    // 7. Notificar al usuario cuántas fotos quedaron en cola
-    if (requested > 0) {
-      const albumNames = matchingAlbums.map(a => a.name).join(', ');
-      await Notifications.scheduleNotificationAsync({
-        content: {
-          title: '📸 Subida automática en cola',
-          body: `${requested} foto${requested !== 1 ? 's' : ''} preparada${requested !== 1 ? 's' : ''} (${inserted} nueva${inserted !== 1 ? 's' : ''}, ${requeued} reintento${requeued !== 1 ? 's' : ''}) para: ${albumNames}`,
-          data: {},
-        },
-        trigger: null,
-      });
-    }
-
-    return requested;
-  } catch (e) {
-    console.log('autoUploadCheck error:', e.message);
-    return 0;
-  }
-};
-
-// Tarea de background (desactivada hasta resolver compatibilidad nativa)
-// TaskManager.defineTask(AUTO_UPLOAD_TASK, async () => { ... });
-
-// ─────────────────────────────────────────────────────────────────────────────
 
 // ── Pantalla para editar un álbum existente ──────────────────────────────
 // Dueño: todos los ajustes. Editor: nombre, emoji, calidad y fechas.
@@ -2769,7 +2593,7 @@ function AlbumDetailScreen({ route, navigation }) {
   const [photos, setPhotos] = React.useState([]);
   const [loadingPhotos, setLoadingPhotos] = React.useState(true);
   const [photoCount, setPhotoCount] = React.useState(album.photos ?? 0);
-  const [autoUpload, setAutoUpload] = React.useState(album.auto_upload !== false);
+  const [autoUpload, setAutoUpload] = React.useState(false); // mi subida automática en este álbum
   const [isActive, setIsActive] = React.useState(album.isActive !== false);
   const [uploadPaused, setUploadPaused] = React.useState(false);
   const [myRole, setMyRole] = React.useState(null); // 'owner' | 'editor' | 'collab' | 'view'
@@ -2837,10 +2661,51 @@ function AlbumDetailScreen({ route, navigation }) {
     setRefreshing(false);
   };
 
+  // Subida automática: la activa cada persona, álbum por álbum. Parte apagada.
+  const blockedByOwner = album.autoUpload === false && currentUserId !== album.ownerId;
   const toggleAutoUpload = async (val) => {
+    if (val && blockedByOwner) {
+      Alert.alert('Subida automática', 'Quien creó este álbum la tiene apagada para todos.');
+      return;
+    }
     setAutoUpload(val);
-    await supabase.from('albums').update({ auto_upload: val }).eq('id', album.id);
+    try {
+      if (val && album.autoUpload === false) await supabase.from('albums').update({ auto_upload: true }).eq('id', album.id);
+      await saveAutoUpload(album.id, val);
+    } catch (e) {
+      setAutoUpload(!val);
+      Alert.alert('No se pudo cambiar', 'Revisa tu conexión e inténtalo de nuevo.');
+      return;
+    }
+    if (!val) { registerGeofences().catch(() => {}); return; }
+    const media = await MediaLibrary.requestPermissionsAsync();
+    const background = await enableBackgroundUpload();
+    if (media.status !== 'granted') {
+      Alert.alert('Falta un permiso', 'Da acceso a tus fotos en los ajustes del teléfono para que alboom pueda subirlas.');
+    } else if ((await AsyncStorage.getItem(AUTO_UPLOAD_ENABLED_KEY)) === 'false') {
+      Alert.alert('Falta un paso', 'Tienes apagada la subida automática en tu Perfil. Enciéndela ahí para que este álbum funcione.');
+    } else if (!background.ok) {
+      Alert.alert('Quedó activada', 'Tus fotos se subirán cuando abras alboom. Para que también se suban con la app cerrada, permite la ubicación "Siempre" en los ajustes del teléfono.');
+    }
   };
+
+  // Preguntar una sola vez por álbum. La respuesta queda en el servidor.
+  const [autoUploadState, setAutoUploadState] = React.useState(null);
+  React.useEffect(() => { if (autoUploadState) setAutoUpload(autoUploadState.enabled); }, [autoUploadState]);
+  const askedAutoUploadRef = React.useRef(false);
+  React.useEffect(() => {
+    if (askedAutoUploadRef.current || !autoUploadState?.available || autoUploadState.asked) return;
+    if (!roleCanUpload(myRole) || blockedByOwner || album.isActive === false || isAlbumClosed) return;
+    askedAutoUploadRef.current = true;
+    Alert.alert(
+      '¿Subir solas tus fotos?',
+      'Las fotos y videos que tomes desde ahora con la cámara, dentro de la zona y las fechas de "' + album.name + '", se subirán solos y los verán todos los del álbum. Puedes apagarlo cuando quieras.',
+      [
+        { text: 'Ahora no', style: 'cancel', onPress: () => { saveAutoUpload(album.id, false).catch(() => {}); } },
+        { text: 'Activar', onPress: () => toggleAutoUpload(true) },
+      ]
+    );
+  }, [autoUploadState, myRole]);
 
   // Captura rápida — preferencia local por álbum (no toca la BD)
   React.useEffect(() => {
@@ -3118,13 +2983,12 @@ function AlbumDetailScreen({ route, navigation }) {
       .from('alubum-photos')
       .upload(path, arrayBuffer, { contentType: 'image/jpeg', upsert: false });
     if (uploadError) throw uploadError;
-    const { data: { publicUrl } } = supabase.storage.from('alubum-photos').getPublicUrl(path);
     const { error: insertError } = await supabase.from('photos').insert({
       album_id: album.id,
       uploaded_by: user.id,
       storage_path: path,
-      public_url: publicUrl,
       file_size: Math.round(arrayBuffer.byteLength),
+      media_type: 'photo',
       taken_at: new Date().toISOString(),
     });
     if (insertError) throw insertError;
@@ -3264,6 +3128,7 @@ function AlbumDetailScreen({ route, navigation }) {
       // Cargar lista completa de colaboradores con perfiles (para avatars + eliminar)
       await loadFullCollaborators();
     })();
+    getAutoUploadState(album.id).then(setAutoUploadState).catch(() => {});
 
     // ── Real-time: detectar fotos nuevas de otros colaboradores ──────────────
     const channel = supabase
@@ -3856,7 +3721,7 @@ function AlbumDetailScreen({ route, navigation }) {
           <View style={{flex:1}}>
             <Text style={[styles.configLabel, {fontSize: 14}]}>Subida automática</Text>
             <Text style={{fontSize:11, color:C.textFaint, fontFamily:F.regular, marginTop:2}}>
-              {autoUpload ? 'Las fotos se suben solas al estar en la zona' : 'Desactivado — usa subida manual'}
+              {autoUpload ? 'Tus fotos tomadas en la zona se suben solas' : 'Apagada — tú eliges qué subir'}
             </Text>
           </View>
           <AppToggle value={autoUpload} onPress={() => toggleAutoUpload(!autoUpload)} accessibilityLabel="Activar subida automática" />
@@ -3873,13 +3738,6 @@ function AlbumDetailScreen({ route, navigation }) {
           <AppToggle value={quickCapture} onPress={() => toggleQuickCapture(!quickCapture)} accessibilityLabel="Activar captura rápida" />
         </View>
       </View>
-      )}
-
-      {/* Subida manual */}
-      {canUpload && !autoUpload && !isAlbumClosed && (
-        <TouchableOpacity style={[styles.btnPrimary, {marginHorizontal: 20, marginBottom: 12}]} onPress={() => navigation.navigate('Subir', { albumId: album.id })}>
-          <Text style={styles.btnText}>📤 Subir fotos manualmente</Text>
-        </TouchableOpacity>
       )}
 
       {/* Acciones principales */}
@@ -4295,8 +4153,8 @@ function UploadScreen({ route }) {
       );
     } else {
       Alert.alert(
-        'Sin zonas configuradas',
-        'Ninguno de tus álbumes tiene una zona geográfica. Crea un álbum con zona para usar esta función.'
+        'Ningún álbum activado',
+        'Abre un álbum y activa "Subida automática" para que tus fotos se suban solas.'
       );
     }
   };
@@ -4352,20 +4210,9 @@ function UploadScreen({ route }) {
   };
 
   // Lee un archivo local como ArrayBuffer (fetch funciona en RN 0.73+)
-  const readFileAsArrayBuffer = async (uri) => {
-    const response = await fetch(uri);
-    if (!response.ok && response.status !== 0) {
-      throw new Error('fetch status ' + response.status);
-    }
-    return response.arrayBuffer();
-  };
-
   const refreshUploadQueueSummary = async () => {
     try {
-      const [summary, items] = await Promise.all([
-        getPendingUploadSummary(),
-        getPendingUploadItems(12),
-      ]);
+      const { summary, items } = await getPendingUploads(12);
       setQueueSummary(summary);
       setQueueItems(items);
       return summary;
@@ -4375,294 +4222,23 @@ function UploadScreen({ route }) {
     }
   };
 
-  const getAlbumForQueueRow = async (row) => {
-    const localAlbum = albums.find(a => a.id === row.album_id) || (activeAlbum?.id === row.album_id ? activeAlbum : null);
-    if (localAlbum) return localAlbum;
-    const { data } = await supabase.from('albums').select('*').eq('id', row.album_id).single();
-    return data ? dbToAlbum(data) : null;
-  };
-
-  const normalizeAssetLocation = (loc) => {
-    const value = loc?.coords || loc;
-    if (value?.latitude == null || value?.longitude == null) return null;
-    return { latitude: Number(value.latitude), longitude: Number(value.longitude) };
-  };
-
-  const resolveQueuedAsset = async (row) => {
-    const previewAsset = previewCandidates.find(c => String(c.asset?.id) === String(row.asset_id))?.asset;
-    const recentAsset = recentPhotos.find(a => String(a.id) === String(row.asset_id));
-    const localAsset = previewAsset || recentAsset || null;
-    let info = null;
-    try {
-      info = await MediaLibrary.getAssetInfoAsync(localAsset || row.asset_id);
-    } catch (e) {
-      info = null;
-    }
-
-    const uri = info?.localUri || info?.uri || localAsset?.uri || row.asset_uri;
-    return {
-      ...(localAsset || {}),
-      ...(info || {}),
-      id: localAsset?.id || row.asset_id,
-      uri,
-      filename: localAsset?.filename || info?.filename || row.file_name || (row.media_type === 'video' ? 'video' : 'photo'),
-      creationTime: localAsset?.creationTime || (row.taken_at ? new Date(row.taken_at).getTime() : Date.now()),
-      width: localAsset?.width || info?.width || row.width,
-      height: localAsset?.height || info?.height || row.height,
-      fileSize: localAsset?.fileSize || info?.fileSize || row.source_file_size || null,
-      mediaType: row.media_type === 'video' ? 'video' : 'photo',
-      _queueLocation: normalizeAssetLocation(
-        row.lat != null && row.lon != null
-          ? { latitude: row.lat, longitude: row.lon }
-          : (localAsset?._exifLocation || info?.location)
-      ),
-    };
-  };
-
-  const isDuplicateStorageError = (error) =>
-    /duplicate|already exists|exists|409/i.test(error?.message || error?.error || String(error || ''));
-
-  const finishUploadedAlbums = async (affectedAlbumIds, uploaded, user) => {
-    const affectedAlbumIdList = [...affectedAlbumIds];
-    if (uploaded <= 0 || affectedAlbumIdList.length === 0) return;
-
-    const uploaderName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Alguien';
-    const mySuccessNotifs = affectedAlbumIdList.map(albumId => ({
-      user_id: user.id,
-      type: 'upload_success',
-      title: uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + ' correctamente',
-      body: albums.find(a => a.id === albumId)?.name || '',
-      data: { album_id: albumId },
-      read: false,
-    }));
-
-    await Promise.all([
-      ...affectedAlbumIdList.map(async albumId => {
-        const { count } = await supabase.from('photos').select('*', { count: 'exact', head: true }).eq('album_id', albumId);
-        // Auto-cover: si el álbum no tiene cover_url, settearla con la primera foto
-        const { data: albumRow } = await supabase.from('albums').select('cover_url').eq('id', albumId).maybeSingle();
-        const updates = { photo_count: count };
-        if (!albumRow?.cover_url) {
-          const { data: firstPhoto } = await supabase
-            .from('photos').select('storage_path')
-            .eq('album_id', albumId)
-            .order('taken_at', { ascending: true })
-            .limit(1).maybeSingle();
-          if (firstPhoto?.storage_path) updates.cover_url = firstPhoto.storage_path;
-        }
-        await supabase.from('albums').update(updates).eq('id', albumId);
-      }),
-      supabase.from('notifications').insert(mySuccessNotifs),
-    ]);
-
-    const { data: collabs } = await supabase
-      .from('album_collaborators')
-      .select('user_id, album_id')
-      .in('album_id', affectedAlbumIdList)
-      .neq('user_id', user.id);
-
-    if (!collabs?.length) return;
-
-    const pushTitle = uploaderName + ' subio ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '');
-    const collabNotifs = collabs.map(c => {
-      const album = albums.find(a => a.id === c.album_id);
-      return {
-        user_id: c.user_id,
-        type: 'new_photo',
-        title: pushTitle,
-        body: 'Album: ' + (album?.name || ''),
-        data: { album_id: c.album_id },
-        read: false,
-      };
-    });
-    const pushMessages = collabs.map(c => {
-      const album = albums.find(a => a.id === c.album_id);
-      return {
-        userId: c.user_id,
-        title: pushTitle,
-        body: album?.name || '',
-        data: { album_id: c.album_id, album_name: album?.name || '', album_emoji: album?.emoji },
-      };
-    });
-
-    await Promise.all([
-      supabase.from('notifications').insert(collabNotifs),
-      sendPushBatch(pushMessages),
-    ]);
-  };
-
-  const uploadPendingRow = async (row, user) => {
-    const album = await getAlbumForQueueRow(row);
-    if (!album) throw new Error('Album no encontrado para la cola.');
-
-    const asset = await resolveQueuedAsset(row);
-    if (!asset?.uri) throw new Error('No se pudo obtener el archivo local.');
-
-    // Cola automática: solo fotos y videos de cámara. Las filas manuales no se filtran.
-    if (row.source !== 'manual' && classifyMedia(asset).verdict !== 'camera') {
-      await markPendingUploadSkipped(row, 'No es foto de cámara');
-      return { uploaded: false, skipped: true };
-    }
-
-    const assetIsVideo = row.media_type === 'video' || getAssetMediaType(asset) === 'video';
-    const assetLocation = asset._queueLocation || normalizeAssetLocation(location);
-
-    if (!assetIsVideo && row.source === 'auto' && useGeo && albumHasZone(album) && assetLocation && !isInZone(assetLocation, album)) {
-      await markPendingUploadSkipped(row, 'Fuera de zona');
-      return { uploaded: false, skipped: true };
-    }
-
-    let arrayBuffer, fileExt, contentType;
-    let originalBytes = 0, compressedBytes = 0;
-
-    if (assetIsVideo) {
-      fileExt = (asset.filename?.split('.').pop()?.toLowerCase()) || 'mp4';
-      contentType = fileExt === 'mov' ? 'video/quicktime' : 'video/mp4';
-      arrayBuffer = await readFileAsArrayBuffer(asset.uri);
-      originalBytes = asset.fileSize || arrayBuffer.byteLength;
-      compressedBytes = arrayBuffer.byteLength;
-    } else {
-      const effectiveQuality = album.uploadQuality || compressionQuality;
-      const compressedUri = await compressImage(asset.uri, asset.width || row.width, effectiveQuality);
-      arrayBuffer = await readFileAsArrayBuffer(compressedUri);
-      const validationError = validateImageBuffer(arrayBuffer, 'image/jpeg');
-      if (validationError) throw new Error(validationError);
-      fileExt = 'jpg';
-      contentType = 'image/jpeg';
-      originalBytes = asset.fileSize || row.source_file_size || arrayBuffer.byteLength;
-      compressedBytes = arrayBuffer.byteLength;
-    }
-
-    const baseName = (asset.filename || row.file_name || (assetIsVideo ? 'video' : 'photo')).replace(/\.[^.]+$/, '');
-    const storagePath = row.storage_path || row.album_id + '/' + user.id + '/' + row.id + '_' + baseName + '.' + fileExt;
-    const { error: storageErr } = await supabase.storage
-      .from('alubum-photos')
-      .upload(storagePath, arrayBuffer, { contentType, upsert: false });
-
-    if (storageErr && !isDuplicateStorageError(storageErr)) throw storageErr;
-
-    const { data: urlData } = supabase.storage.from('alubum-photos').getPublicUrl(storagePath);
-    const photoPayload = {
-      album_id: row.album_id,
-      uploaded_by: user.id,
-      storage_path: storagePath,
-      public_url: urlData.publicUrl,
-      taken_at: row.taken_at || new Date(asset.creationTime || Date.now()).toISOString(),
-      lat: assetIsVideo ? null : (assetLocation?.latitude ?? null),
-      lon: assetIsVideo ? null : (assetLocation?.longitude ?? null),
-      file_name: baseName + '.' + fileExt,
-      width: asset.width || row.width || null,
-      height: asset.height || row.height || null,
-      file_size: arrayBuffer.byteLength,
-      // media_type omitido — la tabla `photos` no tiene esa columna todavía.
-      // Cuando se agregue en Supabase, descomenta la línea:
-      // media_type: assetIsVideo ? 'video' : 'photo',
-    };
-
-    const { data: photoRow, error: dbErr } = await supabase
-      .from('photos')
-      .insert(photoPayload)
-      .select('id')
-      .single();
-
-    if (dbErr) {
-      const { data: existingPhoto } = await supabase
-        .from('photos')
-        .select('id')
-        .eq('storage_path', storagePath)
-        .maybeSingle();
-      if (!existingPhoto?.id) throw dbErr;
-      await markPendingUploadSucceeded(row.id, { photoId: existingPhoto.id, storagePath });
-      return { uploaded: true, albumId: row.album_id, originalBytes, compressedBytes };
-    }
-
-    await markPendingUploadSucceeded(row.id, { photoId: photoRow?.id, storagePath });
-    return { uploaded: true, albumId: row.album_id, originalBytes, compressedBytes };
-  };
-
+  // Sube ahora lo que esté pendiente de la subida automática (src/services/autoUpload.js)
   const processPendingUploadQueue = async ({ silent = false } = {}) => {
     if (queueProcessingRef.current) return;
     queueProcessingRef.current = true;
-    setAutoUploadActive(true);
-    setUploading(true);
-    setProgress(0);
-
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      setUploading(false);
-      setAutoUploadActive(false);
-      queueProcessingRef.current = false;
-      return;
-    }
-
-    let uploaded = 0, failed = 0, skipped = 0;
-    let lastError = '';
-    let totalOriginalBytes = 0, totalCompressedBytes = 0;
-    const affectedAlbumIds = new Set();
-
-    try {
-      let rows = await claimPendingUploads(12);
-      if (rows.length === 0) {
-        if (!silent) setUploadStatus('No hay subidas pendientes.');
-        return;
-      }
-
-      let processed = 0;
-      while (rows.length > 0 && processed < 100) {
-        for (let i = 0; i < rows.length; i++) {
-          const row = rows[i];
-          setUploadStatus('Procesando cola ' + (processed + 1) + '...');
-          try {
-            const result = await uploadPendingRow(row, user);
-            if (result?.uploaded) {
-              uploaded++;
-              affectedAlbumIds.add(result.albumId);
-              totalOriginalBytes += result.originalBytes || 0;
-              totalCompressedBytes += result.compressedBytes || 0;
-            } else if (result?.skipped) {
-              skipped++;
-            }
-          } catch (e) {
-            lastError = e?.message || String(e);
-            failed++;
-            await markPendingUploadFailed(row, e).catch(err => console.log('pending_uploads fail update error:', err?.message || err));
-          }
-          processed++;
-          setProgress(Math.min(99, Math.round(((i + 1) / rows.length) * 100)));
-        }
-        rows = await claimPendingUploads(12);
-      }
+    if (!silent) { setAutoUploadActive(true); setUploading(true); setProgress(0); }
+    const result = await runAutoUpload(silent ? {} : { onProgress: (n) => setUploadStatus('Procesando cola ' + n + '...') });
+    if (!silent) {
+      const { uploaded, failed, lastError } = result;
       setProgress(100);
-
-      if (totalOriginalBytes > 0 && totalCompressedBytes > 0) {
-        setSavedBytes(totalOriginalBytes - totalCompressedBytes);
-      }
-
-      await finishUploadedAlbums(affectedAlbumIds, uploaded, user);
-      await refreshUploadQueueSummary();
-
-      const savingsStr = (totalOriginalBytes > 0 && totalCompressedBytes > 0 && totalOriginalBytes > totalCompressedBytes)
-        ? ' · ahorrado ' + formatBytes(totalOriginalBytes - totalCompressedBytes)
-        : '';
-
-      if (uploaded > 0 && failed === 0) {
-        setUploadStatus('✓ ' + uploaded + ' subida' + (uploaded !== 1 ? 's' : '') + savingsStr + (skipped > 0 ? ' · ' + skipped + ' omitida' + (skipped !== 1 ? 's' : '') : ''));
-      } else if (uploaded > 0) {
-        setUploadStatus('✓ ' + uploaded + ' subida' + (uploaded !== 1 ? 's' : '') + savingsStr + ' · ' + failed + ' en reintento');
-      } else if (skipped > 0 && failed === 0) {
-        setUploadStatus('Ninguna foto pendiente cumple los filtros actuales.');
-      } else {
-        setUploadStatus('No se pudo completar la cola.' + (lastError ? ' (' + lastError + ')' : ''));
-      }
-    } catch (e) {
-      lastError = e?.message || String(e);
-      setUploadStatus('Error en cola de subida: ' + lastError);
-      await refreshUploadQueueSummary();
-    } finally {
+      setUploadStatus(uploaded > 0
+        ? '✓ ' + uploaded + ' subida' + (uploaded !== 1 ? 's' : '') + (failed > 0 ? ' · ' + failed + ' en reintento' : '')
+        : lastError ? 'No se pudo completar la cola. (' + lastError + ')' : 'No hay subidas pendientes.');
       setUploading(false);
       setAutoUploadActive(false);
-      queueProcessingRef.current = false;
     }
+    await refreshUploadQueueSummary();
+    queueProcessingRef.current = false;
   };
 
   const loadRecentPhotos = async () => {
@@ -5305,7 +4881,7 @@ function UploadScreen({ route }) {
     // Subida directa: foto por foto, insert directo en `photos` table.
     // (NO usamos la cola pending_uploads porque requiere funciones SQL que aún
     // no están desplegadas. Cuando se desplieguen, podemos reactivar el path de cola.)
-    let uploaded = 0, failed = 0, lastError = '';
+    let uploaded = 0, failed = 0, repeated = 0, lastError = '';
     let totalOriginalBytes = 0, totalCompressedBytes = 0;
     const affectedAlbumIds = new Set();
     const successfulAssetIds = []; // IDs de fotos subidas con éxito (para cache local)
@@ -5354,17 +4930,19 @@ function UploadScreen({ route }) {
             .from('alubum-photos')
             .upload(storagePath, arrayBuffer, { contentType, upsert: false });
           if (storageErr) { lastError = storageErr.message || JSON.stringify(storageErr); failed++; continue; }
-          const { data: urlData } = supabase.storage.from('alubum-photos').getPublicUrl(storagePath);
           const { error: dbErr } = await supabase.from('photos').insert({
             album_id: album.id, uploaded_by: user.id, storage_path: storagePath,
-            public_url: urlData.publicUrl, taken_at: new Date(asset.creationTime).toISOString(),
+            asset_key: getAssetKey(asset), taken_at: new Date(asset.creationTime).toISOString(),
             lat: assetIsVideo ? null : (assetLocation?.latitude ?? location?.latitude ?? null),
             lon: assetIsVideo ? null : (assetLocation?.longitude ?? location?.longitude ?? null),
             file_name: fileName, width: asset.width ?? null, height: asset.height ?? null,
             file_size: arrayBuffer.byteLength,
-            // media_type omitido — la tabla no tiene esa columna en BD aún
+            media_type: assetIsVideo ? 'video' : 'photo',
           });
-          if (dbErr) { lastError = 'DB: ' + (dbErr.message || JSON.stringify(dbErr)); failed++; }
+          if (dbErr?.code === '23505') { // ese mismo archivo ya estaba en el álbum
+            repeated++;
+            await supabase.storage.from('alubum-photos').remove([storagePath]);
+          } else if (dbErr) { lastError = 'DB: ' + (dbErr.message || JSON.stringify(dbErr)); failed++; }
           else { uploaded++; affectedAlbumIds.add(album.id); }
         }
         // Si al menos UN álbum se subió exitosamente, marcar el asset como subido
@@ -5386,7 +4964,7 @@ function UploadScreen({ route }) {
     const mySuccessNotifs = affectedAlbumIdList.map(albumId => ({
       user_id: user.id, type: 'upload_success',
       title: uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + ' correctamente',
-      body: albums.find(a => a.id === albumId)?.name || '', album_id: albumId, read: false,
+      body: albums.find(a => a.id === albumId)?.name || '', data: { album_id: albumId }, read: false,
     }));
     await Promise.all([
       // a) actualizar photo_count + auto-cover en todos los álbumes afectados
@@ -5423,7 +5001,7 @@ function UploadScreen({ route }) {
       const pushTitle = uploaderName + ' subió ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '');
       const collabNotifs = allCollabs.map(c => {
         const album = albums.find(a => a.id === c.album_id);
-        return { user_id: c.user_id, type: 'new_photo', title: pushTitle, body: 'Album: ' + (album?.name || ''), album_id: c.album_id, read: false };
+        return { user_id: c.user_id, type: 'new_photo', title: pushTitle, body: 'Album: ' + (album?.name || ''), data: { album_id: c.album_id }, read: false };
       });
       const pushMessages = allCollabs.map(c => {
         const album = albums.find(a => a.id === c.album_id);
@@ -5448,271 +5026,10 @@ function UploadScreen({ route }) {
       setUploadStatus('✓ ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + savingsStr);
     else if (uploaded > 0)
       setUploadStatus('✓ ' + uploaded + ' subidas' + savingsStr + (failed > 0 ? ' · ' + failed + ' fallaron' : ''));
+    else if (repeated > 0 && failed === 0)
+      setUploadStatus('Esas fotos ya estaban en el álbum.');
     else
       setUploadStatus('Error al subir.' + (lastError ? ' (' + lastError + ')' : ' Verifica tu conexión.'));
-  };
-
-  const startAutoUpload = async () => {
-    if (locationPermission !== 'granted' || mediaPermission !== 'granted') {
-      await requestPermissions(albums);
-      return;
-    }
-    if (!activeAlbum) {
-      setUploadStatus('No hay ningun album activo en tu zona y horario actual.');
-      return;
-    }
-
-    // En modo manual se saltan los filtros de zona y fecha
-    if (!manualAlbumId) {
-      const now = new Date();
-      // Respetar dateFilter: si el álbum no tiene límite de tiempo, siempre está "en horario"
-      const inTime = !activeAlbum.dateFilter || !activeAlbum.startDate || !activeAlbum.endDate
-        ? true
-        : (now >= new Date(activeAlbum.startDate) && now <= new Date(activeAlbum.endDate));
-      if (useTime && !inTime) {
-        setUploadStatus('El album "' + activeAlbum.name + '" esta fuera de su horario.');
-        return;
-      }
-    }
-
-    // En modo manual se suben todas las fotos recientes; en automático se filtra por fecha
-    const candidates = manualAlbumId
-      ? recentPhotos
-      : recentPhotos.filter(a => passesDateFilter(a, activeAlbum));
-    if (candidates.length === 0) {
-      setUploadStatus('No hay fotos en el rango de fechas del album "' + activeAlbum.name + '".');
-      return;
-    }
-
-    setAutoUploadActive(true);
-    setUploading(true);
-    setProgress(0);
-    setUploadStatus('Preparando ' + candidates.length + ' foto' + (candidates.length !== 1 ? 's' : '') + '...');
-
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { setUploading(false); setAutoUploadActive(false); return; }
-
-    // ── Límite de fotos por colaborador ──────────────────────────────────────
-    let effectiveCandidates = candidates;
-    if (activeAlbum.maxPhotosPerUser !== null && activeAlbum.maxPhotosPerUser !== undefined) {
-      const { count: alreadyUploaded } = await supabase
-        .from('photos')
-        .select('id', { count: 'exact', head: true })
-        .eq('album_id', activeAlbum.id)
-        .eq('uploaded_by', user.id);
-      const remaining = activeAlbum.maxPhotosPerUser - (alreadyUploaded || 0);
-      if (remaining <= 0) {
-        setUploading(false);
-        setAutoUploadActive(false);
-        setUploadStatus('Ya alcanzaste el límite de ' + activeAlbum.maxPhotosPerUser + ' foto' + (activeAlbum.maxPhotosPerUser !== 1 ? 's' : '') + ' para este álbum.');
-        return;
-      }
-      effectiveCandidates = candidates.slice(0, remaining);
-      if (effectiveCandidates.length < candidates.length) {
-        setUploadStatus('Subiendo ' + effectiveCandidates.length + ' foto' + (effectiveCandidates.length !== 1 ? 's' : '') + ' (límite del álbum)...');
-      }
-    }
-
-    try {
-      const queueCandidates = effectiveCandidates.map(asset => ({
-        id: asset.id,
-        asset,
-        targetAlbums: [activeAlbum],
-        selected: true,
-      }));
-      const { requested = 0, inserted = 0, requeued = 0 } = await enqueuePendingUploads({ userId: user.id, candidates: queueCandidates, source: 'auto' });
-      await refreshUploadQueueSummary();
-      setUploadStatus('Cola preparada: ' + requested + ' foto' + (requested !== 1 ? 's' : '') + ' (' + inserted + ' nueva' + (inserted !== 1 ? 's' : '') + ', ' + requeued + ' reactivada' + (requeued !== 1 ? 's' : '') + ').');
-      await processPendingUploadQueue();
-    } catch (e) {
-      setUploading(false);
-      setAutoUploadActive(false);
-      setUploadStatus('No se pudo preparar la cola: ' + (e?.message || String(e)));
-    }
-    return;
-
-    // Calidad efectiva: el álbum manda sobre la preferencia del usuario
-    const effectiveQuality = activeAlbum.uploadQuality || compressionQuality;
-
-    let uploaded = 0;
-    let skipped = 0;
-    let failed = 0;
-    let lastError = '';
-    let totalOriginalBytes = 0;
-    let totalCompressedBytes = 0;
-
-    for (let i = 0; i < effectiveCandidates.length; i++) {
-      const asset = effectiveCandidates[i];
-      setUploadStatus('Procesando ' + (i + 1) + ' de ' + effectiveCandidates.length + '...');
-      try {
-        // Obtener URI local y datos EXIF
-        // En Android 10+ getAssetInfoAsync puede lanzar error si falta ACCESS_MEDIA_LOCATION;
-        // en ese caso usamos los datos básicos del asset sin EXIF de ubicación.
-        let info = null;
-        let assetLocation = null;
-        try {
-          info = await MediaLibrary.getAssetInfoAsync(asset);
-          assetLocation = info?.location || null;
-        } catch (exifErr) {
-          // Sin permiso de ubicación EXIF — continuamos sin ella
-          info = { localUri: asset.uri, uri: asset.uri };
-        }
-        const uri = info.localUri || info.uri || asset.uri;
-        if (!uri) { failed++; lastError = 'No se pudo obtener la ruta de la foto.'; continue; }
-
-        // Filtro geo sobre coordenadas EXIF del asset (solo si están disponibles)
-        if (useGeo && assetLocation) {
-          if (!isInZone(assetLocation, activeAlbum)) { skipped++; continue; }
-        }
-
-        // ── Comprimir imagen ──────────────────────────────────────────────────
-        setUploadStatus('Comprimiendo ' + (i + 1) + ' de ' + effectiveCandidates.length + '...');
-        const compressedUri = await compressImage(uri, asset.width, effectiveQuality);
-
-        // Leer como ArrayBuffer via XHR (más fiable que fetch para file:// en Android)
-        if (asset.fileSize) totalOriginalBytes += asset.fileSize;
-        const arrayBuffer = await readFileAsArrayBuffer(compressedUri);
-
-        // Validar tamaño y tipo antes de subir
-        const validationError = validateImageBuffer(arrayBuffer);
-        if (validationError) {
-          lastError = validationError;
-          failed++;
-          continue;
-        }
-        totalCompressedBytes += arrayBuffer.byteLength;
-
-        setUploadStatus('Subiendo ' + (i + 1) + ' de ' + effectiveCandidates.length + '...');
-
-        // Ruta en Storage — siempre .jpg tras comprimir
-        const fileName = Date.now() + '_' + (asset.filename?.replace(/\.[^.]+$/, '') || 'photo') + '.jpg';
-        const storagePath = activeAlbum.id + '/' + user.id + '/' + fileName;
-
-        const { error: storageErr } = await supabase.storage
-          .from('alubum-photos')
-          .upload(storagePath, arrayBuffer, { contentType: 'image/jpeg', upsert: false });
-
-        if (storageErr) {
-          console.log('Storage error:', storageErr.message, storageErr);
-          lastError = storageErr.message || storageErr.error || JSON.stringify(storageErr);
-          failed++;
-          continue;
-        }
-
-        // URL pública
-        const { data: urlData } = supabase.storage
-          .from('alubum-photos')
-          .getPublicUrl(storagePath);
-
-        // Guardar registro en tabla photos
-        const { error: dbErr } = await supabase.from('photos').insert({
-          album_id: activeAlbum.id,
-          uploaded_by: user.id,
-          storage_path: storagePath,
-          public_url: urlData.publicUrl,
-          taken_at: new Date(asset.creationTime).toISOString(),
-          lat: assetLocation?.latitude ?? location?.latitude ?? null,
-          lon: assetLocation?.longitude ?? location?.longitude ?? null,
-          file_name: fileName,
-          width: asset.width ?? null,
-          height: asset.height ?? null,
-          file_size: arrayBuffer.byteLength,
-        });
-
-        if (dbErr) {
-          console.log('DB error:', dbErr.message, dbErr);
-          lastError = 'DB: ' + (dbErr.message || dbErr.details || JSON.stringify(dbErr));
-          failed++;
-        } else {
-          uploaded++;
-        }
-
-      } catch (e) {
-        console.log('Error subiendo foto ' + i + ':', e);
-        lastError = e?.message || String(e);
-        failed++;
-      }
-
-      setProgress(Math.round(((i + 1) / effectiveCandidates.length) * 100));
-    }
-
-    // Calcular y guardar bytes ahorrados para mostrar en UI
-    if (totalOriginalBytes > 0 && totalCompressedBytes > 0) {
-      setSavedBytes(totalOriginalBytes - totalCompressedBytes);
-    }
-
-    // Actualizar photo_count + auto-cover en el album
-    if (uploaded > 0) {
-      const { count } = await supabase
-        .from('photos')
-        .select('*', { count: 'exact', head: true })
-        .eq('album_id', activeAlbum.id);
-      const { data: albumRow } = await supabase.from('albums').select('cover_url').eq('id', activeAlbum.id).maybeSingle();
-      const updates = { photo_count: count };
-      if (!albumRow?.cover_url) {
-        const { data: firstPhoto } = await supabase
-          .from('photos').select('storage_path')
-          .eq('album_id', activeAlbum.id)
-          .order('taken_at', { ascending: true })
-          .limit(1).maybeSingle();
-        if (firstPhoto?.storage_path) updates.cover_url = firstPhoto.storage_path;
-      }
-      await supabase.from('albums').update(updates).eq('id', activeAlbum.id);
-
-      // Insertar notificación de subida exitosa para el propio usuario
-      await supabase.from('notifications').insert({
-        user_id: user.id,
-        type: 'upload_success',
-        title: uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + ' correctamente',
-        body: activeAlbum.name,
-        data: { album_id: activeAlbum.id },
-        read: false,
-      });
-
-      // Notificar a colaboradores del álbum sobre las nuevas fotos
-      const uploaderName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Alguien';
-      const pushTitle = uploaderName + ' subió ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '');
-      const pushBody = 'Album: ' + activeAlbum.name;
-      const pushData = { album_id: activeAlbum.id, album_name: activeAlbum.name, album_emoji: activeAlbum.emoji || '📸' };
-
-      // Insertar notificación en DB para cada colaborador + enviar push
-      const { data: collabs } = await supabase
-        .from('album_collaborators')
-        .select('user_id')
-        .eq('album_id', activeAlbum.id)
-        .neq('user_id', user.id);
-
-      if (collabs && collabs.length > 0) {
-        const notifRows = collabs.map(c => ({
-          user_id: c.user_id,
-          type: 'new_photo',
-          title: pushTitle,
-          body: pushBody,
-          data: { album_id: activeAlbum.id },
-          read: false,
-        }));
-        await supabase.from('notifications').insert(notifRows);
-        // Batch: un solo fetch de tokens + un request a Expo
-        await sendPushToUsers(collabs.map(c => c.user_id), pushTitle, pushBody, pushData);
-      }
-    }
-
-    setUploading(false);
-    setAutoUploadActive(false);
-
-    const savingsStr = (totalOriginalBytes > 0 && totalCompressedBytes > 0 && totalOriginalBytes > totalCompressedBytes)
-      ? ' · ahorrado ' + formatBytes(totalOriginalBytes - totalCompressedBytes)
-      : '';
-
-    if (uploaded > 0 && failed === 0 && skipped === 0) {
-      setUploadStatus('✓ ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + ' a "' + activeAlbum.name + '"' + savingsStr);
-    } else if (uploaded > 0) {
-      setUploadStatus('✓ ' + uploaded + ' subidas' + savingsStr + (skipped > 0 ? ' · ' + skipped + ' fuera de zona' : '') + (failed > 0 ? ' · ' + failed + ' fallaron' : ''));
-    } else if (skipped > 0 && uploaded === 0 && failed === 0) {
-      setUploadStatus('Ninguna foto cumple los filtros de zona del album.');
-    } else {
-      setUploadStatus('Error al subir las fotos.' + (lastError ? ' (' + lastError + ')' : ' Verifica tu conexion.'));
-    }
   };
 
   React.useEffect(() => {
@@ -5913,8 +5230,8 @@ function UploadScreen({ route }) {
             <Text style={[T.bodyMed, {color: C.text}]}>Subida en segundo plano</Text>
             <Text style={[T.caption, {color: C.textFaint, marginTop: 2}]}>
               {bgUploadOn
-                ? 'Tus fotos se suben solas al salir de la zona de un álbum.'
-                : 'Actívala para que tus fotos se suban solas al salir de la zona, sin abrir la app.'}
+                ? 'Tus fotos se suben solas al salir de la zona, en los álbumes donde lo elegiste.'
+                : 'Actívala para que tus fotos se suban solas al salir de la zona, en los álbumes donde lo elegiste.'}
             </Text>
           </View>
           <AppToggle
@@ -6556,16 +5873,15 @@ function PlansScreen({ navigation }) {
       storage: '500 GB',
       price: '20',
       cycle: '/mes',
-      tagline: 'Para todo: viajes, fotos RAW, video',
+      tagline: 'Para viajes y eventos grandes',
       productId: PRODUCT_IDS.pro_monthly,
     },
   };
 
   const features = [
-    { icon: '🖼️', label: 'Calidad original sin compresión' },
-    { icon: '👥', label: 'Colaboradores ilimitados' },
-    { icon: '🔒', label: 'Backup encriptado y privado' },
-    { icon: '🗺️', label: 'Polígonos personalizados de zona' },
+    { icon: '🖼️', label: 'Fotos en calidad alta' },
+    { icon: '👥', label: 'Colaboradores por álbum: hasta 50 en Plus y 500 en Pro' },
+    { icon: '🗺️', label: 'Zonas dibujadas a mano (polígonos)' },
   ];
 
   const handleSubscribe = async () => {
@@ -9905,7 +9221,7 @@ function OnboardingScreen({ navigation }) {
     {
       Illu: OnbPlans,
       title: 'Elige el plan\nque necesitas',
-      desc: 'Empieza gratis con 5 GB. Amplia a Premium para poligonos personalizados y modo offline.',
+      desc: 'Empieza gratis con 5 GB. Amplía a Premium para tener más espacio y calidad alta.',
       color: '#faeeda',
     },
   ];
@@ -10469,46 +9785,6 @@ function App() {
         setAuthChecked(true);
       });
 
-    // Cuando la app vuelve a primer plano: revisar si hay fotos pendientes y notificar
-    const checkPendingPhotos = async () => {
-      try {
-        const enabled = await AsyncStorage.getItem(AUTO_UPLOAD_ENABLED_KEY);
-        if (enabled === 'false') return;
-        // Throttle: no notificar si ya se notificó hace menos de 30 minutos
-        const lastNotifyStr = await AsyncStorage.getItem(LAST_NOTIFY_KEY);
-        if (lastNotifyStr) {
-          const lastNotify = parseInt(lastNotifyStr);
-          if (Date.now() - lastNotify < 30 * 60 * 1000) return;
-        }
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) return;
-        const { status: mediaStatus } = await MediaLibrary.getPermissionsAsync();
-        if (mediaStatus !== 'granted') return;
-        const lastCheckStr = await AsyncStorage.getItem(LAST_CHECK_KEY);
-        const lastCheck = lastCheckStr ? parseInt(lastCheckStr) : Date.now() - 30 * 60 * 1000;
-        const { assets: newAssets } = await MediaLibrary.getAssetsAsync({
-          mediaType: MediaLibrary.MediaType.photo,
-          createdAfter: lastCheck,
-          first: 50,
-        });
-        // Solo fotos de cámara: una captura de pantalla no es una "foto lista para subir"
-        const assets = (newAssets || []).filter(a => classifyMedia(a).verdict !== 'other');
-        if (!assets || assets.length === 0) return;
-        // Notificación local (no sube, solo avisa)
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: '📸 Fotos listas para subir',
-            body: assets.length + ' foto' + (assets.length !== 1 ? 's' : '') + ' nueva' + (assets.length !== 1 ? 's' : '') + ' disponible' + (assets.length !== 1 ? 's' : '') + '. Abre alboom para subirlas.',
-            data: { screen: 'Subir' },
-          },
-          trigger: null,
-        });
-        // Marcar timestamp de última notificación y último check para evitar duplicados
-        const now = String(Date.now());
-        await AsyncStorage.setItem(LAST_NOTIFY_KEY, now);
-        await AsyncStorage.setItem(LAST_CHECK_KEY, now);
-      } catch (e) { /* silencioso */ }
-    };
     // ── Resumen semanal ───────────────────────────────────────────────────────
     const WEEKLY_SUMMARY_KEY = 'lastWeeklySummaryAt';
     const checkWeeklySummary = async () => {
@@ -10557,43 +9833,10 @@ function App() {
     };
 
     // Pendientes detectados por geofencing: pregunta al usuario si subir todas o elegir
-    const checkGeoPending = async () => {
-      try {
-        const pending = await getPendingGeoUploads();
-        if (pending.length === 0) return;
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) return;
-        const entry = pending[0]; // mostrar uno a la vez; los demás aparecen luego
-        const n = entry.assetIds?.length || 0;
-        if (n === 0) { await clearPendingGeoUpload(entry.albumId); return; }
-        Alert.alert(
-          (entry.albumEmoji || '📸') + ' ' + entry.albumName,
-          'Tomaste ' + n + ' foto' + (n !== 1 ? 's' : '') + ' en este lugar. ¿Cómo quieres subirlas?',
-          [
-            { text: 'Más tarde', style: 'cancel' },
-            {
-              text: 'Elegir cuáles',
-              onPress: async () => {
-                await clearPendingGeoUpload(entry.albumId);
-                navigationRef.current?.navigate('Subir', { albumId: entry.albumId });
-              },
-            },
-            {
-              text: 'Subir todas (' + n + ')',
-              onPress: () => {
-                uploadPendingForAlbum(entry.albumId, user.id).catch(() => {});
-              },
-            },
-          ]
-        );
-      } catch (e) { /* silencioso */ }
-    };
-
     const appStateSub = AppState.addEventListener('change', nextState => {
       if (nextState === 'active') {
-        checkPendingPhotos();
         checkWeeklySummary();
-        checkGeoPending();
+        runAutoUpload(); // sin preguntar; avisa solo si subió algo
       } else {
         // App a segundo plano/inactiva → re-bloquear los álbumes privados.
         AlbumLock.set(false);
@@ -10601,7 +9844,8 @@ function App() {
     });
     // También revisar al arrancar la app
     checkWeeklySummary();
-    checkGeoPending();
+    removeLegacyPending();
+    runAutoUpload();
 
     // Al abrir la app: si la ubicación está apagada o sin permiso, pedir activarla
     // (las fotos solo se suben si tienen GPS). Solo una vez por arranque.
@@ -10819,11 +10063,6 @@ function App() {
     const responseListener = Notifications.addNotificationResponseReceivedListener(response => {
       const data = response.notification.request.content.data || {};
       if (!navigationRef.current) return;
-      if (data.kind === 'geofence-pending') {
-        // Dar tiempo a que la nav esté lista, después abrir el modal
-        setTimeout(() => checkGeoPending(), 400);
-        return;
-      }
       if (data.album_id) {
         navigateToAlbumFromNotif(data, 400);
       } else {
@@ -10836,10 +10075,6 @@ function App() {
     Notifications.getLastNotificationResponseAsync().then(response => {
       if (!response || !navigationRef.current) return;
       const data = response.notification.request.content.data || {};
-      if (data.kind === 'geofence-pending') {
-        setTimeout(() => checkGeoPending(), 1000);
-        return;
-      }
       if (data.album_id) navigateToAlbumFromNotif(data, 1000);
     });
 

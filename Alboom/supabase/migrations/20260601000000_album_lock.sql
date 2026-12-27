@@ -1,3 +1,5 @@
+-- NO EJECUTAR: nunca se aplicó y la reemplaza 20261228000000_auto_upload_queue_and_album_lock.sql
+
 -- ===========================================================================
 -- Feature: "Álbumes privados" con clave (estilo Carpeta bloqueada de Google Fotos)
 --

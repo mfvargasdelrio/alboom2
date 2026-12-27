@@ -6,7 +6,7 @@ const { loadModule, root } = require('../helpers/loadModule.cjs');
 
 const security = loadModule('src/utils/security.js');
 const planSql = fs.readFileSync(path.join(root, 'supabase/migrations/20260425000200_enforce_plan_limits.sql'), 'utf8');
-const queueSql = fs.readFileSync(path.join(root, 'supabase/migrations/20260425000300_pending_uploads_queue.sql'), 'utf8');
+const queueSql = fs.readFileSync(path.join(root, 'supabase/migrations/20261228000000_auto_upload_queue_and_album_lock.sql'), 'utf8');
 const baselineSql = fs.readFileSync(path.join(root, 'supabase/migrations/20260425000100_baseline_schema_rls_storage.sql'), 'utf8');
 
 test('seguridad: sanitizeText recorta, limpia controles y respeta longitud por campo', () => {
@@ -73,8 +73,11 @@ test('permisos: storage valida membresia y cuota antes de aceptar uploads', () =
 test('cola: pending_uploads tiene deduplicacion, estados y permisos por usuario', () => {
   assert.match(queueSql, /create table if not exists public\.pending_uploads/i);
   assert.match(queueSql, /unique \(user_id, album_id, dedupe_key\)/i);
-  assert.match(queueSql, /status text not null default 'queued' check \(status in \('queued', 'processing', 'uploaded', 'retrying', 'failed', 'skipped', 'cancelled'\)\)/i);
+  assert.match(queueSql, /status text not null default 'queued'\s+check \(status in \('queued', 'processing', 'uploaded', 'retrying', 'failed', 'skipped', 'cancelled'\)\)/i);
   assert.match(queueSql, /for update skip locked/i);
   assert.match(queueSql, /user_id = auth\.uid\(\)/i);
-  assert.match(queueSql, /public\.is_album_member\(album_id\)/i);
+  // Solo filas de este teléfono, solo con la activación, y sin planes de pago
+  assert.match(queueSql, /q\.device_id = p_device_id/i);
+  assert.match(queueSql, /i\.taken_at > o\.enabled_at/i);
+  assert.doesNotMatch(queueSql.replace(/^--.*$/gm, ''), /plan_limits|profiles/i);
 });

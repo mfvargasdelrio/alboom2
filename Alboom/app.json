@@ -26,7 +26,7 @@
         "NSPhotoLibraryAddUsageDescription": "alboom necesita permiso para guardar fotos descargadas en tu galería.",
         "NSCameraUsageDescription": "alboom usa la cámara para tomar fotos directamente desde la app.",
         "NSLocationWhenInUseUsageDescription": "alboom usa tu ubicación para sugerir el álbum correcto cuando estás en la zona de un evento.",
-        "NSLocationAlwaysAndWhenInUseUsageDescription": "alboom usa tu ubicación en segundo plano para subir automáticamente las fotos del evento cuando sales de la zona del álbum.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "alboom usa tu ubicación en segundo plano para subir las fotos que tomaste en la zona de un álbum cuando sales de ella, solo en los álbumes donde activaste la subida automática.",
         "NSContactsUsageDescription": "alboom puede mostrarte qué de tus contactos ya usan la app, para invitarlos a tus álbumes.",
         "UIBackgroundModes": ["location"]
       }
@@ -98,7 +98,7 @@
         "expo-location",
         {
           "locationWhenInUsePermission": "alboom usa tu ubicación para sugerir el álbum correcto cuando estás en la zona de un evento.",
-          "locationAlwaysAndWhenInUsePermission": "alboom usa tu ubicación en segundo plano para subir automáticamente las fotos del evento cuando sales de la zona del álbum.",
+          "locationAlwaysAndWhenInUsePermission": "alboom usa tu ubicación en segundo plano para subir las fotos que tomaste en la zona de un álbum cuando sales de ella, solo en los álbumes donde activaste la subida automática.",
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true
         }
