@@ -8,7 +8,7 @@ export const STORE_LINKS = {
 // de invitación no muestran links de tienda.
 // Al publicarla: poner los links reales en STORE_LINKS (el id de iOS actual NO
 // corresponde a esta app) y cambiar esto a true; hacer lo mismo en
-// landing/join/index.html y volver a poner los enlaces en landing/index.html.
+// landing/assets/stores.js y volver a poner los enlaces en landing/index.html.
 export const STORES_PUBLISHED = false;
 
 // Correo de contacto que muestra la app (soporte y privacidad).
@@ -42,6 +42,11 @@ const parseAppUrl = (kind, url) => {
 
 // Devuelve el id de un link de invitación, o null si la URL no es una invitación.
 export const parseJoinUrl = (url) => parseAppUrl('join', url);
+
+// La página web de invitación agrega ?unirme=1 cuando la persona ya tocó "Unirme y
+// subir fotos": la app entra directo, sin volver a preguntar. Solo con el esquema de
+// la app; un link https abierto en la app sigue preguntando.
+export const choseToJoin = (url) => /^(alubum|alboom):\/\/join\/[^?#]+\?unirme=1$/i.test(url || '');
 
 // Link de una foto que se MUESTRA o COMPARTE: https://<dominio>/photo/<uuid>.
 // Solo la puede abrir quien ya tiene acceso al álbum; lo decide el RLS de la base

@@ -51,7 +51,7 @@ import { PinIcon, PinCheckIcon, CameraIcon, EditIcon, RefreshIcon, SearchIcon, T
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
 import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system/legacy'; // el módulo nuevo desactivó downloadAsync
-import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
+import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, choseToJoin, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
 import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtRelative, formatBytes, formatRadiusKm } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
@@ -9909,19 +9909,18 @@ function App() {
         return;
       }
       if (invite.is_member) { openAlbum(id); return; }
+      const join = async () => {
+        const { error: joinError } = await supabase.rpc('join_album', { p_album: id });
+        if (joinError) { Alert.alert('No pudimos unirte', 'Revisa tu conexión y vuelve a tocar el link.'); return; }
+        openAlbum(id);
+      };
+      if (choseToJoin(url)) { join(); return; } // ya eligió "Unirme" en la página web
       Alert.alert(
         `Unirte a "${invite.album_name}"`,
         `${invite.album_emoji || '📸'} Vas a poder ver las fotos de todos y subir las tuyas.`,
         [
           { text: 'Ahora no', style: 'cancel' },
-          {
-            text: 'Unirme',
-            onPress: async () => {
-              const { error: joinError } = await supabase.rpc('join_album', { p_album: id });
-              if (joinError) { Alert.alert('No pudimos unirte', 'Revisa tu conexión y vuelve a tocar el link.'); return; }
-              openAlbum(id);
-            },
-          },
+          { text: 'Unirme', onPress: join },
         ]
       );
     };

@@ -4,51 +4,63 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Te invitaron a un álbum — alboom</title>
-  <meta name="description" content="Únete al álbum compartido en alboom y sube tus fotos del evento." />
+  <meta name="description" content="Mira las fotos del álbum compartido en alboom y únete para subir las tuyas." />
   <meta name="robots" content="noindex" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="alboom" />
   <meta property="og:title" content="Te invitaron a un álbum en alboom 📸" />
-  <meta property="og:description" content="Toca para unirte y compartir las fotos del evento." />
+  <meta property="og:description" content="Toca para ver las fotos. No necesitas instalar nada." />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📸</text></svg>" />
   <!-- Rutas absolutas: esta página se sirve en /join/<id> (ver landing/_redirects). -->
   <link rel="stylesheet" href="/assets/link-page.css" />
+  <link rel="stylesheet" href="/assets/album.css" />
 </head>
-<body data-kind="join">
+<body>
 
   <nav>
     <a class="nav-logo" href="/">📸 alboom <span>Álbumes inteligentes</span></a>
+    <button id="nav-join" class="btn-small" type="button" hidden>Unirme y subir fotos</button>
   </nav>
 
-  <main>
-    <div class="invite-card">
+  <main class="album">
+    <header id="intro" class="intro">
       <div class="hero-badge">📸 Invitación</div>
       <h1 id="title">Te invitaron a un <em>álbum</em></h1>
-      <p id="status">Abre la invitación en la app para unirte y ver las fotos.</p>
+      <p id="status" role="status">Cargando el álbum…</p>
 
-      <a id="open" class="btn-open" href="#" hidden>Abrir en alboom</a>
+      <form id="key-form" class="key-form" hidden>
+        <label for="key">Clave del álbum</label>
+        <input id="key" type="password" autocomplete="off" required maxlength="200" />
+        <p id="key-error" class="error" role="alert" hidden></p>
+        <button class="btn-main" type="submit">Ver fotos</button>
+      </form>
 
-      <div id="fallback" class="fallback" hidden>
-        <p id="fallback-text">¿No tienes la app? Descárgala gratis y vuelve a tocar el link de invitación.</p>
+      <div class="actions">
+        <button id="retry" class="btn-main" type="button" hidden>Reintentar</button>
+        <button id="see" class="btn-main" type="button" hidden>Ver álbum</button>
+        <button id="join" class="btn-second" type="button" hidden>Unirme y subir fotos</button>
+      </div>
+
+      <div id="install" class="fallback" hidden>
+        <p id="install-text"></p>
         <div class="download-group">
           <a id="store-android" class="btn-store" target="_blank" rel="noopener">
             <span class="store-icon">▶</span>
-            <span class="store-text">
-              <small>Disponible en</small>
-              <strong>Google Play</strong>
-            </span>
+            <span class="store-text"><small>Disponible en</small><strong>Google Play</strong></span>
           </a>
           <a id="store-ios" class="btn-store" target="_blank" rel="noopener">
             <span class="store-icon">🍎</span>
-            <span class="store-text">
-              <small>Descargar en</small>
-              <strong>App Store</strong>
-            </span>
+            <span class="store-text"><small>Descargar en</small><strong>App Store</strong></span>
           </a>
         </div>
-        <p class="hero-note">Gratis · 5 GB incluidos · Sin anuncios</p>
       </div>
-    </div>
+    </header>
+
+    <section aria-label="Fotos del álbum">
+      <p id="count" class="count" hidden></p>
+      <div id="grid" class="grid"></div>
+      <p id="more" class="more" role="status" hidden></p>
+    </section>
   </main>
 
   <footer>
@@ -56,8 +68,50 @@
     <div>© 2026 alboom. Todos los derechos reservados.</div>
   </footer>
 
-  <!-- Toda la lógica (leer el id, abrir la app, tiendas) vive en /assets/link-page.js -->
-  <script src="/assets/link-page.js"></script>
+  <!-- Una foto en grande, con sus reacciones y comentarios -->
+  <dialog id="viewer" class="viewer" aria-label="Foto">
+    <div class="viewer-bar">
+      <button id="v-close" type="button" aria-label="Cerrar">✕</button>
+      <a id="v-download" hidden>Descargar</a>
+    </div>
+    <div class="stage">
+      <div id="v-media"></div>
+      <button id="v-prev" class="arrow" type="button" aria-label="Foto anterior">‹</button>
+      <button id="v-next" class="arrow next" type="button" aria-label="Foto siguiente">›</button>
+    </div>
+    <div class="talk">
+      <div class="reactions">
+        <button id="v-like" type="button" aria-pressed="false">🤍 Me gusta</button>
+        <span id="v-counts"></span>
+      </div>
+      <ul id="v-comments"></ul>
+      <form id="v-form">
+        <input id="v-text" maxlength="500" placeholder="Escribe un comentario" aria-label="Comentario" autocomplete="off" required />
+        <button type="submit">Enviar</button>
+      </form>
+      <p id="v-error" class="error" role="alert" hidden></p>
+    </div>
+  </dialog>
+
+  <!-- Solo para reaccionar o comentar; mirar no pide cuenta -->
+  <dialog id="account" class="account" aria-labelledby="a-title">
+    <form id="a-form">
+      <h2 id="a-title">Entra con tu cuenta</h2>
+      <p id="a-info"></p>
+      <div id="a-fields">
+        <label id="a-name-row" hidden>Nombre <input id="a-name" autocomplete="name" maxlength="80" /></label>
+        <label>Correo <input id="a-email" type="email" autocomplete="email" /></label>
+        <label>Contraseña <input id="a-password" type="password" autocomplete="current-password" /></label>
+      </div>
+      <p id="a-error" class="error" role="alert" hidden></p>
+      <button id="a-submit" class="btn-main" type="submit">Entrar</button>
+      <button id="a-switch" class="btn-text" type="button">No tengo cuenta</button>
+      <button id="a-cancel" class="btn-text" type="button">Ahora no</button>
+    </form>
+  </dialog>
+
+  <script src="/assets/stores.js"></script>
+  <script src="/assets/album.js"></script>
 
 </body>
 </html>

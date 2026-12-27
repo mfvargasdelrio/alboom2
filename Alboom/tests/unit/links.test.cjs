@@ -89,20 +89,20 @@ test('links: sin tiendas publicadas el mensaje termina en el link de invitacion'
   }
 });
 
-test('links: el script de las paginas de link usa los mismos STORE_LINKS y STORES_PUBLISHED', () => {
-  const js = read('landing/assets/link-page.js');
+test('links: stores.js usa los mismos STORE_LINKS y STORES_PUBLISHED', () => {
+  const js = read('landing/assets/stores.js');
   assert.ok(js.includes(links.STORE_LINKS.android));
   assert.ok(js.includes(links.STORE_LINKS.ios));
   assert.equal(typeof links.STORES_PUBLISHED, 'boolean');
   assert.ok(js.includes(`var STORES_PUBLISHED = ${links.STORES_PUBLISHED};`));
 });
 
-test('links: las paginas join y photo comparten estilos y script, y _redirects no apunta a index.html', () => {
-  for (const kind of ['join', 'photo']) {
+test('links: las paginas join y photo comparten estilos y tiendas, y _redirects no apunta a index.html', () => {
+  for (const [kind, script] of [['join', 'album'], ['photo', 'link-page']]) {
     const html = read(`landing/${kind}/index.html`);
-    assert.ok(html.includes(`<body data-kind="${kind}">`), `${kind}: falta data-kind`);
     assert.ok(html.includes('href="/assets/link-page.css"'), `${kind}: falta el css compartido`);
-    assert.ok(html.includes('src="/assets/link-page.js"'), `${kind}: falta el script compartido`);
+    assert.ok(html.indexOf('src="/assets/stores.js"') < html.indexOf(`src="/assets/${script}.js"`), `${kind}: stores.js va antes`);
+    assert.ok(html.includes('src="/assets/stores.js"'), `${kind}: falta stores.js`);
   }
   assert.ok(fs.existsSync(path.join(root, 'landing/assets/link-page.css')));
 
@@ -145,4 +145,14 @@ test('links: app.json y .well-known coinciden con JOIN_HOSTS y app.alboom', () =
   const detail = aasa.applinks.details[0];
   assert.ok(detail.appIDs[0].endsWith('.' + expo.ios.bundleIdentifier));
   assert.deepEqual(detail.components.map((c) => c['/']).sort(), ['/join/*', '/photo/*']);
+});
+
+test('links: solo el boton "Unirme" de la web entra al album sin preguntar', () => {
+  const chosen = `alboom://join/${UUID}?unirme=1`;
+  assert.equal(links.choseToJoin(chosen), true);
+  assert.equal(links.parseJoinUrl(chosen), UUID);
+  for (const url of [`alboom://join/${UUID}`, links.buildJoinUrl(UUID), links.buildJoinUrl(UUID) + '?unirme=1', `alboom://photo/${UUID}?unirme=1`, null, undefined]) {
+    assert.equal(links.choseToJoin(url), false, String(url));
+  }
+  assert.ok(read('landing/assets/album.js').includes("'alboom://join/' + id + '?unirme=1'"));
 });
