@@ -54,7 +54,7 @@ import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system/legacy'; // el módulo nuevo desactivó downloadAsync
 import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
-import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtDay, fmtRelative, formatBytes, formatRadiusKm, albumCountLine } from './src/utils/format';
+import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtDay, fmtRelative, formatBytes, formatRadiusKm, albumCountLine, albumPeopleIds } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
 import { albumDates, isAlbumFinished, splitHomeAlbums } from './src/utils/homeAlbums';
 import { syncAlbumEndNotices, clearAlbumEndNotices } from './src/services/albumEndNotices';
@@ -102,7 +102,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 22 · álbum por día';
+const BUILD_TAG = 'build 23 · colaboradores';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -2508,6 +2508,33 @@ const queryAlbumPhotosPage = (albumId, from, selectOptions) =>
     .order('taken_at', { ascending: false })
     .range(from, from + ALBUM_PAGE_SIZE - 1);
 
+// Personas del álbum sobre el encabezado rosa: foto o iniciales, solapadas, y "+N" si son más.
+// Blanco fijo en claro y oscuro. Sin perfil todavía, el círculo queda vacío.
+const PEOPLE_SHOWN = 5;
+const PEOPLE_SIZE = 32;
+const PersonCircle = React.memo(function PersonCircle({ person, label, first }) {
+  const C = useC();
+  const [failed, setFailed] = React.useState(false);
+  return (
+    <View style={{ width: PEOPLE_SIZE, height: PEOPLE_SIZE, borderRadius: PEOPLE_SIZE / 2, marginLeft: first ? 0 : -6, borderWidth: 2, borderColor: C.brand, backgroundColor: 'white', overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+      {person?.avatar_url && !failed
+        ? <ExpoImage source={{ uri: person.avatar_url }} style={{ width: '100%', height: '100%' }} contentFit="cover" cachePolicy="memory-disk" onError={() => setFailed(true)} />
+        : <Text style={{ fontSize: 11, fontFamily: F.semibold, color: COLORS_LIGHT.brandDark }}>{label || person?.initials || ''}</Text>}
+    </View>
+  );
+});
+function AlbumPeople({ ids, profiles }) {
+  const extra = ids.length - PEOPLE_SHOWN;
+  return (
+    <View style={{ flexDirection: 'row' }}>
+      {ids.slice(0, PEOPLE_SHOWN).map((id, i) => (
+        <PersonCircle key={id + (profiles[id]?.avatar_url || '')} person={profiles[id]} first={i === 0} />
+      ))}
+      {extra > 0 && <PersonCircle label={'+' + extra} />}
+    </View>
+  );
+}
+
 function AlbumDetailScreen({ route, navigation }) {
   const C = useC();
   const styles = useStyles();
@@ -2530,6 +2557,7 @@ function AlbumDetailScreen({ route, navigation }) {
   const [uploaderMap, setUploaderMap] = React.useState({});
   // Colaboradores completos con user_id + nombre (para mostrar avatars y poder eliminar)
   const [fullCollaborators, setFullCollaborators] = React.useState([]);
+  const [peopleProfiles, setPeopleProfiles] = React.useState({}); // por user_id, con el dueño: avatares del encabezado
   // Ref siempre actualizada para evitar stale closure en callbacks de Supabase Realtime
   const uploaderMapRef = React.useRef({});
   const [showSlideshow, setShowSlideshow] = React.useState(false);
@@ -2690,13 +2718,14 @@ function AlbumDetailScreen({ route, navigation }) {
       .eq('album_id', album.id);
     if (error) return; // sin red queda lo que ya había
     setMemberIds((rows || []).map(r => r.user_id));
-    if (!rows?.length) { setFullCollaborators([]); return; }
-    const userIds = rows.map(r => r.user_id);
+    const memberSet = new Set((rows || []).map(r => r.user_id));
+    if (!memberSet.size) setFullCollaborators([]);
     const { data: profiles } = await supabase
       .from('profiles')
       .select('id, full_name, email, avatar_url')
-      .in('id', userIds);
-    const list = (profiles || []).map(p => {
+      .in('id', albumPeopleIds(album.ownerId, [...memberSet]));
+    if (!profiles) return;
+    const people = profiles.map(p => {
       const name = p.full_name || p.email?.split('@')[0] || 'Usuario';
       return {
         userId: p.id,
@@ -2706,7 +2735,8 @@ function AlbumDetailScreen({ route, navigation }) {
         initials: getInitials(name, p.email),
       };
     });
-    setFullCollaborators(list);
+    setPeopleProfiles(Object.fromEntries(people.map(p => [p.userId, p])));
+    setFullCollaborators(people.filter(p => memberSet.has(p.userId)));
   };
 
   // Al entrar y al volver de invitar a alguien
@@ -3359,11 +3389,12 @@ function AlbumDetailScreen({ route, navigation }) {
   // Mientras carga (myRole === null) no ocultamos los controles de subida.
   const canUpload = myRole == null ? true : roleCanUpload(myRole);
   const canDownload = roleIsEditor(myRole) || album.allowDownload !== false;
+  const canInvite = album.allowCollabInvites || (!!currentUserId && currentUserId === album.ownerId);
 
   const AlbumHeader = React.useMemo(() => (
     <View>
       {/* ── HERO CARD pink con título serif ── */}
-      <View style={styles.albumHero}>
+      <View style={[styles.albumHero, {paddingBottom: 20}]}>
         {/* Decorative ring rings (subtle) */}
         <View style={styles.albumHeroRing1} pointerEvents="none" />
         <View style={styles.albumHeroRing2} pointerEvents="none" />
@@ -3442,6 +3473,23 @@ function AlbumDetailScreen({ route, navigation }) {
             {albumCountLine(photoCount, album.ownerId, memberIds)}
             {formatDateRange() ? ` · ${formatDateRange()}` : ''}
           </Text>
+          {/* Quiénes están, y el + para invitar. Alto fijo: nada salta cuando llegan los perfiles */}
+          <View style={{flexDirection: 'row', alignItems: 'center', gap: 8, height: PEOPLE_SIZE, marginTop: 12}}>
+            <TouchableOpacity onPress={() => setShowMenu(true)} hitSlop={{top: 6, bottom: 6}} accessibilityRole="button" accessibilityLabel="Ver colaboradores">
+              {/* Mientras carga se usa la última lista conocida del álbum */}
+              <AlbumPeople ids={albumPeopleIds(album.ownerId, memberIds || album.collaborators)} profiles={peopleProfiles} />
+            </TouchableOpacity>
+            {canInvite && (
+              <TouchableOpacity
+                onPress={() => navigation.navigate('Invite', { album })}
+                hitSlop={{top: 6, bottom: 6, right: 12}}
+                accessibilityRole="button"
+                accessibilityLabel="Invitar colaboradores"
+                style={{width: PEOPLE_SIZE, height: PEOPLE_SIZE, borderRadius: PEOPLE_SIZE / 2, borderWidth: 1.5, borderColor: 'white', backgroundColor: 'rgba(255,255,255,0.18)', alignItems: 'center', justifyContent: 'center'}}>
+                <Text style={{fontSize: 18, lineHeight: 20, color: 'white', fontFamily: F.semibold}}>+</Text>
+              </TouchableOpacity>
+            )}
+          </View>
         </View>
       </View>
 
@@ -3582,7 +3630,7 @@ function AlbumDetailScreen({ route, navigation }) {
         </View>
       )}
     </View>
-  ), [album, photoCount, memberIds, C, isAlbumClosed, daysRemaining, photos.length, loadingPhotos,
+  ), [album, photoCount, memberIds, peopleProfiles, canInvite, C, isAlbumClosed, daysRemaining, photos.length, loadingPhotos,
       isInDateRange, formatDateRange, searchQuery, showSearch, showManualUpload, rtBanner, selectionMode, selectedPhotos.size,
       batchDownloading, batchDeleting, batchMoving, currentUserId, uploadPaused, autoUpload, uploadStatus?.text,
       isUserInZone, canDownload, myRole, canUpload, takingPhoto, quickCapture]); // eslint-disable-line
@@ -3702,7 +3750,7 @@ function AlbumDetailScreen({ route, navigation }) {
                   )}
                 </TouchableOpacity>
               ))}
-              {(album.allowCollabInvites || currentUserId === album.ownerId) && (
+              {canInvite && (
                 <TouchableOpacity style={[styles.avatar, styles.avatarAdd]} onPress={() => openFromMenu('Invite')}>
                   <Text style={styles.avatarAddText}>+</Text>
                 </TouchableOpacity>
@@ -11044,7 +11092,7 @@ function makeStyles(C) {
 
   // ── Action chips outside hero ────────────────────────────────────────────────
   // ── Colaboradores ─────────────────────────────────────────────────────────────
-  collaboratorsRow:   {flexDirection: 'row', paddingHorizontal: 20, gap: 8, marginBottom: 20},
+  collaboratorsRow:   {flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 20, gap: 8, marginBottom: 20},
   avatar:             {width: 42, height: 42, borderRadius: 21, backgroundColor: C.brandLight, alignItems: 'center', justifyContent: 'center'},
   avatarText:         {fontSize: 13, fontFamily: F.semibold, color: C.brand},
   avatarAdd:          {backgroundColor: C.surface2, borderWidth: 1.5, borderColor: C.border, borderStyle: 'dashed'},

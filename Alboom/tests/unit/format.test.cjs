@@ -26,6 +26,13 @@ test('formato: el día va en minúsculas y sin día de la semana', () => {
   assert.equal(format.localDayKey(null), '');
 });
 
+test('encabezado del álbum: el dueño primero y nadie repetido', () => {
+  assert.equal(format.albumPeopleIds('dueno', ['ana', 'dueno', 'ana', 'luis']).join(), 'dueno,ana,luis');
+  assert.equal(format.albumPeopleIds('dueno', []).join(), 'dueno');
+  assert.equal(format.albumPeopleIds('dueno', null).join(), 'dueno');
+  assert.equal(format.albumPeopleIds(null, ['ana']).join(), 'ana');
+});
+
 test('encabezado del álbum: cuenta personas distintas y nunca dice 0 colaboradores', () => {
   const line = format.albumCountLine;
   assert.equal(line(146, 'dueno', []), '146 fotos'); // solo el dueño

@@ -33,13 +33,18 @@ export const localDayKey = (val) => {
 };
 
 /**
+ * Personas distintas de un álbum, con el dueño primero.
+ * memberIds viene de album_collaborators, que no incluye al dueño (y a veces sí).
+ */
+export const albumPeopleIds = (ownerId, memberIds) => [...new Set([ownerId, ...(memberIds || [])].filter(Boolean))];
+
+/**
  * Conteo del encabezado de un álbum -> "146 fotos" o "146 fotos · tú y 3 más".
- * memberIds viene de album_collaborators, que no incluye al dueño (y a veces sí):
- * se cuentan personas distintas. null = todavía no se sabe, va solo el número de fotos.
+ * memberIds null = todavía no se sabe, va solo el número de fotos.
  */
 export const albumCountLine = (photoCount, ownerId, memberIds) => {
   const photos = photoCount + ' foto' + (photoCount === 1 ? '' : 's');
-  const people = memberIds ? new Set([ownerId, ...memberIds].filter(Boolean)).size : 0;
+  const people = memberIds ? albumPeopleIds(ownerId, memberIds).length : 0;
   return people > 1 ? photos + ' · tú y ' + (people - 1) + ' más' : photos;
 };
 
