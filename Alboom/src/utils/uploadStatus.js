@@ -1,4 +1,5 @@
-// Qué dice la línea bajo "Subida automática" de un álbum. Solo informa: no decide qué se sube.
+// Qué dice la línea bajo "Subida automática" de un álbum: solo habla cuando algo no anda.
+// Solo informa: no decide qué se sube.
 // Función pura; pruebas en tests/unit/upload-status.test.cjs.
 
 const line = (text, toSettings = false) => ({ text, toSettings });
@@ -11,7 +12,7 @@ const line = (text, toSettings = false) => ({ text, toSettings });
 // always:    ubicación permitida todo el tiempo
 // offline:   falló la consulta a la cola
 // ended, pending: el álbum terminó, y si quedan fotos por subir desde este teléfono
-// Devuelve { text, toSettings }, o null si no hay nada que mostrar.
+// Devuelve { text, toSettings }, o null si todo va bien o no hay nada que mostrar.
 export const uploadStatusLine = ({ enabled, paused, albumOn, profileOn, allPhotos, always, offline, ended, pending }) => {
   if (ended && (!pending || enabled === false)) return null;
   if (paused) return line('Pausada');
@@ -22,5 +23,10 @@ export const uploadStatusLine = ({ enabled, paused, albumOn, profileOn, allPhoto
   if (!allPhotos) return line('Falta permiso de fotos', true);
   if (!always) return line('Se suben al abrir alboom. Toca para que sea siempre', true);
   if (offline) return line('Sin conexión: no podemos revisar la subida');
-  return line('Tus fotos se suben solas');
+  return pending ? line('Quedan fotos por subir') : null;
 };
+
+// ¿Está apagada, por mí, por el álbum o en Perfil? Entonces "Subir fotos" queda a la vista.
+// Sin datos (enabled null) no se da por apagada.
+export const isUploadOff = ({ enabled, paused, albumOn, profileOn }) =>
+  enabled === false || paused || !albumOn || !profileOn;

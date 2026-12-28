@@ -10,3 +10,4 @@ require('./unit/home-albums.test.cjs');
 require('./unit/album-web.test.cjs');
 require('./unit/upload-status.test.cjs');
 require('./unit/album-end.test.cjs');
+require('./unit/photo-rows.test.cjs');

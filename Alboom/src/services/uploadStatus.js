@@ -60,5 +60,13 @@ export const useUploadFacts = (albumId, navigation) => {
     const stopFocus = navigation.addListener('focus', refresh);
     return () => { last.current.turn = -1e9; app.remove(); stopFocus(); };
   }, [refresh, navigation]);
+  // "Quedan fotos por subir" se va sola cuando terminan, sin tener que salir y volver
+  React.useEffect(() => {
+    if (!facts?.pending) return undefined;
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active' && navigation.isFocused()) refresh();
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [facts?.pending, refresh, navigation]);
   return { facts, refresh };
 };

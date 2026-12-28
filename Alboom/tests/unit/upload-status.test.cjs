@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadModule, root } = require('../helpers/loadModule.cjs');
 
-const { uploadStatusLine } = loadModule('src/utils/uploadStatus.js');
+const { uploadStatusLine, isUploadOff } = loadModule('src/utils/uploadStatus.js');
 const fine = { enabled: true, paused: false, albumOn: true, profileOn: true, allPhotos: true, always: true, offline: false, ended: false, pending: false };
 const text = (extra) => uploadStatusLine({ ...fine, ...extra })?.text ?? null;
 
@@ -16,8 +16,9 @@ test('estado de subida: se muestra el primer motivo, en el orden acordado', () =
     [{ allPhotos: false }, 'Falta permiso de fotos'],
     [{ always: false }, 'Se suben al abrir alboom. Toca para que sea siempre'],
     [{ offline: true }, 'Sin conexión: no podemos revisar la subida'],
+    [{ pending: true }, 'Quedan fotos por subir'],
   ];
-  assert.equal(text({}), 'Tus fotos se suben solas');
+  assert.equal(text({}), null, 'si todo va bien no dice nada');
   steps.forEach(([problem, expected], i) => {
     assert.equal(text(problem), expected);
     assert.equal(text(Object.assign({}, ...steps.slice(i).map(([p]) => p))), expected, 'gana sobre los siguientes');
@@ -25,7 +26,7 @@ test('estado de subida: se muestra el primer motivo, en el orden acordado', () =
 });
 
 test('estado de subida: solo los permisos llevan a los ajustes', () => {
-  const tap = (extra) => uploadStatusLine({ ...fine, ...extra }).toSettings;
+  const tap = (extra) => uploadStatusLine({ ...fine, ...extra })?.toSettings ?? false;
   assert.deepEqual([{ allPhotos: false }, { always: false }].map(tap), [true, true]);
   assert.deepEqual([{}, { paused: true }, { albumOn: false }, { profileOn: false }, { enabled: false }, { offline: true }].map(tap), Array(6).fill(false));
 });
@@ -40,8 +41,14 @@ test('estado de subida: álbum terminado, solo si quedan fotos por subir', () =>
   assert.equal(text({ ended: true }), null);
   assert.equal(text({ ended: true, allPhotos: false }), null);
   assert.equal(text({ ended: true, pending: true, enabled: false }), null);
-  assert.equal(text({ ended: true, pending: true }), 'Tus fotos se suben solas');
+  assert.equal(text({ ended: true, pending: true }), 'Quedan fotos por subir');
   assert.equal(text({ ended: true, pending: true, allPhotos: false }), 'Falta permiso de fotos');
+});
+
+test('estado de subida: "Subir fotos" queda a la vista solo si está apagada', () => {
+  const off = (extra) => isUploadOff({ ...fine, ...extra });
+  assert.deepEqual([{ enabled: false }, { paused: true }, { albumOn: false }, { profileOn: false }].map(off), Array(4).fill(true));
+  assert.deepEqual([{}, { enabled: null }, { allPhotos: false }, { always: false }, { offline: true }, { pending: true }].map(off), Array(6).fill(false));
 });
 
 // Lee los datos con un teléfono y una base simulados

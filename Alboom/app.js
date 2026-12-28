@@ -54,9 +54,9 @@ import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system/legacy'; // el módulo nuevo desactivó downloadAsync
 import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
-import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtDay, localDayKey, fmtRelative, formatBytes, formatRadiusKm, albumCountLine } from './src/utils/format';
+import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtDay, fmtRelative, formatBytes, formatRadiusKm, albumCountLine } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
-import { isAlbumFinished, splitHomeAlbums } from './src/utils/homeAlbums';
+import { albumDates, isAlbumFinished, splitHomeAlbums } from './src/utils/homeAlbums';
 import { syncAlbumEndNotices, clearAlbumEndNotices } from './src/services/albumEndNotices';
 import { useInvite } from './src/services/invites';
 import { dbToAlbum, normalizeRole, roleCanUpload, roleIsEditor } from './src/utils/album';
@@ -78,7 +78,8 @@ import { initPurchases, purchaseProduct, restorePurchases, PRODUCT_IDS } from '.
 import { getPendingUploads } from './src/services/uploadQueue';
 import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoUpload, runAutoUpload, removeLegacyPending } from './src/services/autoUpload';
 import { useUploadFacts } from './src/services/uploadStatus';
-import { uploadStatusLine } from './src/utils/uploadStatus';
+import { uploadStatusLine, isUploadOff } from './src/utils/uploadStatus';
+import { groupPhotosByDay, rowLayouts, sortByTakenAt } from './src/utils/photoRows';
 import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
@@ -101,7 +102,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 21 · foto ordenada';
+const BUILD_TAG = 'build 22 · álbum por día';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -2370,7 +2371,7 @@ function SlideshowModal({ photos, visible, onClose, initialIndex = 0 }) {
 // celda, lo que penalizaba mucho el scroll.
 const _GRID_SCREEN_W = Dimensions.get('window').width;
 const GRID_CELL = (_GRID_SCREEN_W - 40 - 6) / 3; // 20px padding cada lado, 3px gap × 2
-const GRID_ROW_H = GRID_CELL + 3; // celda + marginBottom del columnWrapper
+const GRID_ROW_H = GRID_CELL + 3; // celda + separación con la fila siguiente
 // Alturas DETERMINISTAS del timeline → permiten getItemLayout (sin medición al
 // vuelo, que es lo que tironeaba el scroll con cientos de filas variables).
 const TL_IMG_H = Math.round((_GRID_SCREEN_W - 40) * 3 / 4); // imagen full-width 4:3
@@ -2380,7 +2381,7 @@ const TL_HEADER_H = 52;         // separador de fecha
 
 const PhotoCell = React.memo(function PhotoCell({
   photo, index, selectionMode, isSelected, C,
-  onPress, onLongPress, isNew,
+  onOpen, onLong, isNew,
 }) {
   const cellSize = GRID_CELL;
   const [thumbFailed, setThumbFailed] = React.useState(false);
@@ -2404,8 +2405,10 @@ const PhotoCell = React.memo(function PhotoCell({
         overflow: 'hidden', alignItems: 'center', justifyContent: 'center',
       }, isSelected && { borderWidth: 3, borderColor: C.brand }]}
       activeOpacity={0.85}
-      onPress={onPress}
-      onLongPress={onLongPress}
+      onPress={() => onOpen(photo)}
+      onLongPress={() => onLong(photo.id)}
+      accessibilityRole="button"
+      accessibilityLabel={photo.media_type === 'video' ? 'Abrir video' : 'Abrir foto'}
       delayLongPress={350}>
       <ExpoImage
         source={thumbFailed ? { uri: photo.public_url } : (thumbUri ? { uri: thumbUri } : null)}
@@ -2434,21 +2437,6 @@ const PhotoCell = React.memo(function PhotoCell({
           alignItems: 'center', justifyContent: 'center',
         }}>
           {isSelected && <Text style={{color: 'white', fontSize: 12, fontFamily: F.bold}}>✓</Text>}
-        </View>
-      )}
-      {/* Overlay con fecha */}
-      {photo.taken_at && !selectionMode && (
-        <View style={{
-          position: 'absolute', bottom: 0, left: 0, right: 0,
-          backgroundColor: 'rgba(0,0,0,0.45)',
-          paddingHorizontal: 5, paddingVertical: 3,
-          borderBottomLeftRadius: 8, borderBottomRightRadius: 8,
-        }}>
-          <Text style={{ color: 'white', fontSize: 9, fontFamily: F.bold }}>
-            {new Date(photo.taken_at).toLocaleDateString('es-CL', { day: 'numeric', month: 'short' })}
-            {' '}
-            {new Date(photo.taken_at).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}
-          </Text>
         </View>
       )}
     </TouchableOpacity>
@@ -2537,6 +2525,8 @@ function AlbumDetailScreen({ route, navigation }) {
   const [deleting, setDeleting] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState('');
+  const [showSearch, setShowSearch] = React.useState(false); // campo bajo el encabezado
+  const closeSearch = () => { setShowSearch(false); setSearchQuery(''); };
   const [uploaderMap, setUploaderMap] = React.useState({});
   // Colaboradores completos con user_id + nombre (para mostrar avatars y poder eliminar)
   const [fullCollaborators, setFullCollaborators] = React.useState([]);
@@ -2634,13 +2624,16 @@ function AlbumDetailScreen({ route, navigation }) {
   React.useEffect(() => { if (autoUploadState) setAutoUpload(autoUploadState.enabled); }, [autoUploadState]);
   // La línea bajo "Subida automática": si mis fotos se suben solas, o por qué no
   const { facts: uploadFacts, refresh: refreshUploadFacts } = useUploadFacts(album.id, navigation);
-  const uploadStatus = uploadFacts && (myRole || uploadFacts.offline) ? uploadStatusLine({
+  const uploadState = uploadFacts && (myRole || uploadFacts.offline) ? {
     ...uploadFacts,
     enabled: autoUploadState?.available ? autoUpload : null,
     paused: uploadPaused,
     albumOn: isActive && (uploadFacts.ownerOn ?? album.autoUpload !== false),
     ended: isAlbumClosed,
-  }) : null;
+  } : null;
+  const uploadStatus = uploadState && uploadStatusLine(uploadState);
+  // Subir a mano queda a la vista solo si las fotos no se suben solas; si no, está en Opciones
+  const showManualUpload = isAlbumClosed || (!!uploadState && isUploadOff(uploadState));
   // Entró sin señal y volvió: recién ahora se puede saber si la tenía activada
   React.useEffect(() => {
     if (uploadFacts && !uploadFacts.offline && autoUploadState && !autoUploadState.available) {
@@ -3237,33 +3230,17 @@ function AlbumDetailScreen({ route, navigation }) {
 
   const filteredPhotos = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return photos;
-    return photos.filter(p => {
+    const sorted = sortByTakenAt(photos); // una foto recién llegada puede ser de otro día
+    if (!q) return sorted;
+    return sorted.filter(p => {
       const name = (uploaderMap[p.uploaded_by] || '').toLowerCase();
       const dateStr = p.taken_at ? new Date(p.taken_at).toLocaleDateString('es-CL') : '';
       return name.includes(q) || dateStr.includes(q);
     });
   }, [photos, searchQuery, uploaderMap]);
 
-  // Datos enriquecidos para la vista timeline: intercala separadores de fecha
-  const timelineData = React.useMemo(() => {
-    if (viewMode !== 'timeline') return filteredPhotos;
-    const sorted = [...filteredPhotos].sort((a, b) =>
-      new Date(b.taken_at || b.created_at) - new Date(a.taken_at || a.created_at)
-    );
-    const result = [];
-    let lastDay = null;
-    for (const photo of sorted) {
-      const takenAt = photo.taken_at || photo.created_at;
-      const day = localDayKey(takenAt); // día del teléfono: en UTC salía el día anterior
-      if (day !== lastDay) {
-        result.push({ type: 'date_header', id: 'h_' + day, date: takenAt });
-        lastDay = day;
-      }
-      result.push({ ...photo, type: 'photo' });
-    }
-    return result;
-  }, [filteredPhotos, viewMode]);
+  // Grilla de 3 o timeline de 1, siempre con un título por día
+  const photoRows = React.useMemo(() => groupPhotosByDay(filteredPhotos, viewMode === 'grid' ? 3 : 1), [filteredPhotos, viewMode]);
 
   // Mapa id→índice precomputado UNA vez. Antes el timeline hacía
   // filteredPhotos.findIndex() en CADA celda y CADA render (O(n) por celda →
@@ -3274,20 +3251,11 @@ function AlbumDetailScreen({ route, navigation }) {
     return m;
   }, [filteredPhotos]);
 
-  // Offsets precomputados del timeline (alturas deterministas) → getItemLayout
-  // sin medición al vuelo. Es lo que faltaba para que el scroll del timeline
-  // con cientos de filas variables sea fluido.
-  const timelineLayout = React.useMemo(() => {
-    if (viewMode !== 'timeline') return null;
-    let offset = 0;
-    const arr = new Array(timelineData.length);
-    for (let i = 0; i < timelineData.length; i++) {
-      const h = timelineData[i].type === 'date_header' ? TL_HEADER_H : TL_PHOTO_H;
-      arr[i] = { length: h, offset };
-      offset += h;
-    }
-    return arr;
-  }, [timelineData, viewMode]);
+  // Alturas conocidas de antemano: la lista no mide filas al vuelo (eso tironeaba el scroll)
+  const photoRowLayouts = React.useMemo(
+    () => rowLayouts(photoRows, TL_HEADER_H, viewMode === 'grid' ? GRID_ROW_H : TL_PHOTO_H),
+    [photoRows, viewMode]
+  );
 
   const formatDateRange = () => {
     if (!album.startDate || !album.endDate) return '';
@@ -3306,33 +3274,36 @@ function AlbumDetailScreen({ route, navigation }) {
     return new Date(iso).toLocaleDateString('es-CL', { day: 'numeric', month: 'short', year: 'numeric' });
   };
 
-  // Callbacks estables (no cambian al scrollear) → React.memo del TimelineCell es efectivo.
+  // Callbacks que nunca cambian: al llegar otra página, las celdas ya dibujadas no se redibujan.
+  const openContextRef = React.useRef(null);
+  openContextRef.current = { selectionMode, filteredPhotos, photoIndexById, totalCount: filteredPhotos.length === photos.length ? photoCount : undefined };
   const openPhoto = React.useCallback((item) => {
-    if (selectionMode) { toggleSelectPhoto(item.id); }
-    else { navigation.navigate('PhotoDetail', { photo: item, photos: filteredPhotos, initialIndex: photoIndexById.get(item.id) ?? 0, totalCount: filteredPhotos.length === photos.length ? photoCount : undefined }); }
-  }, [selectionMode, filteredPhotos, photoIndexById, navigation]);
-  const longPressPhoto = React.useCallback((id) => enterSelectionMode(id), []);
+    const now = openContextRef.current;
+    if (now.selectionMode) { toggleSelectPhoto(item.id); }
+    else { navigation.navigate('PhotoDetail', { photo: item, photos: now.filteredPhotos, initialIndex: now.photoIndexById.get(item.id) ?? 0, totalCount: now.totalCount }); }
+  }, [navigation]); // eslint-disable-line
+  const longPressPhoto = React.useCallback((id) => enterSelectionMode(id), []); // eslint-disable-line
 
-  // Renderiza cada ítem de la grilla o del timeline
-  const renderPhotoItem = React.useCallback(({ item, index }) => {
-    if (item.type === 'date_header') {
-      const dateLabel = fmtDay(item.date);
+  // Renderiza cada fila: título del día, 3 fotos de la grilla o una del timeline
+  const renderPhotoRow = React.useCallback(({ item }) => {
+    if (item.type === 'day') {
       return (
         <View style={{ height: TL_HEADER_H, paddingHorizontal: 20, paddingTop: 18 }}>
-          <Text style={{ fontSize: 13, fontFamily: F.semibold, color: C.textSoft }}>
-            {dateLabel}
+          <Text style={{ fontSize: 13, fontFamily: F.semibold, color: C.textSoft }} accessibilityRole="header">
+            {item.date ? fmtDay(item.date) : 'Sin fecha'}
           </Text>
           <View style={{ height: 1, backgroundColor: C.border, marginTop: 6 }} />
         </View>
       );
     }
     if (viewMode === 'timeline') {
+      const photo = item.photos[0];
       return (
         <TimelineCell
-          photo={item}
-          isSelected={selectedPhotos.has(item.id)}
+          photo={photo}
+          isSelected={selectedPhotos.has(photo.id)}
           selectionMode={selectionMode}
-          uploaderName={uploaderMap[item.uploaded_by] || ''}
+          uploaderName={uploaderMap[photo.uploaded_by] || ''}
           C={C}
           onOpen={openPhoto}
           onLong={longPressPhoto}
@@ -3340,27 +3311,32 @@ function AlbumDetailScreen({ route, navigation }) {
       );
     }
     return (
-      <PhotoCell
-        photo={item}
-        index={index}
-        selectionMode={selectionMode}
-        isSelected={selectedPhotos.has(item.id)}
-        C={C}
-        isNew={recentlyAddedIds.has(item.id)}
-        onPress={() => {
-          if (selectionMode) { toggleSelectPhoto(item.id); }
-          else { navigation.navigate('PhotoDetail', { photo: item, photos: filteredPhotos, initialIndex: index, totalCount: filteredPhotos.length === photos.length ? photoCount : undefined }); }
-        }}
-        onLongPress={() => enterSelectionMode(item.id)}
-      />
+      <View style={{ flexDirection: 'row', height: GRID_ROW_H, paddingHorizontal: 20, gap: 3 }}>
+        {item.photos.map((photo) => {
+          const isNew = recentlyAddedIds.has(photo.id);
+          return (
+            <PhotoCell
+              key={photo.id}
+              photo={photo}
+              index={isNew ? photoIndexById.get(photo.id) ?? 0 : 0}
+              selectionMode={selectionMode}
+              isSelected={selectedPhotos.has(photo.id)}
+              C={C}
+              isNew={isNew}
+              onOpen={openPhoto}
+              onLong={longPressPhoto}
+            />
+          );
+        })}
+      </View>
     );
-  }, [selectionMode, selectedPhotos, filteredPhotos, viewMode, C, uploaderMap, recentlyAddedIds, photoIndexById, openPhoto, longPressPhoto]);  // eslint-disable-line
+  }, [selectionMode, selectedPhotos, viewMode, C, uploaderMap, recentlyAddedIds, photoIndexById, openPhoto, longPressPhoto]);
 
   // Helpers para el nuevo header
   const getDayLabel = () => {
     const days = ['DOMINGO', 'LUNES', 'MARTES', 'MIÉRCOLES', 'JUEVES', 'VIERNES', 'SÁBADO'];
-    const d = album.startDate ? new Date(album.startDate) : new Date();
-    return days[d.getDay()];
+    const dates = albumDates(album);
+    return dates && days[dates.start.getDay()]; // sin fechas no lleva día
   };
   // Aplica italic al último (o últimos 2 si empieza con preposición) palabra del nombre
   const renderTitleWithItalic = () => {
@@ -3398,6 +3374,14 @@ function AlbumDetailScreen({ route, navigation }) {
             <Text style={{fontSize: 18, color: 'white', fontFamily: F.semibold}}>←</Text>
           </TouchableOpacity>
           <View style={{flex: 1}} />
+          {photoCount > 0 && (
+            <TouchableOpacity
+              onPress={() => (showSearch ? closeSearch() : setShowSearch(true))}
+              style={[styles.albumHeroIconBtn, {marginRight: 8}, showSearch && {backgroundColor: 'rgba(255,255,255,0.36)'}]}
+              accessibilityLabel={showSearch ? 'Cerrar búsqueda' : 'Buscar fotos'}>
+              <SearchIcon color="white" size={18} />
+            </TouchableOpacity>
+          )}
           {(currentUserId === album.ownerId || myRole === 'editor') && (
             <TouchableOpacity
               onPress={() => navigation.navigate('EditAlbum', {album})}
@@ -3406,8 +3390,11 @@ function AlbumDetailScreen({ route, navigation }) {
               <Text style={{fontSize: 16, color: 'white'}}>✏</Text>
             </TouchableOpacity>
           )}
-          <TouchableOpacity onPress={() => navigation.navigate('ShareAlbum', {album})} style={styles.albumHeroIconBtn} accessibilityLabel="Compartir">
+          <TouchableOpacity onPress={() => navigation.navigate('ShareAlbum', {album})} style={[styles.albumHeroIconBtn, {marginRight: 8}]} accessibilityLabel="Compartir">
             <Text style={{fontSize: 18, color: 'white'}}>↗</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => setShowMenu(true)} style={styles.albumHeroIconBtn} accessibilityLabel="Opciones del álbum">
+            <Text style={{fontSize: 18, color: 'white', fontFamily: F.semibold}}>⋯</Text>
           </TouchableOpacity>
         </View>
 
@@ -3449,7 +3436,7 @@ function AlbumDetailScreen({ route, navigation }) {
 
         {/* Title block */}
         <View style={styles.albumTitleBlock}>
-          <Text style={styles.albumDayLabel}>{getDayLabel()}</Text>
+          {!!getDayLabel() && <Text style={styles.albumDayLabel}>{getDayLabel()}</Text>}
           {renderTitleWithItalic()}
           <Text style={styles.albumHeroMeta}>
             {albumCountLine(photoCount, album.ownerId, memberIds)}
@@ -3458,72 +3445,61 @@ function AlbumDetailScreen({ route, navigation }) {
         </View>
       </View>
 
-      {/* Lo que más se usa, siempre a mano */}
-      <View style={{flexDirection: 'row', gap: 8, paddingHorizontal: 20, marginTop: 14}}>
-        {canUpload && (
-          <TouchableOpacity
-            style={[styles.btnPrimary, {flex: 1, marginHorizontal: 0, marginTop: 0, marginBottom: 0, padding: 0, height: 48, justifyContent: 'center'}]}
-            onPress={() => navigation.navigate('Subir', { albumId: album.id })}>
-            <Text style={styles.btnText}>Subir fotos</Text>
+      {/* Buscador: lo abre la lupa del encabezado */}
+      {showSearch && (
+        <View style={{ marginHorizontal: 20, marginBottom: 12, flexDirection: 'row', alignItems: 'center', backgroundColor: C.surface, borderRadius: 12, paddingLeft: 12, gap: 8, ...C.shadowSm }}>
+          <SearchIcon color={C.textFaint} />
+          <TextInput
+            style={{ flex: 1, minHeight: 44, paddingVertical: 8, fontSize: 14, fontFamily: F.regular, color: C.text }}
+            placeholder="Buscar por colaborador o fecha..."
+            placeholderTextColor={C.textFaint}
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            autoFocus
+          />
+          <TouchableOpacity onPress={closeSearch} accessibilityLabel="Cerrar búsqueda" style={{ width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ color: C.textFaint, fontSize: 16 }}>✕</Text>
           </TouchableOpacity>
-        )}
-        {canUpload && !isAlbumClosed && (
-          <TouchableOpacity
-            style={[styles.btnGhost, {marginHorizontal: 0, marginTop: 0, marginBottom: 0, padding: 0, width: 52, height: 48, justifyContent: 'center'}]}
-            onPress={takePhotoAndUpload}
-            disabled={takingPhoto}
-            accessibilityLabel="Tomar foto con cámara">
-            {takingPhoto ? <ActivityIndicator size="small" color={C.brand} /> : <CameraIcon color={C.textSoft} size={22} />}
-          </TouchableOpacity>
-        )}
-        <TouchableOpacity
-          style={[styles.btnGhost, {marginHorizontal: 0, marginTop: 0, marginBottom: 0, padding: 0, paddingHorizontal: 16, height: 48, justifyContent: 'center', flex: canUpload ? undefined : 1}]}
-          onPress={() => setShowMenu(true)}>
-          <Text style={styles.btnGhostText}>Opciones</Text>
-        </TouchableOpacity>
-      </View>
-      {/* Terminado: sin interruptor, pero no se apaga; lo tomado a tiempo igual se sube */}
-      {canUpload && (!isAlbumClosed || uploadStatus) && (
-        <View style={{flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, marginTop: 14}}>
-          <View style={{flex: 1}}>
-            <Text style={{fontSize: 14, fontFamily: F.semibold, color: C.text}}>Subida automática</Text>
-            {/* Mientras se revisa queda el espacio, para que nada salte */}
-            <Text
-              style={{fontSize: 12, color: uploadStatus?.toSettings ? C.brand : C.textFaint, fontFamily: F.regular, marginTop: 1}}
-              accessibilityRole={uploadStatus?.toSettings ? 'link' : 'text'}
-              onPress={uploadStatus?.toSettings ? () => Linking.openSettings() : undefined}>
-              {uploadStatus?.text || ' '}
-            </Text>
-          </View>
-          {!isAlbumClosed && <AppToggle value={autoUpload} onPress={() => toggleAutoUpload(!autoUpload)} accessibilityLabel="Activar subida automática" />}
         </View>
       )}
 
-      {/* Acciones secundarias (fuera del hero) */}
-      <View style={[styles.albumActionsRow, {marginTop: 14}]}>
-        <TouchableOpacity onPress={() => navigation.navigate('AlbumStats', {album})} style={styles.albumActionChip}>
-          <Text style={styles.albumActionChipText}>Ver estadísticas →</Text>
+      {/* Terminado: sin interruptor, pero no se apaga; lo tomado a tiempo igual se sube */}
+      {canUpload && (!isAlbumClosed || uploadStatus) && (
+        <View style={{flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, minHeight: 44}}>
+          <View style={{flex: 1}}>
+            <Text style={{fontSize: 14, fontFamily: F.semibold, color: C.text}}>Subida automática</Text>
+            {/* Solo si algo no anda. La cámara le da el alto a la fila, así nada salta */}
+            {!!uploadStatus && (
+              <Text
+                style={{fontSize: 12, color: uploadStatus.toSettings ? C.brand : C.textFaint, fontFamily: F.regular, marginTop: 1}}
+                accessibilityRole={uploadStatus.toSettings ? 'link' : 'text'}
+                onPress={uploadStatus.toSettings ? () => Linking.openSettings() : undefined}>
+                {uploadStatus.text}
+              </Text>
+            )}
+          </View>
+          {!isAlbumClosed && (
+            <TouchableOpacity
+              style={{width: 44, height: 44, borderRadius: 14, borderWidth: 1.5, borderColor: C.border, alignItems: 'center', justifyContent: 'center'}}
+              onPress={takePhotoAndUpload}
+              disabled={takingPhoto}
+              accessibilityLabel="Tomar foto con cámara">
+              {takingPhoto ? <ActivityIndicator size="small" color={C.brand} /> : <CameraIcon color={C.textSoft} size={22} />}
+            </TouchableOpacity>
+          )}
+          {!isAlbumClosed && <AppToggle value={autoUpload} onPress={() => toggleAutoUpload(!autoUpload)} accessibilityLabel="Activar subida automática" />}
+        </View>
+      )}
+      {canUpload && showManualUpload && (
+        <TouchableOpacity
+          style={[styles.btnPrimary, {marginTop: 12, marginBottom: 4, padding: 0, height: 48, justifyContent: 'center'}]}
+          onPress={() => navigation.navigate('Subir', { albumId: album.id })}>
+          <Text style={styles.btnText}>Subir fotos</Text>
         </TouchableOpacity>
-        {photos.length > 0 && (
-          <TouchableOpacity
-            onPress={() => setShowSlideshow(true)}
-            style={styles.albumActionChip}>
-            <Text style={styles.albumActionChipText}>▶ Slideshow</Text>
-          </TouchableOpacity>
-        )}
-        {photos.length > 0 && (
-          <TouchableOpacity
-            onPress={() => setViewMode(v => v === 'grid' ? 'timeline' : 'grid')}
-            style={[styles.albumActionChip, viewMode === 'timeline' && {backgroundColor: C.brand}]}>
-            <Text style={[styles.albumActionChipText, viewMode === 'timeline' && {color: 'white'}]}>
-              {viewMode === 'timeline' ? '⊞ Cuadrícula' : '≡ Timeline'}
-            </Text>
-          </TouchableOpacity>
-        )}
-      </View>
+      )}
 
       {!isAlbumClosed && daysRemaining !== null && daysRemaining <= 7 && daysRemaining >= 0 && (
-        <View style={{ marginHorizontal: 20, marginBottom: 12, backgroundColor: daysRemaining <= 1 ? '#FEF2F2' : '#FFFBEB', borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: daysRemaining <= 1 ? '#FCA5A5' : '#FDE68A' }}>
+        <View style={{ marginHorizontal: 20, marginTop: 12, backgroundColor: daysRemaining <= 1 ? '#FEF2F2' : '#FFFBEB', borderRadius: 14, padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: daysRemaining <= 1 ? '#FCA5A5' : '#FDE68A' }}>
           <Text style={{ fontSize: 22 }}>{daysRemaining <= 1 ? '🚨' : '⏳'}</Text>
           <View style={{ flex: 1 }}>
             <Text style={{ fontSize: 14, fontFamily: F.semibold, color: daysRemaining <= 1 ? '#DC2626' : '#92400E' }}>
@@ -3536,29 +3512,9 @@ function AlbumDetailScreen({ route, navigation }) {
         </View>
       )}
 
-      {/* Barra de búsqueda */}
-      {photos.length > 0 && (
-        <View style={{ marginHorizontal: 20, marginBottom: 12, flexDirection: 'row', alignItems: 'center', backgroundColor: C.surface, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 8, gap: 8, ...C.shadowSm }}>
-          <Text style={{ fontSize: 15, color: C.textFaint }}>🔍</Text>
-          <TextInput
-            style={{ flex: 1, fontSize: 14, fontFamily: F.regular, color: C.text }}
-            placeholder="Buscar por colaborador o fecha..."
-            placeholderTextColor={C.textFaint}
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            clearButtonMode="while-editing"
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Text style={{ color: C.textFaint, fontSize: 16 }}>✕</Text>
-            </TouchableOpacity>
-          )}
-        </View>
-      )}
-
       {/* Banner real-time: alguien está subiendo */}
       {rtBanner && (
-        <View style={{ marginHorizontal: 20, marginBottom: 10, borderRadius: 14, backgroundColor: C.brandLight, borderWidth: 1, borderColor: C.brand, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10 }}>
+        <View style={{ marginHorizontal: 20, marginTop: 12, borderRadius: 14, backgroundColor: C.brandLight, borderWidth: 1, borderColor: C.brand, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, paddingVertical: 10 }}>
           <Text style={{fontSize: 20}}>📤</Text>
           <View style={{flex: 1}}>
             <Text style={{fontSize: 13, fontFamily: F.semibold, color: C.brand}}>{rtBanner.name} está subiendo fotos</Text>
@@ -3572,7 +3528,7 @@ function AlbumDetailScreen({ route, navigation }) {
 
       {/* Barra de selección múltiple */}
       {selectionMode && (
-        <View style={{ marginHorizontal: 20, marginBottom: 6, borderRadius: 14, backgroundColor: C.surface, borderWidth: 1.5, borderColor: C.brand, ...C.shadowSm }}>
+        <View style={{ marginHorizontal: 20, marginTop: 12, borderRadius: 14, backgroundColor: C.surface, borderWidth: 1.5, borderColor: C.brand, ...C.shadowSm }}>
           {/* Fila superior: contador + cancelar */}
           <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingTop: 10, paddingBottom: 8, gap: 8 }}>
             <TouchableOpacity onPress={exitSelectionMode} accessibilityLabel="Cancelar selección" style={{paddingRight: 4}}>
@@ -3619,17 +3575,17 @@ function AlbumDetailScreen({ route, navigation }) {
 
       {/* Skeleton mientras cargan las fotos */}
       {loadingPhotos && (
-        <View style={[styles.photoGrid, {paddingHorizontal: 20}]}>
+        <View style={[styles.photoGrid, {paddingHorizontal: 20, paddingTop: TL_HEADER_H}]}>
           {[...Array(9)].map((_, i) => (
-            <SkeletonPulse key={i} style={{width: '31%', aspectRatio: 1, borderRadius: 8}} />
+            <SkeletonPulse key={i} style={{width: GRID_CELL, height: GRID_CELL, borderRadius: 8}} />
           ))}
         </View>
       )}
     </View>
   ), [album, photoCount, memberIds, C, isAlbumClosed, daysRemaining, photos.length, loadingPhotos,
-      isInDateRange, formatDateRange, searchQuery, rtBanner, selectionMode, selectedPhotos.size,
+      isInDateRange, formatDateRange, searchQuery, showSearch, showManualUpload, rtBanner, selectionMode, selectedPhotos.size,
       batchDownloading, batchDeleting, batchMoving, currentUserId, uploadPaused, autoUpload, uploadStatus?.text,
-      viewMode, setViewMode, isUserInZone, canDownload, myRole, canUpload, takingPhoto, quickCapture]); // eslint-disable-line
+      isUserInZone, canDownload, myRole, canUpload, takingPhoto, quickCapture]); // eslint-disable-line
 
   // Las opciones se abren encima; al ir a otra pantalla primero se cierran.
   const openFromMenu = (screen) => { setShowMenu(false); navigation.navigate(screen, { album }); };
@@ -3665,44 +3621,36 @@ function AlbumDetailScreen({ route, navigation }) {
       {/* Slideshow Modal (fuera del FlatList para no re-renderizar la grilla) */}
       <SlideshowModal photos={photos} visible={showSlideshow} onClose={() => setShowSlideshow(false)} />
 
-      {/* FlatList virtualizado: cuadrícula 3-columnas o timeline */}
+      {/* FlatList virtualizado: cada ítem es una fila (día, 3 fotos o 1 en el timeline) */}
       <FlatList
         key={viewMode}
         style={styles.container}
         contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
-        data={loadingPhotos ? [] : timelineData}
-        numColumns={viewMode === 'grid' ? 3 : 1}
-        keyExtractor={(item) => item.id || item.id}
-        renderItem={renderPhotoItem}
+        data={loadingPhotos ? [] : photoRows}
+        keyExtractor={(item) => item.id}
+        renderItem={renderPhotoRow}
+        keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor="transparent" colors={['transparent']} progressBackgroundColor="transparent" />}
         onEndReached={loadMorePhotos}
         onEndReachedThreshold={2} // dos pantallas antes de llegar al final
         windowSize={viewMode === 'grid' ? 7 : 5}
-        maxToRenderPerBatch={viewMode === 'grid' ? 12 : 4}
-        initialNumToRender={viewMode === 'grid' ? 24 : 7}
+        maxToRenderPerBatch={viewMode === 'grid' ? 8 : 4}
+        initialNumToRender={viewMode === 'grid' ? 10 : 7}
         updateCellsBatchingPeriod={60}
         removeClippedSubviews={true}
-        getItemLayout={viewMode === 'grid'
-          ? (data, index) => ({ length: GRID_ROW_H, offset: GRID_ROW_H * index, index }) // index es la fila, no la foto
-          : (timelineLayout
-              ? (data, index) => {
-                  const l = timelineLayout[index];
-                  return l ? { length: l.length, offset: l.offset, index } : { length: TL_PHOTO_H, offset: TL_PHOTO_H * index, index };
-                }
-              : undefined)}
-        columnWrapperStyle={viewMode === 'grid' ? {paddingHorizontal: 20, gap: 3, marginBottom: 3} : undefined}
+        getItemLayout={(_, index) => photoRowLayouts[index] || { length: 0, offset: 0, index }}
         ListHeaderComponent={AlbumHeader}
         ListFooterComponent={AlbumFooter}
         ListEmptyComponent={
           loadingPhotos ? null :
           photos.length === 0 ? (
-            <View style={{marginHorizontal: 20, backgroundColor: C.surface2, borderRadius: 14, padding: 32, alignItems: 'center', marginBottom: 20}}>
+            <View style={{marginHorizontal: 20, marginTop: 16, backgroundColor: C.surface2, borderRadius: 14, padding: 32, alignItems: 'center', marginBottom: 20}}>
               <Text style={{fontSize: 32, marginBottom: 10}}>📷</Text>
               <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text, marginBottom: 6}}>Sin fotos aun</Text>
               <Text style={{fontSize: 13, color: C.textFaint, textAlign: 'center'}}>Las fotos se suben automaticamente cuando estes dentro de la zona del album</Text>
             </View>
           ) : filteredPhotos.length === 0 && searchQuery.trim() ? (
-            <View style={{ marginHorizontal: 20, backgroundColor: C.surface2, borderRadius: 14, padding: 24, alignItems: 'center', marginBottom: 20 }}>
+            <View style={{ marginHorizontal: 20, marginTop: 16, backgroundColor: C.surface2, borderRadius: 14, padding: 24, alignItems: 'center', marginBottom: 20 }}>
               <Text style={{ fontSize: 24, marginBottom: 8 }}>🔍</Text>
               <Text style={{ fontSize: 14, fontFamily: F.medium, color: C.textSoft }}>Sin resultados para "{searchQuery}"</Text>
             </View>
@@ -3722,6 +3670,22 @@ function AlbumDetailScreen({ route, navigation }) {
               </TouchableOpacity>
             </View>
             <ScrollView contentContainerStyle={{paddingTop: 8, paddingBottom: insets.bottom + 24}}>
+            {/* Lo que antes estaba sobre las fotos */}
+            <View style={[styles.configBlock, {marginBottom: 20}]}>
+              {[
+                canUpload && ['Subir fotos', () => { setShowMenu(false); navigation.navigate('Subir', { albumId: album.id }); }],
+                photos.length > 0 && [viewMode === 'grid' ? 'Ver timeline' : 'Ver cuadrícula', () => { setShowMenu(false); setViewMode(v => (v === 'grid' ? 'timeline' : 'grid')); }],
+                // Espera a que se cierre Opciones: en iPhone no se abren dos ventanas a la vez
+                photos.length > 0 && ['Slideshow', () => { setShowMenu(false); setTimeout(() => setShowSlideshow(true), 350); }],
+                ['Ver estadísticas', () => openFromMenu('AlbumStats')],
+              ].filter(Boolean).map(([label, onPress], i, list) => (
+                <TouchableOpacity key={label} onPress={onPress} accessibilityRole="button" style={[styles.configRow, i === list.length - 1 && {borderBottomWidth: 0}]}>
+                  <Text style={styles.configVal}>{label}</Text>
+                  <Text style={{fontSize: 18, color: C.textFaint}}>›</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
             {/* Colaboradores */}
             <Text style={styles.sectionTitle}>Colaboradores</Text>
             <View style={styles.collaboratorsRow}>
@@ -6053,15 +6017,15 @@ function HelpScreen({ navigation }) {
     },
     {
       q: '¿Cómo invito a alguien a mi álbum?',
-      a: 'Abre el álbum y toca el botón "+" en la sección de colaboradores, o ve a "Compartir link". Puedes buscar por nombre/email, seleccionar desde tus contactos, o enviar el enlace por WhatsApp.',
+      a: 'Abre el álbum y toca ↗ arriba para compartir el link o el código QR. Para buscar a alguien por su nombre o en tus contactos, toca ⋯ y luego el "+" de Colaboradores.',
     },
     {
       q: '¿Puedo eliminar fotos?',
-      a: 'Sí. Abre la foto y toca el botón "🗑️ Eliminar". Solo puedes eliminar tus propias fotos, salvo que seas el anfitrión del álbum, en cuyo caso puedes eliminar cualquier foto.',
+      a: 'Sí. Abre la foto, toca ⋯ arriba y luego "Eliminar". Solo puedes eliminar tus propias fotos, salvo que seas el anfitrión del álbum, en cuyo caso puedes eliminar cualquier foto.',
     },
     {
       q: '¿Qué pasa si desactivo la subida automática?',
-      a: 'Las fotos no se subirán automáticamente. Puedes subir fotos manualmente entrando al álbum y tocando "📤 Subir fotos manualmente".',
+      a: 'Las fotos no se subirán automáticamente. Puedes subirlas a mano: entra al álbum y toca "Subir fotos".',
     },
     {
       q: '¿Cuánto almacenamiento tengo en el plan Free?',
@@ -7807,7 +7771,7 @@ function InviteScreen({ route, navigation }) {
   const C = useC();
   const styles = useStyles();
   const { album } = route.params || {};
-  const [activeTab, setActiveTab] = React.useState('search'); // 'search' | 'contacts'
+  const [openSection, setOpenSection] = React.useState(null); // null | 'search' | 'contacts'
   const [search, setSearch] = React.useState('');
   const [results, setResults] = React.useState([]);
   const [selected, setSelected] = React.useState([]);
@@ -7817,7 +7781,6 @@ function InviteScreen({ route, navigation }) {
   const [searching, setSearching] = React.useState(false);
   const [sending, setSending] = React.useState(false);
   const [doneMsg, setDoneMsg] = React.useState('');
-  const [linkCopied, setLinkCopied] = React.useState(false);
   const debounceRef = React.useRef(null);
   // Contactos
   const [contactsLoading, setContactsLoading] = React.useState(false);
@@ -7990,11 +7953,26 @@ function InviteScreen({ route, navigation }) {
     setTimeout(() => setDoneMsg(''), 4000);
   };
 
-  const handleCopyLink = () => {
-    Share.share({ message: buildInviteMessage(album?.name || 'álbum', invite.link) });
-    setLinkCopied(true);
-    setTimeout(() => setLinkCopied(false), 2500);
+  const shareLink = () => {
+    Share.share({ message: buildInviteMessage(album?.name || 'álbum', invite.link) }).catch(() => {});
   };
+
+  // El permiso de contactos se pide recién al abrir Contactos
+  const toggleSection = (section) => {
+    const opening = openSection !== section;
+    setOpenSection(opening ? section : null);
+    if (opening && section === 'contacts' && !contactsLoaded && !contactsLoading) loadContacts();
+  };
+  const sectionHeader = (section, label) => (
+    <TouchableOpacity
+      onPress={() => toggleSection(section)}
+      accessibilityRole="button"
+      accessibilityState={{ expanded: openSection === section }}
+      style={{ flexDirection: 'row', alignItems: 'center', marginHorizontal: 20, marginBottom: 12, paddingHorizontal: 16, minHeight: 52, backgroundColor: C.surface, borderRadius: 14, ...C.shadowSm }}>
+      <Text style={{ flex: 1, fontSize: 15, fontFamily: F.medium, color: C.text }}>{label}</Text>
+      <Text style={{ fontSize: 16, color: C.textFaint }}>{openSection === section ? '▴' : '▾'}</Text>
+    </TouchableOpacity>
+  );
 
   const inviteByWhatsApp = (contact) => {
     if (!invite.link) { Alert.alert('No hay link para enviar', 'El link de invitación está apagado o no cargó. Revísalo en Compartir álbum.'); return; }
@@ -8037,21 +8015,23 @@ function InviteScreen({ route, navigation }) {
         <Text style={styles.detailMeta}>{album?.emoji} {album?.name}</Text>
       </View>
 
-      {/* Pestañas */}
-      <View style={{ flexDirection: 'row', marginHorizontal: 20, marginBottom: 16, backgroundColor: C.surface2, borderRadius: 12, padding: 4 }}>
-        {[['search', '🔍 Buscar'], ['contacts', '👥 Contactos']].map(([tab, label]) => (
-          <TouchableOpacity
-            key={tab}
-            style={{ flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center',
-              backgroundColor: activeTab === tab ? C.surface : 'transparent' }}
-            onPress={() => {
-              setActiveTab(tab);
-              if (tab === 'contacts' && !contactsLoaded) loadContacts();
-            }}>
-            <Text style={{ fontSize: 13, fontFamily: activeTab === tab ? F.semibold : F.regular,
-              color: activeTab === tab ? C.brand : C.textSoft }}>{label}</Text>
+      {/* Lo primero: el link completo, el QR y Compartir */}
+      <View style={styles.newAlbumSection}>
+        <Text style={styles.newAlbumLabel}>Link de invitación</Text>
+        {invite.link ? (<>
+          <View style={styles.inviteLinkBox}>
+            <Text style={[styles.inviteLinkText, { color: C.text }]} selectable>{invite.link}</Text>
+          </View>
+          <View style={{ alignItems: 'center', paddingVertical: 16, marginTop: 10, backgroundColor: C.surface, borderRadius: 16, ...C.shadowSm }}>
+            <QrCode value={invite.link} size={200} />
+          </View>
+          <TouchableOpacity style={[styles.btnPrimary, { marginHorizontal: 0, marginTop: 12, marginBottom: 8, padding: 15 }]} onPress={shareLink}>
+            <Text style={styles.btnText}>Compartir</Text>
           </TouchableOpacity>
-        ))}
+          <Text style={{ fontSize: 12, color: C.textFaint, textAlign: 'center' }}>
+            Quien lo tenga puede ver las fotos y unirse
+          </Text>
+        </>) : <InviteStatus invite={invite} />}
       </View>
 
       {/* Chips de seleccionados */}
@@ -8072,8 +8052,9 @@ function InviteScreen({ route, navigation }) {
         </View>
       )}
 
-      {/* ── Pestaña Buscar ── */}
-      {activeTab === 'search' && (
+      {/* ── Buscar usuarios (cerrado al entrar) ── */}
+      {sectionHeader('search', 'Buscar usuarios')}
+      {openSection === 'search' && (
         <>
           <View style={[styles.inviteSearchBox, { borderWidth: 1, borderColor: search.length > 0 ? C.brand : 'transparent' }]}>
             <Text style={styles.searchIcon}>🔍</Text>
@@ -8105,7 +8086,7 @@ function InviteScreen({ route, navigation }) {
               {results.map(u => <UserRow key={u.id} u={u} alreadyIn={existingIds.includes(u.id)} />)}
             </View>
           ) : (
-            <View style={{ paddingHorizontal: 20, paddingTop: 8 }}>
+            <View style={{ paddingHorizontal: 20, marginBottom: 20 }}>
               <Text style={{ fontSize: 13, color: C.textFaint }}>
                 Escribe al menos 2 caracteres para buscar usuarios en alboom
               </Text>
@@ -8114,8 +8095,9 @@ function InviteScreen({ route, navigation }) {
         </>
       )}
 
-      {/* ── Pestaña Contactos ── */}
-      {activeTab === 'contacts' && (
+      {/* ── Contactos (cerrado al entrar) ── */}
+      {sectionHeader('contacts', 'Contactos')}
+      {openSection === 'contacts' && (
         <View style={{ paddingHorizontal: 20 }}>
           {contactsLoading && (
             <View style={{ alignItems: 'center', paddingVertical: 32 }}>
@@ -8182,24 +8164,6 @@ function InviteScreen({ route, navigation }) {
           <Text style={{ color: C.success, fontSize: 14, fontFamily: F.medium }}>{doneMsg}</Text>
         </View>
       )}
-
-      {/* Link de invitación */}
-      <View style={styles.newAlbumSection}>
-        <Text style={styles.newAlbumLabel}>O invita por link</Text>
-        {invite.link ? (<>
-        <View style={styles.inviteLinkBox}>
-          <Text style={[styles.inviteLinkText, { flex: 1 }]} numberOfLines={1}>
-            {invite.link}
-          </Text>
-          <TouchableOpacity style={styles.inviteLinkCopy} onPress={handleCopyLink}>
-            <Text style={styles.inviteLinkCopyText}>{linkCopied ? '✓ Listo' : 'Compartir'}</Text>
-          </TouchableOpacity>
-        </View>
-        <Text style={{ fontSize: 12, color: C.textFaint, marginTop: 6 }}>
-          Quien lo tenga puede ver las fotos y unirse
-        </Text>
-        </>) : <InviteStatus invite={invite} />}
-      </View>
 
       {/* Selector de permiso para los invitados seleccionados */}
       {selected.length > 0 && (
@@ -11079,26 +11043,6 @@ function makeStyles(C) {
   },
 
   // ── Action chips outside hero ────────────────────────────────────────────────
-  albumActionsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-    paddingHorizontal: 22,
-    marginBottom: 12,
-  },
-  albumActionChip: {
-    backgroundColor: C.surface,
-    borderRadius: 9999,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    ...C.shadowSm,
-  },
-  albumActionChipText: {
-    fontSize: 12,
-    fontFamily: F.medium,
-    color: C.textSoft,
-  },
-
   // ── Colaboradores ─────────────────────────────────────────────────────────────
   collaboratorsRow:   {flexDirection: 'row', paddingHorizontal: 20, gap: 8, marginBottom: 20},
   avatar:             {width: 42, height: 42, borderRadius: 21, backgroundColor: C.brandLight, alignItems: 'center', justifyContent: 'center'},
@@ -11446,8 +11390,6 @@ function makeStyles(C) {
   inviteCheckOn:      {backgroundColor: C.brand, borderColor: C.brand},
   inviteLinkBox:      {flexDirection: 'row', alignItems: 'center', backgroundColor: C.surface, borderRadius: 14, padding: 14, gap: 10, ...C.shadowSm},
   inviteLinkText:     {flex: 1, fontSize: 13, fontFamily: F.regular, color: C.textFaint},
-  inviteLinkCopy:     {backgroundColor: C.brand, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 8},
-  inviteLinkCopyText: {fontSize: 13, fontFamily: F.semibold, color: 'white'},
 
   // ── Edit profile ─────────────────────────────────────────────────────────────
   editAvatarWrap:     {alignItems: 'center', marginBottom: 28},
