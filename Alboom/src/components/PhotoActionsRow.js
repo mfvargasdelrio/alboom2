@@ -1,12 +1,12 @@
 import React from 'react';
 import { View, Pressable, Text, Animated, StyleSheet } from 'react-native';
 import { useC, F } from '../theme';
-import { HeartIcon, CommentIcon, SaveIcon, ShareIcon, StarIcon, TrashIcon } from './ActionIcons';
+import { HeartIcon, CommentIcon, SaveIcon, ShareIcon } from './ActionIcons';
 
-// Row de acciones del detalle de foto. Reemplaza la fila de emojis.
+// Row de acciones del detalle de foto. Portada y Eliminar van en el menú ⋯ de la foto.
 export function PhotoActionsRow({
-  reacted, saving, deleting, canSetCover, canDelete, canDownload = true, reactScale,
-  onReact, onReactLongPress, onComment, onSave, onShare, onSetCover, onDelete,
+  reacted, saving, canDownload = true, reactScale,
+  onReact, onReactLongPress, onComment, onSave, onShare,
 }) {
   const C = useC();
   const muted = C.textFaint;
@@ -37,30 +37,12 @@ export function PhotoActionsRow({
           />
         )}
         <ActionButton C={C} icon={<ShareIcon color={muted} />} label="Compartir" onPress={onShare} />
-        {canSetCover && (
-          <ActionButton
-            C={C}
-            icon={<StarIcon active={false} color={muted} />}
-            label="Portada"
-            onPress={onSetCover}
-          />
-        )}
-        {canDelete && (
-          <ActionButton
-            C={C}
-            icon={<TrashIcon color={C.error} />}
-            label={deleting ? '…' : 'Eliminar'}
-            danger
-            disabled={deleting}
-            onPress={onDelete}
-          />
-        )}
       </View>
     </View>
   );
 }
 
-function ActionButton({ C, icon, label, active, danger, disabled, onPress, onLongPress }) {
+function ActionButton({ C, icon, label, active, disabled, onPress, onLongPress }) {
   return (
     <Pressable
       onPress={onPress}
@@ -79,7 +61,6 @@ function ActionButton({ C, icon, label, active, danger, disabled, onPress, onLon
           styles.label,
           { color: C.textSoft },
           active && { color: C.brand, fontFamily: F.semibold },
-          danger && { color: C.error },
         ]}
       >
         {label}

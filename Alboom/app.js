@@ -13,7 +13,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
 import React from 'react';
-import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, KeyboardAvoidingView, Dimensions, ActivityIndicator, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, Keyboard, KeyboardAvoidingView, Dimensions, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { useColorScheme } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -43,6 +43,7 @@ import { AnimatedTabBar } from './src/components/animations/AnimatedTabBar';
 import { CopyLinkButton } from './src/components/animations/CopyLinkButton';
 import { QrCode } from './src/components/QrCode';
 import { PhotoActionsRow } from './src/components/PhotoActionsRow';
+import { StarIcon, TrashIcon as TrashActionIcon } from './src/components/ActionIcons';
 import { Image as ExpoImage } from 'expo-image';
 import Stepper from './src/screens/CreateAlbum/Stepper';
 import { EVENTS } from './src/screens/CreateAlbum/EventTypeIcons';
@@ -53,7 +54,7 @@ import { Video, ResizeMode } from 'expo-av';
 import * as FileSystem from 'expo-file-system/legacy'; // el módulo nuevo desactivó downloadAsync
 import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
-import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtRelative, formatBytes, formatRadiusKm } from './src/utils/format';
+import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtDay, localDayKey, fmtRelative, formatBytes, formatRadiusKm, albumCountLine } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
 import { isAlbumFinished, splitHomeAlbums } from './src/utils/homeAlbums';
 import { syncAlbumEndNotices, clearAlbumEndNotices } from './src/services/albumEndNotices';
@@ -100,7 +101,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 20 · inicio en grilla';
+const BUILD_TAG = 'build 21 · foto ordenada';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -2524,7 +2525,7 @@ function AlbumDetailScreen({ route, navigation }) {
   const styles = useStyles();
   const insets = useSafeAreaInsets();
   const { album } = route.params;
-  const collaborators = album.collaborators || [];
+  const [memberIds, setMemberIds] = React.useState(null); // user_id de album_collaborators; null = sin cargar
   const [photos, setPhotos] = React.useState([]);
   const [loadingPhotos, setLoadingPhotos] = React.useState(true);
   const [photoCount, setPhotoCount] = React.useState(album.photos ?? 0);
@@ -2690,10 +2691,12 @@ function AlbumDetailScreen({ route, navigation }) {
 
   // Carga la lista completa de colaboradores con sus perfiles
   const loadFullCollaborators = async () => {
-    const { data: rows } = await supabase
+    const { data: rows, error } = await supabase
       .from('album_collaborators')
       .select('user_id')
       .eq('album_id', album.id);
+    if (error) return; // sin red queda lo que ya había
+    setMemberIds((rows || []).map(r => r.user_id));
     if (!rows?.length) { setFullCollaborators([]); return; }
     const userIds = rows.map(r => r.user_id);
     const { data: profiles } = await supabase
@@ -2712,6 +2715,9 @@ function AlbumDetailScreen({ route, navigation }) {
     });
     setFullCollaborators(list);
   };
+
+  // Al entrar y al volver de invitar a alguien
+  useFocusEffect(React.useCallback(() => { loadFullCollaborators().catch(() => {}); }, [album.id]));
 
   // Eliminar un colaborador del álbum (solo el owner puede)
   const removeCollaborator = (collab) => {
@@ -2734,6 +2740,7 @@ function AlbumDetailScreen({ route, navigation }) {
               Alert.alert('Error', error.message);
             } else {
               setFullCollaborators(prev => prev.filter(c => c.userId !== collab.userId));
+              setMemberIds(prev => prev && prev.filter(id => id !== collab.userId));
             }
           },
         },
@@ -3066,8 +3073,6 @@ function AlbumDetailScreen({ route, navigation }) {
           setMyRole(normalizeRole(collab.role));
         }
       }
-      // Cargar lista completa de colaboradores con perfiles (para avatars + eliminar)
-      await loadFullCollaborators();
     })();
     getAutoUploadState(album.id).then(setAutoUploadState).catch(() => {});
     syncAlbumEndNotices(); // recién creado o recién unido: deja programado su aviso
@@ -3249,9 +3254,10 @@ function AlbumDetailScreen({ route, navigation }) {
     const result = [];
     let lastDay = null;
     for (const photo of sorted) {
-      const day = (photo.taken_at || photo.created_at || '').slice(0, 10);
+      const takenAt = photo.taken_at || photo.created_at;
+      const day = localDayKey(takenAt); // día del teléfono: en UTC salía el día anterior
       if (day !== lastDay) {
-        result.push({ type: 'date_header', id: 'h_' + day, date: day });
+        result.push({ type: 'date_header', id: 'h_' + day, date: takenAt });
         lastDay = day;
       }
       result.push({ ...photo, type: 'photo' });
@@ -3310,12 +3316,10 @@ function AlbumDetailScreen({ route, navigation }) {
   // Renderiza cada ítem de la grilla o del timeline
   const renderPhotoItem = React.useCallback(({ item, index }) => {
     if (item.type === 'date_header') {
-      const dateLabel = item.date
-        ? new Date(item.date).toLocaleDateString('es-CL', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
-        : '';
+      const dateLabel = fmtDay(item.date);
       return (
         <View style={{ height: TL_HEADER_H, paddingHorizontal: 20, paddingTop: 18 }}>
-          <Text style={{ fontSize: 13, fontFamily: F.semibold, color: C.textSoft, textTransform: 'capitalize' }}>
+          <Text style={{ fontSize: 13, fontFamily: F.semibold, color: C.textSoft }}>
             {dateLabel}
           </Text>
           <View style={{ height: 1, backgroundColor: C.border, marginTop: 6 }} />
@@ -3448,7 +3452,7 @@ function AlbumDetailScreen({ route, navigation }) {
           <Text style={styles.albumDayLabel}>{getDayLabel()}</Text>
           {renderTitleWithItalic()}
           <Text style={styles.albumHeroMeta}>
-            {photoCount} foto{photoCount !== 1 ? 's' : ''} · {collaborators.length} colaborador{collaborators.length !== 1 ? 'es' : ''}
+            {albumCountLine(photoCount, album.ownerId, memberIds)}
             {formatDateRange() ? ` · ${formatDateRange()}` : ''}
           </Text>
         </View>
@@ -3622,7 +3626,7 @@ function AlbumDetailScreen({ route, navigation }) {
         </View>
       )}
     </View>
-  ), [album, photoCount, collaborators, C, isAlbumClosed, daysRemaining, photos.length, loadingPhotos,
+  ), [album, photoCount, memberIds, C, isAlbumClosed, daysRemaining, photos.length, loadingPhotos,
       isInDateRange, formatDateRange, searchQuery, rtBanner, selectionMode, selectedPhotos.size,
       batchDownloading, batchDeleting, batchMoving, currentUserId, uploadPaused, autoUpload, uploadStatus?.text,
       viewMode, setViewMode, isUserInZone, canDownload, myRole, canUpload, takingPhoto, quickCapture]); // eslint-disable-line
@@ -6139,6 +6143,8 @@ function PhotoDetailScreen({ route, navigation }) {
   const [myRole, setMyRole] = React.useState(null);          // 'owner' | 'editor' | 'collab' | 'view'
   const [allowDownload, setAllowDownload] = React.useState(true);
   const [deleting, setDeleting] = React.useState(false);
+  const [showPhotoMenu, setShowPhotoMenu] = React.useState(false); // ⋯: portada y eliminar
+  const insets = useSafeAreaInsets();
   const [reactions, setReactions] = React.useState({ '❤️': 0, '😂': 0, '😍': 0, '🔥': 0, '🥹': 0, '👏': 0 });
   const [myReaction, setMyReaction] = React.useState(null);
   const [showReactionPicker, setShowReactionPicker] = React.useState(false);
@@ -6405,6 +6411,7 @@ function PhotoDetailScreen({ route, navigation }) {
         });
         await MediaLibrary.saveToLibraryAsync(result.uri);
       }
+      Keyboard.dismiss();
       Alert.alert(isVideo ? '✓ Guardado' : '✓ Guardada', (isVideo ? 'El video' : 'La foto') + ' se guardó en tu galería.');
     } catch (e) {
       Alert.alert('Error', 'No se pudo guardar la foto: ' + (e.message || 'Error desconocido'));
@@ -6470,6 +6477,12 @@ function PhotoDetailScreen({ route, navigation }) {
       }
     }
     setShowMentionPicker(false);
+  };
+
+  // El botón ＠ hace lo mismo que escribir @ al final del comentario
+  const startMention = () => {
+    if (!comment.endsWith('@')) handleCommentChange(comment + (comment && !/\s$/.test(comment) ? ' @' : '@'));
+    commentInputRef.current?.focus();
   };
 
   const insertMention = (collab) => {
@@ -6564,13 +6577,13 @@ function PhotoDetailScreen({ route, navigation }) {
   };
 
   // Editor/owner pueden borrar cualquier foto; el resto solo las suyas.
-  const canDelete = currentUserId && (
+  const canDelete = !!currentUserId && (
     currentUserId === currentPhoto?.uploaded_by ||
     roleIsEditor(myRole)
   );
 
   // Portada: solo owner/editor.
-  const canSetCover = roleIsEditor(myRole) && currentPhoto?.public_url;
+  const canSetCover = roleIsEditor(myRole) && !!currentPhoto?.public_url;
 
   // Descarga: owner/editor siempre; el resto solo si el álbum lo permite.
   const canDownload = roleIsEditor(myRole) || allowDownload;
@@ -6648,8 +6661,44 @@ function PhotoDetailScreen({ route, navigation }) {
         <Text style={styles.photoDetailCounter}>
           {photosList.length > 1 ? `${currentIndex + 1} / ${Math.max(totalCount || 0, photosList.length)}` : 'Foto'}
         </Text>
-        <View style={{width: 40}} />
+        {(canSetCover || canDelete) ? (
+          <TouchableOpacity
+            onPress={() => { Keyboard.dismiss(); setShowPhotoMenu(true); }}
+            disabled={deleting}
+            style={[styles.photoDetailBackBtn, deleting && {opacity: 0.5}]}
+            accessibilityLabel="Más opciones de la foto">
+            <Text style={styles.photoDetailBackText}>⋯</Text>
+          </TouchableOpacity>
+        ) : <View style={{width: 40}} />}
       </View>
+
+      {/* Menú de la foto */}
+      <Modal visible={showPhotoMenu} transparent animationType="slide" onRequestClose={() => setShowPhotoMenu(false)}>
+        <View style={{flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end'}}>
+          <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={() => setShowPhotoMenu(false)} accessibilityLabel="Cerrar opciones" />
+          <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingTop: 12, paddingBottom: insets.bottom + 16}}>
+            {canSetCover && (
+              <TouchableOpacity
+                onPress={() => { setShowPhotoMenu(false); setAsCover(); }}
+                accessibilityRole="button"
+                style={{flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 24, minHeight: 56}}>
+                <StarIcon active={false} color={C.textSoft} />
+                <Text style={{fontSize: 16, fontFamily: F.medium, color: C.text}}>Usar como portada</Text>
+              </TouchableOpacity>
+            )}
+            {canDelete && (
+              <TouchableOpacity
+                // La confirmación espera a que el menú se cierre (en iPhone se taparían)
+                onPress={() => { setShowPhotoMenu(false); setTimeout(deletePhoto, 350); }}
+                accessibilityRole="button"
+                style={{flexDirection: 'row', alignItems: 'center', gap: 14, paddingHorizontal: 24, minHeight: 56}}>
+                <TrashActionIcon color={C.error} />
+                <Text style={{fontSize: 16, fontFamily: F.medium, color: C.error}}>Eliminar</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      </Modal>
 
       {/* Carrusel horizontal de fotos */}
       <FlatList
@@ -6727,13 +6776,10 @@ function PhotoDetailScreen({ route, navigation }) {
       {/* Info: uploader + fecha de captura */}
       {currentPhoto && (() => {
         const profile = uploaderProfiles[currentPhoto.uploaded_by];
-        const uploaderName = profile?.full_name || profile?.email?.split('@')[0] || 'Colaborador';
+        // Vacío hasta que llegue; el espacio de la línea se mantiene para que nada salte
+        const uploaderName = profile?.full_name || profile?.email?.split('@')[0] || ' ';
         const initials = uploaderName.trim().split(' ').map(w => w[0]).slice(0, 2).join('').toUpperCase();
-        const takenDate = currentPhoto.taken_at
-          ? new Date(currentPhoto.taken_at).toLocaleDateString('es-CL', {
-              weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
-            })
-          : null;
+        const takenDate = fmtDay(currentPhoto.taken_at);
         const takenTime = currentPhoto.taken_at
           ? new Date(currentPhoto.taken_at).toLocaleTimeString('es-CL', {
               hour: '2-digit', minute: '2-digit',
@@ -6757,14 +6803,9 @@ function PhotoDetailScreen({ route, navigation }) {
               <Text style={{ fontSize: 17, fontFamily: F.display, color: C.text, letterSpacing: -0.2, marginBottom: 2 }}>
                 {uploaderName}
               </Text>
-              {takenDate && (
-                <Text style={{ fontSize: 12, color: C.textSoft, fontFamily: F.regular, textTransform: 'capitalize' }}>
+              {!!takenDate && (
+                <Text style={{ fontSize: 12, color: C.textSoft, fontFamily: F.regular }}>
                   {takenDate} · {takenTime}
-                </Text>
-              )}
-              {currentPhoto.lat && currentPhoto.lon && (
-                <Text style={{ fontSize: 11, color: C.textFaint, fontFamily: F.mono, marginTop: 2 }}>
-                  📍 {currentPhoto.lat.toFixed(4)}, {currentPhoto.lon.toFixed(4)}
                 </Text>
               )}
             </View>
@@ -6776,9 +6817,6 @@ function PhotoDetailScreen({ route, navigation }) {
       <PhotoActionsRow
         reacted={!!myReaction}
         saving={savingPhoto}
-        deleting={deleting}
-        canSetCover={!!canSetCover}
-        canDelete={!!canDelete}
         canDownload={canDownload}
         reactScale={likeScaleAnim}
         onReact={() => addReaction(myReaction || '❤️')}
@@ -6789,8 +6827,6 @@ function PhotoDetailScreen({ route, navigation }) {
         }}
         onSave={saveToGallery}
         onShare={sharePhoto}
-        onSetCover={setAsCover}
-        onDelete={deletePhoto}
       />
 
       {/* Badges de reacciones */}
@@ -6938,7 +6974,7 @@ function PhotoDetailScreen({ route, navigation }) {
         <TextInput
           ref={commentInputRef}
           style={[styles.commentInputBox, {color: C.text, paddingHorizontal: 14, fontSize: 14}]}
-          placeholder={editingComment ? 'Editar comentario...' : 'Agregar comentario... @ para mencionar'}
+          placeholder={editingComment ? 'Editar comentario...' : 'Comentar…'}
           placeholderTextColor={C.textFaint}
           value={comment}
           onChangeText={handleCommentChange}
@@ -6948,6 +6984,13 @@ function PhotoDetailScreen({ route, navigation }) {
             setTimeout(() => scrollViewRef.current?.scrollToEnd({ animated: true }), 350);
           }}
         />
+        <TouchableOpacity
+          onPress={startMention}
+          hitSlop={{top: 8, bottom: 8, left: 6, right: 6}}
+          style={{width: 32, height: 40, alignItems: 'center', justifyContent: 'center'}}
+          accessibilityLabel="Mencionar a alguien">
+          <Text style={{fontSize: 18, fontFamily: F.medium, color: C.textSoft}}>＠</Text>
+        </TouchableOpacity>
         <TouchableOpacity
           style={[styles.commentSendBtn, {opacity: comment.trim() ? 1 : 0.4,
             backgroundColor: editingComment ? C.brandDark : C.brand}]}

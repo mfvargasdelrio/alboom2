@@ -19,6 +19,30 @@ export const fmtDateTime = (val) => {
   return new Date(val).toLocaleDateString('es-CL', {day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit'});
 };
 
+/** Día completo, en minúsculas -> "11 de agosto de 2026" */
+export const fmtDay = (val) => {
+  if (!val) return '';
+  return new Date(val).toLocaleDateString('es-CL', {day: 'numeric', month: 'long', year: 'numeric'});
+};
+
+/** Clave del día en la hora del teléfono -> "2026-8-11" (para agrupar fotos por día) */
+export const localDayKey = (val) => {
+  if (!val) return '';
+  const d = new Date(val);
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+};
+
+/**
+ * Conteo del encabezado de un álbum -> "146 fotos" o "146 fotos · tú y 3 más".
+ * memberIds viene de album_collaborators, que no incluye al dueño (y a veces sí):
+ * se cuentan personas distintas. null = todavía no se sabe, va solo el número de fotos.
+ */
+export const albumCountLine = (photoCount, ownerId, memberIds) => {
+  const photos = photoCount + ' foto' + (photoCount === 1 ? '' : 's');
+  const people = memberIds ? new Set([ownerId, ...memberIds].filter(Boolean)).size : 0;
+  return people > 1 ? photos + ' · tú y ' + (people - 1) + ' más' : photos;
+};
+
 /** Tiempo relativo enriquecido: "ahora", "5 min", "2 h", "Ayer", "lun 14 ene", "14 ene" */
 export const fmtRelative = (iso) => {
   if (!iso) return '';
