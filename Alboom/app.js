@@ -13,7 +13,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
 import React from 'react';
-import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, Keyboard, KeyboardAvoidingView, Dimensions, ActivityIndicator, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, BackHandler, Keyboard, KeyboardAvoidingView, Dimensions, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { useColorScheme } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -102,7 +102,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 23 · colaboradores';
+const BUILD_TAG = 'build 24 · barra de selección';
 const PHOTO_BUCKET = 'alubum-photos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
@@ -2378,6 +2378,13 @@ const TL_IMG_H = Math.round((_GRID_SCREEN_W - 40) * 3 / 4); // imagen full-width
 const TL_CAPTION_H = 34;        // barra de hora/colaborador (altura fija)
 const TL_PHOTO_H = TL_IMG_H + TL_CAPTION_H + 12; // + separación inferior
 const TL_HEADER_H = 52;         // separador de fecha
+// Barra de selección, flotando sobre la barra de pestañas (el botón central sobresale unos 8).
+// La lista deja siempre ese espacio al final: así la última fila nunca queda tapada y el
+// scroll no se mueve al entrar o salir de la selección.
+const SELECTION_BAR_BOTTOM = 18;
+const SELECTION_BAR_TOP_H = 48;
+const SELECTION_BAR_ACTION_H = 44;
+const SELECTION_BAR_SPACE = SELECTION_BAR_BOTTOM + SELECTION_BAR_TOP_H + SELECTION_BAR_ACTION_H + 12 + 3 + 9;
 
 const PhotoCell = React.memo(function PhotoCell({
   photo, index, selectionMode, isSelected, C,
@@ -2837,6 +2844,13 @@ function AlbumDetailScreen({ route, navigation }) {
     setSelectionMode(false);
     setSelectedPhotos(new Set());
   };
+
+  // Atrás de Android: primero cancela la selección; sin selección, sale como siempre
+  useFocusEffect(React.useCallback(() => {
+    if (!selectionMode) return undefined;
+    const back = BackHandler.addEventListener('hardwareBackPress', () => { exitSelectionMode(); return true; });
+    return () => back.remove();
+  }, [selectionMode])); // eslint-disable-line
 
   const batchDeletePhotos = async () => {
     if (selectedPhotos.size === 0) return;
@@ -3574,53 +3588,6 @@ function AlbumDetailScreen({ route, navigation }) {
         </View>
       )}
 
-      {/* Barra de selección múltiple */}
-      {selectionMode && (
-        <View style={{ marginHorizontal: 20, marginTop: 12, borderRadius: 14, backgroundColor: C.surface, borderWidth: 1.5, borderColor: C.brand, ...C.shadowSm }}>
-          {/* Fila superior: contador + cancelar */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingTop: 10, paddingBottom: 8, gap: 8 }}>
-            <TouchableOpacity onPress={exitSelectionMode} accessibilityLabel="Cancelar selección" style={{paddingRight: 4}}>
-              <Text style={{fontSize: 18, color: C.brand}}>✕</Text>
-            </TouchableOpacity>
-            <Text style={{flex: 1, fontSize: 14, fontFamily: F.semibold, color: C.text}}>
-              {selectedPhotos.size} seleccionada{selectedPhotos.size !== 1 ? 's' : ''}
-            </Text>
-            {/* Seleccionar todo / ninguno */}
-            <TouchableOpacity
-              onPress={() => {
-                if (selectedPhotos.size === filteredPhotos.length) {
-                  exitSelectionMode();
-                } else {
-                  setSelectionMode(true);
-                  setSelectedPhotos(new Set(filteredPhotos.map(p => p.id)));
-                }
-              }}
-              accessibilityLabel="Seleccionar todas las fotos"
-              style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 8, backgroundColor: C.brandLight }}>
-              <Text style={{ fontSize: 12, fontFamily: F.semibold, color: C.brand }}>
-                {selectedPhotos.size === filteredPhotos.length ? 'Ninguna' : 'Todas'}
-              </Text>
-            </TouchableOpacity>
-          </View>
-          {/* Fila inferior: acciones */}
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 10 }}>
-            {canDownload && (
-              <TouchableOpacity onPress={batchDownloadPhotos} disabled={batchDownloading || selectedPhotos.size === 0} accessibilityLabel="Descargar fotos seleccionadas" style={{flex: 1, backgroundColor: C.brandLight, borderRadius: 10, paddingVertical: 7, alignItems: 'center'}}>
-                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.brand}}>{batchDownloading ? '⏳' : '⬇ Descargar'}</Text>
-              </TouchableOpacity>
-            )}
-            <TouchableOpacity onPress={openMoveModal} disabled={batchMoving || selectedPhotos.size === 0} accessibilityLabel="Mover fotos a otro álbum" style={{flex: 1, backgroundColor: C.surface2, borderRadius: 10, paddingVertical: 7, alignItems: 'center'}}>
-              <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>{batchMoving ? '⏳' : '📂 Mover'}</Text>
-            </TouchableOpacity>
-            {currentUserId === album.ownerId && (
-              <TouchableOpacity onPress={batchDeletePhotos} disabled={batchDeleting || selectedPhotos.size === 0} accessibilityLabel="Eliminar fotos seleccionadas" style={{flex: 1, backgroundColor: '#FDECEA', borderRadius: 10, paddingVertical: 7, alignItems: 'center'}}>
-                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.error}}>{batchDeleting ? '⏳' : '🗑 Eliminar'}</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        </View>
-      )}
-
       {/* Skeleton mientras cargan las fotos */}
       {loadingPhotos && (
         <View style={[styles.photoGrid, {paddingHorizontal: 20, paddingTop: TL_HEADER_H}]}>
@@ -3631,8 +3598,7 @@ function AlbumDetailScreen({ route, navigation }) {
       )}
     </View>
   ), [album, photoCount, memberIds, peopleProfiles, canInvite, C, isAlbumClosed, daysRemaining, photos.length, loadingPhotos,
-      isInDateRange, formatDateRange, searchQuery, showSearch, showManualUpload, rtBanner, selectionMode, selectedPhotos.size,
-      batchDownloading, batchDeleting, batchMoving, currentUserId, uploadPaused, autoUpload, uploadStatus?.text,
+      isInDateRange, formatDateRange, searchQuery, showSearch, showManualUpload, rtBanner, currentUserId, uploadPaused, autoUpload, uploadStatus?.text,
       isUserInZone, canDownload, myRole, canUpload, takingPhoto, quickCapture]); // eslint-disable-line
 
   // Las opciones se abren encima; al ir a otra pantalla primero se cierran.
@@ -3673,7 +3639,7 @@ function AlbumDetailScreen({ route, navigation }) {
       <FlatList
         key={viewMode}
         style={styles.container}
-        contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
+        contentContainerStyle={{ paddingBottom: SELECTION_BAR_SPACE }}
         data={loadingPhotos ? [] : photoRows}
         keyExtractor={(item) => item.id}
         renderItem={renderPhotoRow}
@@ -3705,6 +3671,54 @@ function AlbumDetailScreen({ route, navigation }) {
           ) : null
         }
       />
+
+      {/* Barra de selección múltiple: fija sobre las fotos, se ve en cualquier punto del scroll */}
+      {selectionMode && (
+        <View style={{ position: 'absolute', left: 12, right: 12, bottom: SELECTION_BAR_BOTTOM, borderRadius: 14, backgroundColor: C.surface, borderWidth: 1.5, borderColor: C.brand, ...C.shadow }}>
+          {/* Fila superior: contador + cancelar */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', height: SELECTION_BAR_TOP_H, paddingRight: 14, gap: 4 }}>
+            <TouchableOpacity onPress={exitSelectionMode} accessibilityLabel="Cancelar selección" style={{width: 44, height: 44, alignItems: 'center', justifyContent: 'center'}}>
+              <Text style={{fontSize: 18, color: C.brand}}>✕</Text>
+            </TouchableOpacity>
+            <Text style={{flex: 1, fontSize: 14, fontFamily: F.semibold, color: C.text}}>
+              {selectedPhotos.size} seleccionada{selectedPhotos.size !== 1 ? 's' : ''}
+            </Text>
+            {/* Seleccionar todo / ninguno */}
+            <TouchableOpacity
+              onPress={() => {
+                if (selectedPhotos.size === filteredPhotos.length) {
+                  exitSelectionMode();
+                } else {
+                  setSelectionMode(true);
+                  setSelectedPhotos(new Set(filteredPhotos.map(p => p.id)));
+                }
+              }}
+              accessibilityLabel="Seleccionar todas las fotos"
+              hitSlop={{top: 8, bottom: 8, left: 8, right: 8}}
+              style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: C.brandLight }}>
+              <Text style={{ fontSize: 12, fontFamily: F.semibold, color: C.brand }}>
+                {selectedPhotos.size === filteredPhotos.length ? 'Ninguna' : 'Todas'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+          {/* Fila inferior: acciones */}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 12 }}>
+            {canDownload && (
+              <TouchableOpacity onPress={batchDownloadPhotos} disabled={batchDownloading || selectedPhotos.size === 0} accessibilityLabel="Descargar fotos seleccionadas" style={{flex: 1, backgroundColor: C.brandLight, borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
+                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.brand}}>{batchDownloading ? '⏳' : '⬇ Descargar'}</Text>
+              </TouchableOpacity>
+            )}
+            <TouchableOpacity onPress={openMoveModal} disabled={batchMoving || selectedPhotos.size === 0} accessibilityLabel="Mover fotos a otro álbum" style={{flex: 1, backgroundColor: C.surface2, borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
+              <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>{batchMoving ? '⏳' : '📂 Mover'}</Text>
+            </TouchableOpacity>
+            {currentUserId === album.ownerId && (
+              <TouchableOpacity onPress={batchDeletePhotos} disabled={batchDeleting || selectedPhotos.size === 0} accessibilityLabel="Eliminar fotos seleccionadas" style={{flex: 1, backgroundColor: '#FDECEA', borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
+                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.error}}>{batchDeleting ? '⏳' : '🗑 Eliminar'}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
 
       {/* Opciones del álbum */}
       <Modal visible={showMenu} transparent animationType="slide" onRequestClose={() => setShowMenu(false)}>
