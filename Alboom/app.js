@@ -80,7 +80,7 @@ import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoU
 import { useUploadFacts } from './src/services/uploadStatus';
 import { uploadStatusLine, isUploadOff } from './src/utils/uploadStatus';
 import { groupPhotosByDay, rowLayouts, sortByTakenAt } from './src/utils/photoRows';
-import { PHOTO_BUCKET, storagePathOf, loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, moveMessage, notYours, deleteQuestion, deleteMessage } from './src/services/photoFiles';
+import { PHOTO_BUCKET, storagePathOf, loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, deleteWholeAlbum, moveMessage, notYours, deleteQuestion, deleteMessage } from './src/services/photoFiles';
 import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
@@ -103,7 +103,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 27 · permisos de fotos';
+const BUILD_TAG = 'build 28 · eliminar álbum';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
 // Cache de GPS por asset.id (leer EXIF es lento) -> el 2º escaneo es instantáneo.
@@ -472,6 +472,24 @@ const addUploadedAssetIds = async (assetIds) => {
 // ── Pantalla para editar un álbum existente ──────────────────────────────
 // Dueño: todos los ajustes. Editor: nombre, emoji, calidad y fechas.
 // El dueño también puede mover y cambiar el radio de las zonas circulares.
+// Eliminar el álbum completo, desde sus opciones o desde la pantalla de editar
+function confirmDeleteAlbum(album, navigation, setDeleting) {
+  Alert.alert(
+    'Eliminar álbum',
+    `¿Eliminar "${album.name}"? Se eliminarán todas sus fotos, también las que subieron otras personas. Esta acción no se puede deshacer.`,
+    [
+      { text: 'Cancelar', style: 'cancel' },
+      { text: 'Eliminar', style: 'destructive', onPress: async () => {
+        setDeleting(true);
+        const deleted = await deleteWholeAlbum(supabase, album.id);
+        setDeleting(false);
+        if (deleted) navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
+        else Alert.alert('No se pudo eliminar el álbum', 'Revisa tu conexión e intenta de nuevo.');
+      }},
+    ]
+  );
+}
+
 function EditAlbumScreen({ route, navigation }) {
   const C = useC();
   const styles = useStyles();
@@ -504,6 +522,7 @@ function EditAlbumScreen({ route, navigation }) {
   const [showEndDate, setShowEndDate] = React.useState(false);
   const [showEndTime, setShowEndTime] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
   // El dueño ve todos los ajustes; un editor solo nombre, emoji y fechas.
   const [isOwner, setIsOwner] = React.useState(album.ownerId == null);
   React.useEffect(() => {
@@ -570,24 +589,7 @@ function EditAlbumScreen({ route, navigation }) {
     }
   };
 
-  const handleDelete = () => {
-    Alert.alert(
-      'Eliminar álbum',
-      `¿Eliminar "${album.name}" permanentemente? Esta acción no se puede deshacer y borrará todas las fotos del álbum.`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Eliminar',
-          style: 'destructive',
-          onPress: async () => {
-            const { error } = await supabase.from('albums').delete().eq('id', album.id);
-            if (error) Alert.alert('Error', error.message);
-            else navigation.navigate('HomeRoot');
-          },
-        },
-      ]
-    );
-  };
+  const handleDelete = () => confirmDeleteAlbum(album, navigation, setDeleting);
 
   return (
     <ScrollView style={{flex: 1, backgroundColor: C.bg}} contentContainerStyle={{paddingBottom: insets.bottom + 40}}>
@@ -752,9 +754,9 @@ function EditAlbumScreen({ route, navigation }) {
 
         {/* Eliminar álbum — solo el dueño */}
         {isOwner && (
-          <TouchableOpacity onPress={handleDelete} style={{paddingVertical: 14, alignItems: 'center', marginTop: 8}}>
+          <TouchableOpacity onPress={handleDelete} disabled={deleting || saving} style={{paddingVertical: 14, alignItems: 'center', marginTop: 8}}>
             <Text style={{fontSize: 13, color: C.error, fontFamily: F.medium, textDecorationLine: 'underline'}}>
-              Eliminar álbum permanentemente
+              {deleting ? 'Eliminando...' : 'Eliminar álbum permanentemente'}
             </Text>
           </TouchableOpacity>
         )}
@@ -3038,53 +3040,7 @@ function AlbumDetailScreen({ route, navigation }) {
     setTakingPhoto(false);
   };
 
-  const deleteAlbum = () => {
-    Alert.alert(
-      'Eliminar álbum',
-      '¿Estás seguro? Se eliminarán todas las fotos permanentemente y no se puede deshacer.',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Eliminar',
-          style: 'destructive',
-          onPress: async () => {
-            setDeleting(true);
-            try {
-              // 1. Eliminar archivos de Storage (carpetas por user_id dentro del album)
-              const { data: folders } = await supabase.storage
-                .from('alubum-photos')
-                .list(album.id);
-              if (folders && folders.length > 0) {
-                for (const folder of folders) {
-                  const { data: files } = await supabase.storage
-                    .from('alubum-photos')
-                    .list(album.id + '/' + folder.name);
-                  if (files && files.length > 0) {
-                    const paths = files.map(f => album.id + '/' + folder.name + '/' + f.name);
-                    await supabase.storage.from('alubum-photos').remove(paths);
-                  }
-                }
-              }
-              // 2. Eliminar registros de fotos
-              await supabase.from('photos').delete().eq('album_id', album.id);
-              // 3. Eliminar colaboradores
-              await supabase.from('album_collaborators').delete().eq('album_id', album.id);
-              // 4. Eliminar notificaciones del álbum
-              await supabase.from('notifications').delete().eq('data->>album_id', album.id);
-              // 5. Eliminar el álbum
-              const { error } = await supabase.from('albums').delete().eq('id', album.id);
-              if (error) throw error;
-              navigation.reset({ index: 0, routes: [{ name: 'Main' }] });
-            } catch (e) {
-              console.log('Error eliminando álbum:', e);
-              Alert.alert('Error', 'No se pudo eliminar el álbum. Intenta de nuevo.');
-              setDeleting(false);
-            }
-          },
-        },
-      ]
-    );
-  };
+  const deleteAlbum = () => confirmDeleteAlbum(album, navigation, setDeleting);
 
   React.useEffect(() => {
     loadPhotos();

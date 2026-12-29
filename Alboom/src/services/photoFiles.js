@@ -215,6 +215,58 @@ export const deleteOnePhoto = async (db, { photo, userId, ownerId }) => {
   return result;
 };
 
+// Todos los archivos de la carpeta de un álbum, o null si no se pudo leer completa.
+// Storage entrega la lista por páginas.
+async function albumFiles(db, albumId) {
+  const listAll = async (folder) => {
+    const names = [];
+    for (;;) {
+      const { data, error } = await run(db.storage.from(PHOTO_BUCKET).list(folder, { limit: 1000, offset: names.length }));
+      if (error || !data) return null;
+      names.push(...data.map((f) => f.name));
+      if (data.length < 1000) return names;
+    }
+  };
+  const people = await listAll(albumId);
+  if (!people) return null;
+  const paths = [];
+  for (const person of people) {
+    const files = await listAll(albumId + '/' + person);
+    if (!files) return null;
+    paths.push(...files.map((name) => albumId + '/' + person + '/' + name));
+  }
+  return paths;
+}
+
+// Elimina el álbum con las fotos de todos. La base solo deja eliminar un álbum sin fotos, y
+// Storage solo deja al dueño borrar archivos de otros si ninguna foto los usa y mientras el
+// álbum existe: por eso el orden es fotos, archivos, álbum. Si se corta a la mitad se puede
+// repetir. → true si el álbum ya no está
+export const deleteWholeAlbum = async (db, albumId) => {
+  const files = await albumFiles(db, albumId); // antes de tocar nada
+  if (!files) return false;
+  const photos = await run(db.from('photos').delete().eq('album_id', albumId));
+  if (photos.error) return false;
+
+  // Una foto que hoy está en otro álbum puede guardar aquí su archivo: ese se conserva
+  const others = await run(db.from('photos').select('storage_path').like('storage_path', albumId + '/%'));
+  if (others.error || !others.data) return false;
+  const inUse = new Set(others.data.map((p) => p.storage_path));
+  for (const group of chunks(files.filter((p) => !inUse.has(p)), 100)) {
+    const { error } = await run(db.storage.from(PHOTO_BUCKET).remove(group));
+    if (error) return false;
+  }
+
+  await run(db.from('album_collaborators').delete().eq('album_id', albumId));
+  const album = await run(db.from('albums').delete().eq('id', albumId).select('id'));
+  if (album.error || !album.data?.length) {
+    const now = await run(db.from('albums').select('id').eq('id', albumId));
+    if (now.error || !now.data || now.data.length) return false; // sigue ahí, o no se sabe
+  }
+  await run(db.from('notifications').delete().eq('data->>album_id', albumId));
+  return true;
+};
+
 const fotos = (n) => n + ' foto' + (n === 1 ? '' : 's');
 
 const onlyWho = (n, action) => (n === 1

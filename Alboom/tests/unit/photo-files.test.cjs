@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { loadModule } = require('../helpers/loadModule.cjs');
 
 const { canManagePhoto } = loadModule('src/utils/album.js');
-const { loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, moveMessage, notYours, deleteQuestion, deleteMessage, storagePathOf } = loadModule('src/services/photoFiles.js');
+const { loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, deleteWholeAlbum, moveMessage, notYours, deleteQuestion, deleteMessage, storagePathOf } = loadModule('src/services/photoFiles.js');
 
 // Base y archivos de mentira. `fail(op, info)` devuelve el error de ese paso, o
 // { lost: true } para "se hizo, pero la respuesta no llegó".
@@ -28,6 +28,7 @@ function fakeDb({ photos, albums = [{ id: 'A', cover_url: null }, { id: 'B', cov
       delete: () => { q.op = 'delete'; return api; },
       in: (k, list) => { q.where.push((r) => list.includes(r[k])); return api; },
       eq: (k, v) => { q.where.push((r) => r[k] === v); return api; },
+      like: (k, v) => { q.where.push((r) => String(r[k]).startsWith(v.replace('%', ''))); return api; },
       maybeSingle: () => { q.single = true; return api; },
       then: (ok, no) => Promise.resolve().then(exec).then(ok, no),
     };
@@ -41,6 +42,12 @@ function fakeDb({ photos, albums = [{ id: 'A', cover_url: null }, { id: 'B', cov
       assert.ok(!state.files.has(to), 'nunca pisa un archivo');
       state.files.add(to); state.log.push('copy');
       return err ? { data: null, error: { message: 'Network request failed' } } : { data: { path: to }, error: null };
+    },
+    list: async (folder, { limit, offset }) => {
+      const err = fail('list', { folder });
+      if (err) return { data: null, error: err };
+      const names = [...new Set([...state.files].filter((p) => p.startsWith(folder + '/')).map((p) => p.slice(folder.length + 1).split('/')[0]))];
+      return { data: names.slice(offset, offset + limit).map((name) => ({ name })), error: null };
     },
     remove: async (paths) => {
       const err = fail('remove', { paths });
@@ -338,4 +345,41 @@ test('mover: ofrece los álbumes propios y los compartidos donde se puede subir'
   for (const step of ['albums.select', 'album_collaborators.select']) {
     assert.equal(await loadMoveAlbums(make((op) => op === step && { message: 'sin red' }), { userId: 'yo', exceptId: 'A' }), null);
   }
+});
+
+const whole = (extra) => fakeDb({
+  photos: [...Array.from({ length: 1205 }, (_, i) => photo(i)), deAna('x'), photo('b', { album_id: 'B', storage_path: 'B/yo/b.jpg' })],
+  album_collaborators: [{ album_id: 'A', user_id: 'ana' }, { album_id: 'B', user_id: 'ana' }], ...extra,
+});
+
+test('álbum completo: se van las fotos de todos, todos sus archivos y el álbum, y nada de los otros', async () => {
+  const db = whole();
+  assert.equal(await deleteWholeAlbum(db, 'A'), true);
+  assert.equal([...db.state.files].join(), 'B/yo/b.jpg'); assert.equal(db.state.photos.length, 1);
+  assert.equal(db.state.albums.map((a) => a.id).join(), 'B'); assert.equal(db.state.album_collaborators.length, 1);
+  const order = ['photos.delete', 'remove', 'albums.delete'].map((s) => db.state.log.indexOf(s));
+  assert.ok(order[0] >= 0 && order[0] < order[1] && order[1] < order[2], 'fotos, archivos, álbum'); nothingBroken(db);
+});
+
+test('álbum completo: una foto movida que guarda aquí su archivo no lo pierde', async () => {
+  const db = fakeDb({ photos: [photo(1), photo(2, { album_id: 'B' })] });
+  assert.equal(await deleteWholeAlbum(db, 'A'), true);
+  assert.equal([...db.state.files].join(), 'A/yo/2.jpg'); nothingBroken(db);
+});
+
+test('álbum completo: si falla un paso lo dice, no rompe nada y se puede repetir', async () => {
+  for (const step of ['list', 'photos.delete', 'photos.select', 'remove', 'albums.delete']) {
+    let broken = true;
+    const db = whole({ fail: (op) => broken && op === step && { message: 'sin red' } });
+    assert.equal(await deleteWholeAlbum(db, 'A'), false, step); nothingBroken(db);
+    assert.equal(db.state.albums.length, 2, step + ': el álbum sigue ahí');
+    if (step === 'list' || step === 'photos.delete') assert.equal(db.state.photos.length, 1207, step + ': no se perdió nada');
+    broken = false;
+    assert.equal(await deleteWholeAlbum(db, 'A'), true, step + ': al repetir'); assert.equal(db.state.files.size, 1);
+  }
+});
+
+test('álbum completo: si se pierde la última respuesta, vale lo que quedó en la base', async () => {
+  const db = whole({ fail: (op) => op === 'albums.delete' && { lost: true } });
+  assert.equal(await deleteWholeAlbum(db, 'A'), true);
 });
