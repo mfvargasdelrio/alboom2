@@ -80,6 +80,7 @@ import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoU
 import { useUploadFacts } from './src/services/uploadStatus';
 import { uploadStatusLine, isUploadOff } from './src/utils/uploadStatus';
 import { groupPhotosByDay, rowLayouts, sortByTakenAt } from './src/utils/photoRows';
+import { PHOTO_BUCKET, storagePathOf, movePhotos, deletePhotos, moveMessage, deleteMessage } from './src/services/photoFiles';
 import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
@@ -102,22 +103,11 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 24 · barra de selección';
-const PHOTO_BUCKET = 'alubum-photos';
+const BUILD_TAG = 'build 25 · mover y eliminar';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
 // Cache de GPS por asset.id (leer EXIF es lento) -> el 2º escaneo es instantáneo.
 const _assetGpsCache = new Map(); // asset.id -> {latitude,longitude} | null
-
-// Acepta un storage_path crudo o una URL pública legacy y devuelve el path limpio.
-function storagePathOf(value) {
-  if (!value || typeof value !== 'string') return null;
-  const marker = '/' + PHOTO_BUCKET + '/';
-  const i = value.indexOf(marker);
-  if (i !== -1) return decodeURIComponent(value.slice(i + marker.length).split('?')[0]);
-  if (value.startsWith('http')) return null; // URL de otro bucket / desconocida
-  return value;
-}
 
 async function signOne(value) {
   const path = storagePathOf(value);
@@ -2410,7 +2400,7 @@ const PhotoCell = React.memo(function PhotoCell({
         width: cellSize, height: cellSize,
         backgroundColor: C.surface2, borderRadius: 10,
         overflow: 'hidden', alignItems: 'center', justifyContent: 'center',
-      }, isSelected && { borderWidth: 3, borderColor: C.brand }]}
+      }]}
       activeOpacity={0.85}
       onPress={() => onOpen(photo)}
       onLongPress={() => onLong(photo.id)}
@@ -2433,6 +2423,14 @@ const PhotoCell = React.memo(function PhotoCell({
             <Text style={{fontSize:14, color:'white'}}>▶</Text>
           </View>
         </View>
+      )}
+      {/* El borde va en una capa aparte. Si estuviera en la celda, que recorta su contenido
+          (overflow hidden), al quitarlo Android recortaría todo y quedaría en blanco. */}
+      {isSelected && (
+        <View pointerEvents="none" style={{
+          position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+          borderRadius: 10, borderWidth: 3, borderColor: C.brand,
+        }} />
       )}
       {/* Checkmark cuando está seleccionada */}
       {selectionMode && (
@@ -2783,6 +2781,7 @@ function AlbumDetailScreen({ route, navigation }) {
   const [moveAlbums, setMoveAlbums] = React.useState([]);
   const [loadingMoveAlbums, setLoadingMoveAlbums] = React.useState(false);
   const [batchMoving, setBatchMoving] = React.useState(false);
+  const [moveProgress, setMoveProgress] = React.useState('');
 
   const openMoveModal = async () => {
     setLoadingMoveAlbums(true);
@@ -2803,27 +2802,34 @@ function AlbumDetailScreen({ route, navigation }) {
     setLoadingMoveAlbums(false);
   };
 
+  // Una acción a la vez sobre la selección
+  const batchBusy = batchMoving || batchDeleting || batchDownloading;
+
   const batchMovePhotos = async (targetAlbum) => {
     if (selectedPhotos.size === 0) return;
-    if (!currentUserId) return;
+    if (!currentUserId || batchBusy) return;
     setBatchMoving(true);
-    const ids = [...selectedPhotos];
-    // .eq('uploaded_by', currentUserId) garantiza que solo el autor de cada foto
-    // puede moverla — la RLS es la última línea de defensa, pero este filtro
-    // evita que un colaborador mueva fotos ajenas incluso si RLS fallara.
-    const { error, count } = await supabase.from('photos')
-      .update({ album_id: targetAlbum.id })
-      .in('id', ids)
-      .eq('uploaded_by', currentUserId)
-      .select('id', { count: 'exact', head: true });
-    if (!error) {
-      setPhotos(prev => prev.filter(p => !selectedPhotos.has(p.id)));
-      setPhotoCount(prev => Math.max(0, prev - ids.length));
-    }
+    // Solo se mueven las que subió esta persona, aunque haya elegido otras
+    const result = await movePhotos(supabase, {
+      ids: [...selectedPhotos], userId: currentUserId, fromAlbumId: album.id, toAlbumId: targetAlbum.id,
+      onProgress: (done, total) => setMoveProgress(`${done} de ${total}`),
+    });
+    dropPhotos(result.movedIds);
     setBatchMoving(false);
+    setMoveProgress('');
     setShowMoveModal(false);
+    const message = moveMessage(result, album.name, targetAlbum.name);
+    Alert.alert(message.title, message.body);
+  };
+
+  // Saca de la pantalla solo las fotos que de verdad salieron del álbum. Si no salió ninguna,
+  // la selección se conserva para intentarlo de nuevo.
+  const dropPhotos = (ids) => {
+    if (!ids.length) return;
+    const gone = new Set(ids);
+    setPhotos(prev => prev.filter(p => !gone.has(p.id)));
+    setPhotoCount(prev => Math.max(0, prev - ids.length));
     exitSelectionMode();
-    Alert.alert('✅ Movidas', `${ids.length} foto${ids.length !== 1 ? 's' : ''} movida${ids.length !== 1 ? 's' : ''} a "${targetAlbum.name}".`);
   };
 
   // ── Selección múltiple: helpers ────────────────────────────────────────────
@@ -2861,20 +2867,11 @@ function AlbumDetailScreen({ route, navigation }) {
         { text: 'Cancelar', style: 'cancel' },
         { text: 'Eliminar', style: 'destructive', onPress: async () => {
           setBatchDeleting(true);
-          const ids = [...selectedPhotos];
-          // Eliminar filas de la tabla
-          await supabase.from('photos').delete().in('id', ids);
-          // Eliminar del storage (best-effort)
-          for (const id of ids) {
-            const photo = photos.find(p => p.id === id);
-            if (photo?.storage_path) {
-              supabase.storage.from('photos').remove([photo.storage_path]).catch(() => {});
-            }
-          }
-          setPhotos(prev => prev.filter(p => !selectedPhotos.has(p.id)));
-          setPhotoCount(prev => Math.max(0, prev - ids.length));
+          const result = await deletePhotos(supabase, { photos: photos.filter(p => selectedPhotos.has(p.id)), albumId: album.id });
+          dropPhotos(result.deletedIds);
           setBatchDeleting(false);
-          exitSelectionMode();
+          const message = deleteMessage(result);
+          if (message) Alert.alert(message.title, message.body);
         }},
       ]
     );
@@ -3704,15 +3701,15 @@ function AlbumDetailScreen({ route, navigation }) {
           {/* Fila inferior: acciones */}
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 14, paddingBottom: 12 }}>
             {canDownload && (
-              <TouchableOpacity onPress={batchDownloadPhotos} disabled={batchDownloading || selectedPhotos.size === 0} accessibilityLabel="Descargar fotos seleccionadas" style={{flex: 1, backgroundColor: C.brandLight, borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
+              <TouchableOpacity onPress={batchDownloadPhotos} disabled={batchBusy || selectedPhotos.size === 0} accessibilityLabel="Descargar fotos seleccionadas" style={{flex: 1, backgroundColor: C.brandLight, borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
                 <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.brand}}>{batchDownloading ? '⏳' : '⬇ Descargar'}</Text>
               </TouchableOpacity>
             )}
-            <TouchableOpacity onPress={openMoveModal} disabled={batchMoving || selectedPhotos.size === 0} accessibilityLabel="Mover fotos a otro álbum" style={{flex: 1, backgroundColor: C.surface2, borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
+            <TouchableOpacity onPress={openMoveModal} disabled={batchBusy || selectedPhotos.size === 0} accessibilityLabel="Mover fotos a otro álbum" style={{flex: 1, backgroundColor: C.surface2, borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
               <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>{batchMoving ? '⏳' : '📂 Mover'}</Text>
             </TouchableOpacity>
             {currentUserId === album.ownerId && (
-              <TouchableOpacity onPress={batchDeletePhotos} disabled={batchDeleting || selectedPhotos.size === 0} accessibilityLabel="Eliminar fotos seleccionadas" style={{flex: 1, backgroundColor: '#FDECEA', borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
+              <TouchableOpacity onPress={batchDeletePhotos} disabled={batchBusy || selectedPhotos.size === 0} accessibilityLabel="Eliminar fotos seleccionadas" style={{flex: 1, backgroundColor: '#FDECEA', borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
                 <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.error}}>{batchDeleting ? '⏳' : '🗑 Eliminar'}</Text>
               </TouchableOpacity>
             )}
@@ -3843,7 +3840,7 @@ function AlbumDetailScreen({ route, navigation }) {
           <View style={{backgroundColor:C.bg, borderTopLeftRadius:24, borderTopRightRadius:24, paddingTop:20, paddingBottom:40, maxHeight:'70%'}}>
             <View style={{flexDirection:'row', alignItems:'center', paddingHorizontal:20, marginBottom:16}}>
               <Text style={{flex:1, fontSize:17, fontFamily:F.semibold, color:C.text}}>
-                Mover {selectedPhotos.size} foto{selectedPhotos.size!==1?'s':''} a…
+                {batchMoving ? `Moviendo… ${moveProgress}` : `Mover ${selectedPhotos.size} foto${selectedPhotos.size !== 1 ? 's' : ''} a…`}
               </Text>
               <TouchableOpacity onPress={() => setShowMoveModal(false)} accessibilityLabel="Cerrar">
                 <Text style={{fontSize:18, color:C.textFaint}}>✕</Text>
