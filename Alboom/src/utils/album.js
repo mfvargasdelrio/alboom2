@@ -3,7 +3,7 @@
 //   'collab' → + subir fotos y borrar las propias
 //   'editor' → + editar zona/fechas y portada
 //   'owner'  → control total (resuelto aparte comparando con owner_id)
-// Una foto solo la elimina quien la subió: ni el dueño ni un editor eliminan las de otros.
+// Las fotos de otras personas solo las gestiona el dueño: ver canManagePhoto.
 // Normaliza valores históricos ('viewer' y 'editor' se usaban sin aplicarse).
 export const normalizeRole = (r) => {
   if (r === 'view' || r === 'viewer') return 'view';
@@ -12,6 +12,11 @@ export const normalizeRole = (r) => {
 };
 export const roleCanUpload = (role) => role === 'owner' || role === 'editor' || role === 'collab';
 export const roleIsEditor = (role) => role === 'owner' || role === 'editor';
+
+// Quién puede eliminar, mover (o editar, si algún día existe) una foto: quien creó el álbum,
+// todas; los demás, también los editores, solo las que subieron.
+export const canManagePhoto = (photo, userId, ownerId) =>
+  !!userId && (photo?.uploaded_by === userId || ownerId === userId);
 
 // Convierte una fila de Supabase al formato interno del app
 export const dbToAlbum = (row) => {

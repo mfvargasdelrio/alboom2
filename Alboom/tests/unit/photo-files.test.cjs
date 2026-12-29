@@ -2,11 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { loadModule } = require('../helpers/loadModule.cjs');
 
-const { loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, moveMessage, deleteQuestion, deleteMessage, storagePathOf } = loadModule('src/services/photoFiles.js');
+const { canManagePhoto } = loadModule('src/utils/album.js');
+const { loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, moveMessage, notYours, deleteQuestion, deleteMessage, storagePathOf } = loadModule('src/services/photoFiles.js');
 
 // Base y archivos de mentira. `fail(op, info)` devuelve el error de ese paso, o
 // { lost: true } para "se hizo, pero la respuesta no llegó".
-function fakeDb({ photos, albums = [{ id: 'A', cover_url: null }, { id: 'B', cover_url: null }], fail = () => null, denyFile = () => false, ...tables }) {
+function fakeDb({ photos, albums = [{ id: 'A', cover_url: null }, { id: 'B', cover_url: null }], sql = null, fail = () => null, denyFile = () => false, ...tables }) {
   const state = { photo_comments: [], notifications: [], album_collaborators: [], ...tables, photos, albums, files: new Set(photos.map((p) => p.storage_path)), log: [] };
   const query = (table) => {
     const q = { op: 'select', where: [] };
@@ -48,12 +49,25 @@ function fakeDb({ photos, albums = [{ id: 'A', cover_url: null }, { id: 'B', cov
       return { data: paths.filter((p) => !denyFile(p) && state.files.delete(p)).map((name) => ({ name })), error: null };
     },
   };
-  return { state, from: query, storage: { from: (b) => { assert.equal(b, 'alubum-photos'); return bucket; } } };
+  // sql: null = la propuesta no se ejecutó; si no, el usuario que llama
+  const rpc = async (name, a) => {
+    const err = fail(name, a);
+    if (err && !err.lost) return { data: null, error: err };
+    if (!sql) return { data: null, error: { code: 'PGRST202', message: 'Could not find the function' } };
+    const mayMove = state.albums.find((x) => x.id === a.p_from)?.owner_id === sql;
+    if (name === 'can_move_photos') return { data: mayMove, error: null };
+    assert.equal(name, 'move_photo');
+    if (!mayMove || !a.p_path.startsWith(`${a.p_to}/${sql}/`) || !state.files.has(a.p_path)) return { data: null, error: { code: '42501' } };
+    const row = state.photos.find((p) => p.id === a.p_photo && p.album_id === a.p_from);
+    if (row) Object.assign(row, { album_id: a.p_to, storage_path: a.p_path, public_url: null });
+    return err ? { data: null, error: { message: 'Network request failed' } } : { data: !!row, error: null };
+  };
+  return { state, rpc, from: query, storage: { from: (b) => { assert.equal(b, 'alubum-photos'); return bucket; } } };
 }
 
 const photo = (n, extra) => ({ id: 'p' + n, album_id: 'A', uploaded_by: 'yo', storage_path: `A/yo/${n}.jpg`, public_url: 'x', ...extra });
 const move = (db, ids, extra) => movePhotos(db, { ids, userId: 'yo', fromAlbumId: 'A', toAlbumId: 'B', ...extra });
-const remove = (db, ids, userId = 'yo') => deletePhotos(db, { photos: db.state.photos.filter((p) => ids.includes(p.id)), albumId: 'A', userId });
+const remove = (db, ids, userId = 'yo', ownerId = 'jefa') => deletePhotos(db, { photos: db.state.photos.filter((p) => ids.includes(p.id)), albumId: 'A', userId, ownerId });
 // Lo que nunca puede pasar: una foto o una portada que apunta a un archivo que no existe
 const nothingBroken = ({ state }) => {
   for (const p of state.photos) assert.ok(state.files.has(p.storage_path), p.id + ' quedó sin archivo');
@@ -89,7 +103,7 @@ test('mover: las de otra persona y las que ya no están se quedan, y se explica'
   assert.equal(r.movedIds.join(), 'p1'); assert.equal(r.failed.other, 1); assert.equal(r.failed.gone, 1);
   assert.equal(db.state.photos[1].album_id, 'A');
   const m = moveMessage(r, 'Casa', 'Playa');
-  assert.equal(m.title, 'Se movieron algunas'); assert.match(m.body, /1 foto movida a "Playa"/); assert.match(m.body, /1 foto de otra persona/);
+  assert.equal(m.title, 'Se movieron algunas'); assert.match(m.body, /1 foto movida a "Playa"/); assert.match(m.body, /1 foto de otra persona: solo puede moverla quien la subió o quien creó el álbum\./);
   nothingBroken(db);
 });
 
@@ -212,22 +226,75 @@ test('eliminar: en una selección mixta solo salen las propias, y se dice antes 
   const r = await remove(db, ['p1', 'p2', 'p3', 'p4']);
   assert.equal(r.deletedIds.join(), 'p1,p3'); assert.equal(r.other, 2); assert.equal(r.failed, 0);
   assert.equal([...db.state.files].join(), 'A/ana/2.jpg,A/ana/4.jpg');
-  const before = deleteQuestion(2, 2);
+  const before = deleteQuestion(2, 2); assert.match(before.body, /Solo puede eliminarlas quien las subió o quien creó el álbum\./);
   assert.equal(before.title, 'Eliminar 2 fotos'); assert.match(before.body, /2 fotos son de otras personas y no se eliminarán/);
   assert.match(deleteQuestion(1, 1).body, /1 foto es de otra persona y no se eliminará/);
   assert.equal(deleteQuestion(1, 0).body, 'Esta acción no se puede deshacer.');
   assert.match(deleteMessage(r).body, /2 fotos eliminadas\. 2 fotos de otras personas siguen en el álbum/); nothingBroken(db);
 });
 
-test('eliminar: el dueño del álbum no puede eliminar una foto ajena, ni sin usuario se elimina nada', async () => {
-  const db = fakeDb({ photos: [deAna(1)], albums: [{ id: 'A', owner_id: 'yo', cover_url: null }] });
+test('permiso: quien creó el álbum gestiona todas; los demás, solo las suyas', () => {
+  assert.ok(canManagePhoto(deAna(1), 'ana', 'jefa')); assert.ok(canManagePhoto(deAna(1), 'jefa', 'jefa'));
+  assert.ok(!canManagePhoto(deAna(1), 'yo', 'jefa'));
+  // Mientras no se sabe quién es la persona o el dueño, nada
+  assert.ok(!canManagePhoto(deAna(1), null, null)); assert.ok(!canManagePhoto({}, undefined, undefined)); assert.ok(!canManagePhoto(null, 'yo', null));
+});
+
+test('eliminar: quien creó el álbum elimina las de todos, en selección y en el visor', async () => {
+  const db = fakeDb({ photos: [deAna(1), photo(2), deAna(3)] });
+  const r = await remove(db, ['p1', 'p2'], 'yo', 'yo');
+  assert.equal(r.deletedIds.join(), 'p1,p2'); assert.equal(r.other, 0); assert.equal(deleteMessage(r), null);
+  const v = await deleteOnePhoto(db, { photo: db.state.photos[0], userId: 'yo', ownerId: 'yo' });
+  assert.equal(v.deletedIds.join(), 'p3'); assert.equal(db.state.files.size, 0); nothingBroken(db);
+});
+
+test('eliminar: editores y colaboradores no pueden con una ajena, ni en el visor', async () => {
+  const db = fakeDb({ photos: [deAna(1)] });
   for (const user of ['yo', null, undefined]) {
     const r = await remove(db, ['p1'], user);
     assert.equal(r.deletedIds.length, 0); assert.equal(r.other, 1);
     assert.equal(deleteMessage(r).title, 'No se eliminó la foto');
   }
-  assert.equal((await deleteOnePhoto(db, { photo: db.state.photos[0], userId: 'yo' })).deletedIds.length, 0);
+  assert.equal((await deleteOnePhoto(db, { photo: db.state.photos[0], userId: 'yo', ownerId: 'jefa' })).deletedIds.length, 0);
   assert.equal(db.state.log.length, 0, 'ni siquiera lo intenta'); nothingBroken(db);
+});
+
+const mine = () => [{ id: 'A', owner_id: 'yo', cover_url: null }, { id: 'B', cover_url: null }];
+
+test('mover: quien creó el álbum mueve las de todos, y siguen siendo de quien las subió', async () => {
+  const db = fakeDb({ photos: [deAna(1), photo(2)], albums: mine(), sql: 'yo' });
+  const r = await move(db, ['p1', 'p2'], { ownerId: 'yo' });
+  assert.equal(r.movedIds.length, 2); assert.equal(r.failed.other + r.failed.blocked, 0);
+  assert.equal(db.state.photos[0].uploaded_by, 'ana'); assert.match(db.state.photos[0].storage_path, /^B\/yo\//);
+  assert.equal(db.state.files.size, 2); nothingBroken(db);
+});
+
+test('mover: sin el permiso en la base no se copia nada ajeno, se avisa, y las propias sí se mueven', async () => {
+  const db = fakeDb({ photos: [deAna(1), photo(2)], albums: mine() });
+  const copied = []; const from = db.storage.from;
+  db.storage.from = (b) => ({ ...from(b), copy: (x, y) => { copied.push(x); return from(b).copy(x, y); } });
+  const r = await move(db, ['p1', 'p2'], { ownerId: 'yo' });
+  assert.equal(r.movedIds.join(), 'p2'); assert.equal(r.failed.blocked, 1); assert.equal(copied.join(), 'A/yo/2.jpg');
+  assert.match(moveMessage(r, 'Casa', 'Playa').body, /mover fotos que subieron los demás todavía no está activado/); nothingBroken(db);
+
+  const offline = fakeDb({ photos: [deAna(1)], albums: mine(), sql: 'yo', fail: (op) => op === 'can_move_photos' && { message: 'sin red' } });
+  assert.equal((await move(offline, ['p1'], { ownerId: 'yo' })).failed.error, 1); nothingBroken(offline);
+});
+
+test('mover: si falla el cambio de una ajena, vale lo mismo que con las propias', async () => {
+  const make = (err) => fakeDb({ photos: [deAna(1)], albums: mine(), sql: 'yo', fail: (op) => op === 'move_photo' && err });
+  const no = make(refusedBy('42501'));
+  assert.equal((await move(no, ['p1'], { ownerId: 'yo' })).failed.error, 1); assert.equal(no.state.files.size, 1); nothingBroken(no);
+  const landed = make({ lost: true });
+  assert.equal((await move(landed, ['p1'], { ownerId: 'yo' })).movedIds.length, 1); nothingBroken(landed);
+});
+
+test('mover: editores y colaboradores no mueven ajenas aunque el permiso exista', async () => {
+  const db = fakeDb({ photos: [deAna(1), photo(2), deAna(3)], sql: 'jefa' });
+  const r = await move(db, ['p1', 'p2', 'p3'], { ownerId: 'jefa' });
+  assert.equal(r.movedIds.join(), 'p2'); assert.equal(r.failed.other, 2); nothingBroken(db);
+  assert.equal(notYours(2, 'moverá', 'moverla'), '2 fotos son de otras personas y no se moverán. Solo puede moverlas quien las subió o quien creó el álbum.');
+  assert.equal(notYours(0, 'moverá', 'moverla'), '');
 });
 
 test('eliminar: la base también filtra por quien subió, aunque la pantalla se equivoque', async () => {

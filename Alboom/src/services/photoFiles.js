@@ -1,8 +1,8 @@
-// Mover y eliminar fotos: siempre las propias, nadie toca las de otra persona. Cada foto es una fila en `photos` y un archivo en
+// Mover y eliminar fotos, según canManagePhoto. Cada foto es una fila en `photos` y un archivo en
 // '{álbum}/{persona}/{archivo}'; las reglas de Storage dan acceso según esa carpeta.
 // Regla que manda en todo el archivo: ante la duda sobra un archivo, nunca falta.
 
-import { normalizeRole, roleCanUpload } from '../utils/album';
+import { canManagePhoto, normalizeRole, roleCanUpload } from '../utils/album';
 
 export const PHOTO_BUCKET = 'alubum-photos';
 
@@ -92,12 +92,15 @@ export const loadMoveAlbums = async (db, { userId, exceptId }) => {
   return [...byId.values()].sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
 };
 
-// Mueve las fotos de `userId`. Por foto: copiar el archivo, cambiar la fila y, solo si la
-// fila cambió, borrar el original.
-// → { movedIds, failed: { other, repeated, gone, error }, coverKept, filesLeft }
-export const movePhotos = async (db, { ids, userId, fromAlbumId, toAlbumId, onProgress }) => {
+// Mueve las fotos que `userId` puede gestionar (ownerId: dueño del álbum de origen). Por foto:
+// copiar el archivo, cambiar la fila y, solo si la fila cambió, borrar el original. La foto
+// sigue siendo de quien la subió.
+// Las de otra persona se cambian con la función move_photo de la base: si todavía no está
+// instalada, no se copia nada (failed.blocked).
+// → { movedIds, failed: { other, blocked, repeated, gone, error }, coverKept, filesLeft }
+export const movePhotos = async (db, { ids, userId, ownerId, fromAlbumId, toAlbumId, onProgress }) => {
   const movedIds = [];
-  const failed = { other: 0, repeated: 0, gone: 0, error: 0 };
+  const failed = { other: 0, blocked: 0, repeated: 0, gone: 0, error: 0 };
   const originals = [];
   let done = 0;
 
@@ -109,8 +112,16 @@ export const movePhotos = async (db, { ids, userId, fromAlbumId, toAlbumId, onPr
     failed.gone += group.length - data.length;
     rows.push(...data);
   }
-  const mine = rows.filter((r) => r.uploaded_by === userId);
+  let mine = rows.filter((r) => canManagePhoto(r, userId, ownerId));
   failed.other = rows.length - mine.length;
+  const foreign = mine.filter((r) => r.uploaded_by !== userId).length;
+  if (foreign) {
+    const allowed = await run(db.rpc('can_move_photos', { p_from: fromAlbumId, p_to: toAlbumId }));
+    if (allowed.data !== true) {
+      failed[allowed.error && !refused(allowed.error) ? 'error' : 'blocked'] += foreign;
+      mine = mine.filter((r) => r.uploaded_by === userId);
+    }
+  }
 
   const moveOne = async (row) => {
     const from = pathOf(row);
@@ -122,10 +133,11 @@ export const movePhotos = async (db, { ids, userId, fromAlbumId, toAlbumId, onPr
       await run(files.remove([to])); // por si la copia se hizo y se perdió la respuesta
       return 'error';
     }
-    const { data, error } = await run(db.from('photos')
-      .update({ album_id: toAlbumId, storage_path: to, public_url: null })
-      .eq('id', row.id).eq('uploaded_by', userId).eq('album_id', fromAlbumId).select('id'));
-    let moved = !error && data?.length > 0;
+    const { data, error } = await run(row.uploaded_by === userId
+      ? db.from('photos').update({ album_id: toAlbumId, storage_path: to, public_url: null })
+        .eq('id', row.id).eq('uploaded_by', userId).eq('album_id', fromAlbumId).select('id')
+      : db.rpc('move_photo', { p_photo: row.id, p_from: fromAlbumId, p_to: toAlbumId, p_path: to }));
+    let moved = !error && (data === true || data?.length > 0);
     if (error && !refused(error)) {
       const now = await run(db.from('photos').select('storage_path').eq('id', row.id).maybeSingle());
       moved = now.data?.storage_path === to;
@@ -152,18 +164,19 @@ export const movePhotos = async (db, { ids, userId, fromAlbumId, toAlbumId, onPr
   return { movedIds, failed, coverKept: covers, filesLeft: keep.size - covers + notRemoved };
 };
 
-// Elimina las fotos de `userId`; las de otras personas (other) no se tocan. Primero las filas y
-// después solo los archivos de las que de verdad se eliminaron.
+// Elimina las fotos que `userId` puede gestionar; las demás (other) no se tocan. Primero las
+// filas y después solo los archivos de las que de verdad se eliminaron.
 // → { deletedIds, failed, other, filesLeft }
-export const deletePhotos = async (db, { photos: chosen, albumId, userId }) => {
-  const photos = chosen.filter((p) => !!userId && p.uploaded_by === userId);
+export const deletePhotos = async (db, { photos: chosen, albumId, userId, ownerId }) => {
+  const photos = chosen.filter((p) => canManagePhoto(p, userId, ownerId));
   const deletedIds = [];
   const paths = [];
   const pathById = new Map(photos.map((p) => [p.id, pathOf(p)]));
 
   const deleteRows = async (ids) => {
-    const { data, error } = await run(db.from('photos').delete()
-      .in('id', ids).eq('album_id', albumId).eq('uploaded_by', userId).select('id, storage_path, public_url'));
+    let query = db.from('photos').delete().in('id', ids).eq('album_id', albumId);
+    if (userId !== ownerId) query = query.eq('uploaded_by', userId);
+    const { data, error } = await run(query.select('id, storage_path, public_url'));
     let gone = data || [];
     if (error && refused(error)) {
       if (ids.length === 1) return;
@@ -193,8 +206,8 @@ export const deletePhotos = async (db, { photos: chosen, albumId, userId }) => {
 };
 
 // Desde el visor: además limpia comentarios y avisos, pero solo si la foto se eliminó.
-export const deleteOnePhoto = async (db, { photo, userId }) => {
-  const result = await deletePhotos(db, { photos: [photo], albumId: photo.album_id, userId });
+export const deleteOnePhoto = async (db, { photo, userId, ownerId }) => {
+  const result = await deletePhotos(db, { photos: [photo], albumId: photo.album_id, userId, ownerId });
   if (result.deletedIds.length) {
     await run(db.from('photo_comments').delete().eq('photo_id', photo.id));
     await run(db.from('notifications').delete().eq('data->>photo_id', photo.id));
@@ -204,10 +217,22 @@ export const deleteOnePhoto = async (db, { photo, userId }) => {
 
 const fotos = (n) => n + ' foto' + (n === 1 ? '' : 's');
 
+const onlyWho = (n, action) => (n === 1
+  ? `puede ${action} quien la subió o quien creó el álbum.`
+  : `puede ${action}s quien las subió o quien creó el álbum.`);
+
+// Las que no se tocarán por ser de otra persona, para avisarlo antes de confirmar
+export function notYours(n, verb, action) {
+  if (!n) return '';
+  const which = n === 1 ? `1 foto es de otra persona y no se ${verb}.` : `${n} fotos son de otras personas y no se ${verb}n.`;
+  return `${which} Solo ${onlyWho(n, action)}`;
+}
+
 export function moveMessage({ movedIds, failed, coverKept, filesLeft }, from, to) {
   const n = movedIds.length;
   const why = [
-    failed.other && `${fotos(failed.other)} de otra persona: solo quien la subió puede moverla.`,
+    failed.other && `${fotos(failed.other)} de ${failed.other === 1 ? 'otra persona' : 'otras personas'}: solo ${onlyWho(failed.other, 'moverla')}`,
+    failed.blocked && `${fotos(failed.blocked)} de ${failed.blocked === 1 ? 'otra persona' : 'otras personas'}: mover fotos que subieron los demás todavía no está activado.`,
     failed.repeated && `${fotos(failed.repeated)} que ya estaba${failed.repeated === 1 ? '' : 'n'} en "${to}".`,
     failed.gone && `${fotos(failed.gone)} que ya no estaba${failed.gone === 1 ? '' : 'n'} en este álbum.`,
     failed.error && `${fotos(failed.error)} por un problema al moverla${failed.error === 1 ? '' : 's'}. Revisa tu conexión e intenta de nuevo.`,
@@ -224,10 +249,9 @@ export function moveMessage({ movedIds, failed, coverKept, filesLeft }, from, to
 
 // Lo que se confirma antes de eliminar
 export function deleteQuestion(own, other) {
-  const skipped = other === 1 ? '1 foto es de otra persona y no se eliminará.' : `${other} fotos son de otras personas y no se eliminarán.`;
   return {
     title: `Eliminar ${fotos(own)}`,
-    body: (other ? skipped + ' Solo quien subió una foto puede eliminarla.\n\n' : '') + 'Esta acción no se puede deshacer.',
+    body: (other ? notYours(other, 'eliminará', 'eliminarla') + '\n\n' : '') + 'Esta acción no se puede deshacer.',
   };
 }
 

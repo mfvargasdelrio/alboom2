@@ -59,7 +59,7 @@ import { albumHasZone, isInZone } from './src/utils/geo';
 import { albumDates, isAlbumFinished, splitHomeAlbums } from './src/utils/homeAlbums';
 import { syncAlbumEndNotices, clearAlbumEndNotices } from './src/services/albumEndNotices';
 import { useInvite } from './src/services/invites';
-import { dbToAlbum, normalizeRole, roleCanUpload, roleIsEditor } from './src/utils/album';
+import { canManagePhoto, dbToAlbum, normalizeRole, roleCanUpload, roleIsEditor } from './src/utils/album';
 import { getAssetKey } from './src/utils/autoUploadDecision';
 import { WHEN_OPTIONS, defaultsFor, rangeFor, stepRadius } from './src/utils/albumDefaults';
 import { classifyMedia } from './src/utils/cameraMedia';
@@ -80,7 +80,7 @@ import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoU
 import { useUploadFacts } from './src/services/uploadStatus';
 import { uploadStatusLine, isUploadOff } from './src/utils/uploadStatus';
 import { groupPhotosByDay, rowLayouts, sortByTakenAt } from './src/utils/photoRows';
-import { PHOTO_BUCKET, storagePathOf, loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, moveMessage, deleteQuestion, deleteMessage } from './src/services/photoFiles';
+import { PHOTO_BUCKET, storagePathOf, loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, moveMessage, notYours, deleteQuestion, deleteMessage } from './src/services/photoFiles';
 import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
@@ -103,7 +103,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 26 · cada quien elimina las suyas';
+const BUILD_TAG = 'build 27 · permisos de fotos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
 // Cache de GPS por asset.id (leer EXIF es lento) -> el 2º escaneo es instantáneo.
@@ -2798,9 +2798,9 @@ function AlbumDetailScreen({ route, navigation }) {
     if (selectedPhotos.size === 0) return;
     if (!currentUserId || batchBusy) return;
     setBatchMoving(true);
-    // Solo se mueven las que subió esta persona, aunque haya elegido otras
+    // Solo se mueven las que esta persona puede gestionar, aunque haya elegido otras
     const result = await movePhotos(supabase, {
-      ids: [...selectedPhotos], userId: currentUserId, fromAlbumId: album.id, toAlbumId: targetAlbum.id,
+      ids: [...selectedPhotos], userId: currentUserId, ownerId: album.ownerId, fromAlbumId: album.id, toAlbumId: targetAlbum.id,
       onProgress: (done, total) => setMoveProgress(`${done} de ${total}`),
     });
     dropPhotos(result.movedIds);
@@ -2853,15 +2853,15 @@ function AlbumDetailScreen({ route, navigation }) {
     return () => back.remove();
   }, [selectionMode])); // eslint-disable-line
 
-  // Cada persona elimina solo las fotos que subió, también el dueño del álbum
-  const ownSelected = React.useMemo(
-    () => photos.filter(p => selectedPhotos.has(p.id) && !!currentUserId && p.uploaded_by === currentUserId).length,
-    [photos, selectedPhotos, currentUserId]
+  // De las seleccionadas, cuántas puede mover o eliminar esta persona
+  const manageable = React.useMemo(
+    () => photos.filter(p => selectedPhotos.has(p.id) && canManagePhoto(p, currentUserId, album.ownerId)).length,
+    [photos, selectedPhotos, currentUserId, album.ownerId]
   );
 
   const batchDeletePhotos = async () => {
-    if (!ownSelected) return;
-    const question = deleteQuestion(ownSelected, selectedPhotos.size - ownSelected);
+    if (!manageable) return;
+    const question = deleteQuestion(manageable, selectedPhotos.size - manageable);
     Alert.alert(
       question.title,
       question.body,
@@ -2869,7 +2869,7 @@ function AlbumDetailScreen({ route, navigation }) {
         { text: 'Cancelar', style: 'cancel' },
         { text: 'Eliminar', style: 'destructive', onPress: async () => {
           setBatchDeleting(true);
-          const result = await deletePhotos(supabase, { photos: photos.filter(p => selectedPhotos.has(p.id)), albumId: album.id, userId: currentUserId });
+          const result = await deletePhotos(supabase, { photos: photos.filter(p => selectedPhotos.has(p.id)), albumId: album.id, userId: currentUserId, ownerId: album.ownerId });
           dropPhotos(result.deletedIds);
           setBatchDeleting(false);
           const message = deleteMessage(result);
@@ -3709,13 +3709,20 @@ function AlbumDetailScreen({ route, navigation }) {
                 <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.brand}}>{batchDownloading ? '⏳' : '⬇ Descargar'}</Text>
               </TouchableOpacity>
             )}
-            <TouchableOpacity onPress={openMoveModal} disabled={batchBusy || selectedPhotos.size === 0} accessibilityLabel="Mover fotos a otro álbum" style={{flex: 1, backgroundColor: C.surface2, borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
-              <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>{batchMoving ? '⏳' : '📂 Mover'}</Text>
-            </TouchableOpacity>
-            {ownSelected > 0 && (
+            {manageable > 0 ? (<>
+              <TouchableOpacity onPress={openMoveModal} disabled={batchBusy} accessibilityLabel="Mover fotos a otro álbum" style={{flex: 1, backgroundColor: C.surface2, borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
+                <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>{batchMoving ? '⏳' : '📂 Mover'}</Text>
+              </TouchableOpacity>
               <TouchableOpacity onPress={batchDeletePhotos} disabled={batchBusy} accessibilityLabel="Eliminar fotos seleccionadas" style={{flex: 1, backgroundColor: '#FDECEA', borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
                 <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.error}}>{batchDeleting ? '⏳' : '🗑 Eliminar'}</Text>
               </TouchableOpacity>
+            </>) : (
+              // Nunca una barra vacía: se explica por qué no hay más opciones
+              <View style={{flex: 2, height: SELECTION_BAR_ACTION_H, justifyContent: 'center'}}>
+                <Text style={{fontSize: 12, lineHeight: 16, fontFamily: F.regular, color: C.textSoft}}>
+                  {selectedPhotos.size ? 'Solo puedes mover o eliminar las fotos que subiste tú.' : 'Toca las fotos que quieras elegir.'}
+                </Text>
+              </View>
             )}
           </View>
         </View>
@@ -3844,12 +3851,17 @@ function AlbumDetailScreen({ route, navigation }) {
           <View style={{backgroundColor:C.bg, borderTopLeftRadius:24, borderTopRightRadius:24, paddingTop:20, paddingBottom:40, maxHeight:'70%'}}>
             <View style={{flexDirection:'row', alignItems:'center', paddingHorizontal:20, marginBottom:16}}>
               <Text style={{flex:1, fontSize:17, fontFamily:F.semibold, color:C.text}}>
-                {batchMoving ? `Moviendo… ${moveProgress}` : `Mover ${selectedPhotos.size} foto${selectedPhotos.size !== 1 ? 's' : ''} a…`}
+                {batchMoving ? `Moviendo… ${moveProgress}` : `Mover ${manageable} foto${manageable !== 1 ? 's' : ''} a…`}
               </Text>
               <TouchableOpacity onPress={() => setShowMoveModal(false)} accessibilityLabel="Cerrar">
                 <Text style={{fontSize:18, color:C.textFaint}}>✕</Text>
               </TouchableOpacity>
             </View>
+            {manageable < selectedPhotos.size && (
+              <Text style={{fontSize:13, lineHeight:19, color:C.textSoft, fontFamily:F.regular, paddingHorizontal:20, marginBottom:12}}>
+                {notYours(selectedPhotos.size - manageable, 'moverá', 'moverla')}
+              </Text>
+            )}
             {loadingMoveAlbums ? (
               <View style={{padding:24, alignItems:'center'}}>
                 <Text style={{color:C.textFaint, fontFamily:F.regular}}>Cargando álbumes…</Text>
@@ -6093,7 +6105,7 @@ function HelpScreen({ navigation }) {
     },
     {
       q: '¿Puedo eliminar fotos?',
-      a: 'Sí. Abre la foto, toca ⋯ arriba y luego "Eliminar". Solo puedes eliminar las fotos que subiste tú: nadie más puede eliminarlas, ni siquiera el anfitrión del álbum. Si el anfitrión elimina el álbum completo, se eliminan todas.',
+      a: 'Sí. Abre la foto, toca ⋯ arriba y luego "Eliminar". Puedes eliminar las fotos que subiste tú. Quien creó el álbum puede eliminar las de todos.',
     },
     {
       q: '¿Qué pasa si desactivo la subida automática?',
@@ -6612,8 +6624,7 @@ function PhotoDetailScreen({ route, navigation }) {
     setSendingComment(false);
   };
 
-  // Solo quien subió la foto puede eliminarla: ni el dueño ni un editor eliminan las de otros.
-  const canDelete = !!currentUserId && currentUserId === currentPhoto?.uploaded_by;
+  const canDelete = canManagePhoto(currentPhoto, currentUserId, albumOwnerId);
 
   // Portada: solo owner/editor.
   const canSetCover = roleIsEditor(myRole) && !!currentPhoto?.public_url;
@@ -6645,7 +6656,7 @@ function PhotoDetailScreen({ route, navigation }) {
           style: 'destructive',
           onPress: async () => {
             setDeleting(true);
-            const result = await deleteOnePhoto(supabase, { photo: currentPhoto, userId: currentUserId });
+            const result = await deleteOnePhoto(supabase, { photo: currentPhoto, userId: currentUserId, ownerId: albumOwnerId });
             setDeleting(false);
             const message = deleteMessage(result);
             if (message) Alert.alert(message.title, message.body);
