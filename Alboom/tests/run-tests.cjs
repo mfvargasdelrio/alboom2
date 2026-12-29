@@ -13,3 +13,4 @@ require('./unit/album-end.test.cjs');
 require('./unit/photo-rows.test.cjs');
 require('./unit/photo-files.test.cjs');
 require('./unit/share-photo.test.cjs');
+require('./unit/slideshow.test.cjs');

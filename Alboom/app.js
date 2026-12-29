@@ -82,6 +82,7 @@ import { uploadStatusLine, isUploadOff } from './src/utils/uploadStatus';
 import { groupPhotosByDay, rowLayouts, sortByTakenAt } from './src/utils/photoRows';
 import { PHOTO_BUCKET, storagePathOf, loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, deleteWholeAlbum, moveMessage, notYours, deleteQuestion, deleteMessage } from './src/services/photoFiles';
 import { sharesFile, sharePhotoFile } from './src/services/sharePhoto';
+import { slidesOf } from './src/utils/slideshow';
 import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
@@ -104,7 +105,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 28 · eliminar álbum';
+const BUILD_TAG = 'build 29 · compartir y slideshow';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
 // Cache de GPS por asset.id (leer EXIF es lento) -> el 2º escaneo es instantáneo.
@@ -2278,36 +2279,61 @@ function HomeScreen({ navigation }) {
 }
 
 // ─── Slideshow Modal ──────────────────────────────────────────────────────────
-function SlideshowModal({ photos, visible, onClose, initialIndex = 0 }) {
-  const C = useC();
-  const styles = useStyles();
-  const [idx, setIdx] = React.useState(initialIndex);
+// Se monta al abrir y se desmonta al cerrar: cada vez empieza desde la primera foto
+function SlideshowModal({ photos, visible, onClose }) {
+  return visible ? <Slideshow photos={photos} onClose={onClose} /> : null;
+}
+
+function Slideshow({ photos, onClose }) {
+  const [idx, setIdx] = React.useState(0);
   const [paused, setPaused] = React.useState(false);
-  const { width, height } = require('react-native').Dimensions.get('window');
+  const [failed, setFailed] = React.useState([]); // las que no cargaron se saltan
+  const [shown, setShown] = React.useState(null); // { id, uri }: la anterior sigue en pantalla hasta que llega la nueva
+  const [loadedId, setLoadedId] = React.useState(null);
+  const { width, height } = Dimensions.get('window');
   const INTERVAL = 3500;
+  const LOAD_LIMIT = 12000; // una foto que no termina de cargar tampoco detiene el slideshow
+
+  const slides = React.useMemo(() => slidesOf(photos, failed), [photos, failed]);
+  const current = slides.length ? idx % slides.length : 0;
+  const photo = slides[current];
+  const loaded = !!photo && loadedId === photo.id;
+  const move = (step) => setIdx((current + step + slides.length) % slides.length);
+  const skip = (id) => { setIdx(current); setFailed((prev) => [...prev, id]); };
 
   React.useEffect(() => {
-    if (visible) { setIdx(initialIndex); setPaused(false); }
-  }, [visible]);
+    if (photo) return;
+    onClose();
+    Alert.alert('Slideshow', failed.length ? 'No se pudieron cargar las fotos. Revisa tu conexión e intenta de nuevo.' : 'No hay fotos para mostrar.');
+  }, [!photo]); // eslint-disable-line
 
   React.useEffect(() => {
-    if (paused || !visible || photos.length <= 1) return;
-    const timer = setTimeout(() => setIdx(i => (i + 1) % photos.length), INTERVAL);
+    if (!photo) return;
+    let alive = true;
+    signOne(photo.storage_path || photo.public_url).then((uri) => {
+      if (!alive) return;
+      if (uri) setShown({ id: photo.id, uri });
+      else skip(photo.id);
+    });
+    return () => { alive = false; };
+  }, [photo?.id]); // eslint-disable-line
+
+  React.useEffect(() => {
+    if (paused || slides.length <= 1) return;
+    const timer = setTimeout(() => move(1), loaded ? INTERVAL : LOAD_LIMIT);
     return () => clearTimeout(timer);
-  }, [idx, paused, visible]);
+  }, [photo?.id, paused, loaded, slides.length]); // eslint-disable-line
 
-  if (!visible || photos.length === 0) return null;
-
-  const photo = photos[idx];
-  const dots = photos.length <= 30 ? photos : photos.slice(0, 30);
+  if (!photo) return null;
+  const dots = slides.slice(0, 30);
 
   return (
-    <Modal visible={visible} animationType="fade" statusBarTranslucent onRequestClose={onClose}>
+    <Modal visible animationType="fade" statusBarTranslucent onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: '#000' }}>
         {/* Barra superior */}
         <View style={{ position: 'absolute', top: 52, left: 0, right: 0, zIndex: 10, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 20 }}>
           <Text style={{ color: 'rgba(255,255,255,0.8)', fontSize: 14, fontFamily: F.medium, flex: 1 }}>
-            {idx + 1} / {photos.length}
+            {current + 1} / {slides.length}
           </Text>
           <TouchableOpacity onPress={onClose}
             style={{ backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 20, paddingHorizontal: 14, paddingVertical: 6 }}>
@@ -2318,14 +2344,18 @@ function SlideshowModal({ photos, visible, onClose, initialIndex = 0 }) {
         {/* Barra de progreso */}
         <View style={{ position: 'absolute', top: 44, left: 0, right: 0, zIndex: 10, flexDirection: 'row', gap: 3, paddingHorizontal: 20 }}>
           {dots.map((_, i) => (
-            <View key={i} style={{ flex: 1, height: 2.5, borderRadius: 2, backgroundColor: i < idx ? 'white' : i === idx ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.3)' }} />
+            <View key={i} style={{ flex: 1, height: 2.5, borderRadius: 2, backgroundColor: i < current ? 'white' : i === current ? 'rgba(255,255,255,0.9)' : 'rgba(255,255,255,0.3)' }} />
           ))}
         </View>
 
         {/* Foto */}
         <TouchableOpacity activeOpacity={1} onPress={() => setPaused(p => !p)}
           style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-          <Image source={{ uri: photo?.public_url }} style={{ width, height }} resizeMode="contain" />
+          {shown && (
+            <ExpoImage source={{ uri: shown.uri }} style={{ width, height }} contentFit="contain" cachePolicy="memory-disk"
+              onLoad={() => setLoadedId(shown.id)} onError={() => skip(shown.id)} />
+          )}
+          {!loaded && <ActivityIndicator color="white" style={{ position: 'absolute' }} />}
         </TouchableOpacity>
 
         {/* Controles inferiores */}
@@ -2337,7 +2367,7 @@ function SlideshowModal({ photos, visible, onClose, initialIndex = 0 }) {
           )}
           <View style={{ flexDirection: 'row', gap: 16 }}>
             <TouchableOpacity
-              onPress={() => setIdx(i => (i - 1 + photos.length) % photos.length)}
+              onPress={() => move(-1)}
               style={{ backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 22, paddingHorizontal: 20, paddingVertical: 10 }}>
               <Text style={{ color: 'white', fontSize: 16 }}>‹ Anterior</Text>
             </TouchableOpacity>
@@ -2347,7 +2377,7 @@ function SlideshowModal({ photos, visible, onClose, initialIndex = 0 }) {
               <Text style={{ color: 'white', fontSize: 16 }}>{paused ? '▶ Play' : '⏸ Pausa'}</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              onPress={() => setIdx(i => (i + 1) % photos.length)}
+              onPress={() => move(1)}
               style={{ backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 22, paddingHorizontal: 20, paddingVertical: 10 }}>
               <Text style={{ color: 'white', fontSize: 16 }}>Siguiente ›</Text>
             </TouchableOpacity>
