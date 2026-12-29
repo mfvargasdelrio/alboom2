@@ -20,9 +20,38 @@ export const PRESETS = [
 
 // Igual que COMPRESS_PRESETS en src/services/imageCompression.js
 export const QUALITY = {
-  alta: { quality: 0.85, maxWidth: 1920 },
-  media: { quality: 0.72, maxWidth: 1280 },
-  baja: { quality: 0.5, maxWidth: 800 },
+  alta: { compress: 0.85, maxSide: 4000, minBytes: 2000000, maxBytes: 3000000 },
+  media: { compress: 0.80, maxSide: 2560, minBytes: 600000, maxBytes: 1000000 },
+  baja: { compress: 0.50, maxSide: 1067 },
+};
+const LOWEST = 0.5, HIGHEST = 0.95, MAX_TRIES = 5;
+
+// Las más chicas ya perdieron calidad antes (WhatsApp, redes): subirles el peso no la recupera
+export const isCameraSize = (longest) => longest >= 2400;
+
+// Una foto negra o de un solo color casi no pesa. Guardarla en grande no aporta nada, y
+// chica la sigue reconociendo looksBlank (slideshow).
+export const isFlat = (bytes, width, height) => bytes < width * height * 0.01;
+
+// Busca la compresión que deja la foto dentro del peso. encode(q) devuelve { size, ... }.
+// canRaise: si se puede subir la calidad cuando pesa menos de lo buscado.
+export const fitWeight = async (encode, { compress, minBytes, maxBytes }, canRaise, first) => {
+  let low = LOWEST, high = HIGHEST, quality = compress, triedHigh = false, best = null;
+  for (let i = 0; i < MAX_TRIES; i++) {
+    const result = i === 0 && first ? first : await encode(quality);
+    if (maxBytes && result.size > maxBytes) {
+      if (!best) best = result;                                         // por si ninguna cabe
+      else if (best.size > maxBytes && result.size < best.size) best = result;
+      if (quality <= LOWEST) break;
+      high = quality; triedHigh = true;
+    } else {
+      if (!best || best.size > maxBytes || result.size > best.size) best = result;
+      if (!minBytes || result.size >= minBytes || !canRaise || quality >= HIGHEST) break;
+      low = quality;
+    }
+    quality = !triedHigh ? HIGHEST : i === MAX_TRIES - 2 && best.size > maxBytes ? LOWEST : (low + high) / 2;
+  }
+  return best;
 };
 
 // ── Álbumes y permisos ──────────────────────────────────────────────────────

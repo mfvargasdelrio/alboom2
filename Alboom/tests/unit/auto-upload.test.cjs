@@ -169,7 +169,7 @@ function phone({ assets, optins = [{ album_id: 'album1', enabled_at: '2026-12-01
     },
     'expo-notifications': { scheduleNotificationAsync: async (n) => { log.notices.push(n.content.body); }, cancelScheduledNotificationAsync: async (id) => { log.removed.push(id); } },
     'expo-file-system/legacy': { getInfoAsync: async (uri) => ({ size: /grande/.test(uri) ? 200 * 1024 * 1024 : 1000 }) },
-    './imageCompression': { compressImage: async (uri, width, quality) => { log.quality = quality; return uri; } },
+    './imageCompression': { compressedBuffer: async (uri, quality) => { log.quality = quality; return new ArrayBuffer(50); } },
     './pushNotifications': { sendPushBatch: async (m) => { log.push = m; } },
     fetch: async () => ({ arrayBuffer: async () => new ArrayBuffer(50) }),
   };

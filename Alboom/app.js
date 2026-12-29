@@ -3,7 +3,6 @@ import { supabase } from './supabase';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import * as MediaLibrary from 'expo-media-library';
-import * as ImageManipulator from 'expo-image-manipulator';
 import * as Notifications from 'expo-notifications';
 import * as TaskManager from 'expo-task-manager';
 // expo-background-fetch desactivado temporalmente
@@ -51,7 +50,6 @@ import { GoogleIcon, OnbCamera, OnbZone, OnbPeople, OnbPlans } from './src/scree
 import { PinIcon, PinCheckIcon, CameraIcon, EditIcon, RefreshIcon, SearchIcon, TrashIcon, CheckIcon, UploadIcon } from './src/screens/AutoUpload/AutoUploadIcons';
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
 import { Video, ResizeMode } from 'expo-av';
-import * as FileSystem from 'expo-file-system/legacy'; // el módulo nuevo desactivó downloadAsync
 import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
 import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtDay, fmtRelative, formatBytes, formatRadiusKm, albumCountLine, albumPeopleIds } from './src/utils/format';
@@ -65,7 +63,8 @@ import { WHEN_OPTIONS, defaultsFor, rangeFor, stepRadius } from './src/utils/alb
 import { classifyMedia } from './src/utils/cameraMedia';
 import { albumDateStart, albumDateEnd, passesDateFilter as assetPassesDateFilter } from './src/utils/dateFilters';
 import { sanitizeText, isValidUUID, validateImageBuffer, validateDeepLinkId } from './src/utils/security';
-import { compressImage } from './src/services/imageCompression';
+import { compressedBuffer } from './src/services/imageCompression';
+import { saveToDeviceGallery } from './src/services/saveToGallery';
 import {
   setupPushNotificationHandler,
   registerForPushNotifications,
@@ -105,7 +104,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 29 · compartir y slideshow';
+const BUILD_TAG = 'build 30 · fotos para imprimir';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
 // Cache de GPS por asset.id (leer EXIF es lento) -> el 2º escaneo es instantáneo.
@@ -160,15 +159,15 @@ async function signMany(values) {
 // Para grillas/timeline: bajar ~600px (decenas de KB) en vez de la foto completa
 // (cientos de KB) reduce drásticamente descarga y decodificación → scroll fluido.
 const THUMB_WIDTH = 600;
-async function signThumb(value, width = THUMB_WIDTH) {
+async function signThumb(value, width = THUMB_WIDTH, resize = 'cover') {
   const path = storagePathOf(value);
   if (!path) return null;
-  const key = path + '|w' + width;
+  const key = path + '|w' + width + (resize === 'cover' ? '' : resize);
   const now = Date.now();
   const hit = _signedUrlCache.get(key);
   if (hit && hit.exp > now + 60000) return hit.url;
   const { data, error } = await supabase.storage.from(PHOTO_BUCKET)
-    .createSignedUrl(path, SIGNED_URL_TTL, { transform: { width, height: width, resize: 'cover' } });
+    .createSignedUrl(path, SIGNED_URL_TTL, { transform: { width, height: width, resize } });
   if (error || !data?.signedUrl) return null;
   _signedUrlCache.set(key, { url: data.signedUrl, exp: now + SIGNED_URL_TTL * 1000 });
   return data.signedUrl;
@@ -432,19 +431,6 @@ const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
 const HomeStackNav = createNativeStackNavigator();
 const ProfileStackNav = createNativeStackNavigator();
-
-// Guarda en la galería un video del álbum. photo.public_url ya es la URL firmada.
-const saveVideoToGallery = async (photo) => {
-  const ext = photo.public_url.split('?')[0].split('.').pop() || 'mp4';
-  const file = FileSystem.cacheDirectory + 'alboom_' + photo.id + '.' + ext;
-  try {
-    const { status } = await FileSystem.downloadAsync(photo.public_url, file);
-    if (status !== 200) throw new Error('No se pudo descargar el video (' + status + ')');
-    await MediaLibrary.saveToLibraryAsync(file);
-  } finally {
-    FileSystem.deleteAsync(file, { idempotent: true }).catch(() => {});
-  }
-};
 
 // ─── Memoria local de fotos subidas y descartadas ─────────────────────────────
 const DISMISSED_PHOTOS_KEY    = 'alboom_dismissed_photos'; // IDs de fotos que el usuario descartó
@@ -732,9 +718,9 @@ function EditAlbumScreen({ route, navigation }) {
         <Text style={[styles.editFieldLabel, {marginTop: 28}]}>CALIDAD DE SUBIDA</Text>
         <View style={styles.editTabs}>
           {[
-            {id: 'alta', label: 'Alta', desc: '1920px · 85%'},
-            {id: 'media', label: 'Media', desc: '1280px · 72%'},
-            {id: 'baja', label: 'Baja', desc: '800px · 50%'},
+            {id: 'alta', label: 'Alta', desc: '2 a 3 MB'},
+            {id: 'media', label: 'Media', desc: '0,6 a 1 MB'},
+            {id: 'baja', label: 'Baja', desc: 'Liviana'},
           ].map(q => (
             <TouchableOpacity
               key={q.id}
@@ -2300,6 +2286,15 @@ function Slideshow({ photos, onClose }) {
   const loaded = !!photo && loadedId === photo.id;
   const move = (step) => setIdx((current + step + slides.length) % slides.length);
   const skip = (id) => { setIdx(current); setFailed((prev) => [...prev, id]); };
+  // Si la versión mediana no carga, se intenta con la foto completa antes de saltarla
+  const wantedId = React.useRef(null);
+  wantedId.current = photo?.id;
+  const showFull = async (p) => {
+    const uri = await signOne(p.storage_path || p.public_url);
+    if (wantedId.current !== p.id) return;
+    if (uri) setShown({ id: p.id, uri, full: true });
+    else skip(p.id);
+  };
 
   React.useEffect(() => {
     if (photo) return;
@@ -2310,10 +2305,10 @@ function Slideshow({ photos, onClose }) {
   React.useEffect(() => {
     if (!photo) return;
     let alive = true;
-    signOne(photo.storage_path || photo.public_url).then((uri) => {
+    signThumb(photo.storage_path || photo.public_url, 1920, 'contain').then((uri) => {
       if (!alive) return;
       if (uri) setShown({ id: photo.id, uri });
-      else skip(photo.id);
+      else showFull(photo);
     });
     return () => { alive = false; };
   }, [photo?.id]); // eslint-disable-line
@@ -2353,7 +2348,7 @@ function Slideshow({ photos, onClose }) {
           style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
           {shown && (
             <ExpoImage source={{ uri: shown.uri }} style={{ width, height }} contentFit="contain" cachePolicy="memory-disk"
-              onLoad={() => setLoadedId(shown.id)} onError={() => skip(shown.id)} />
+              onLoad={() => setLoadedId(shown.id)} onError={() => (shown.full || shown.id !== photo.id ? skip(shown.id) : showFull(photo))} />
           )}
           {!loaded && <ActivityIndicator color="white" style={{ position: 'absolute' }} />}
         </TouchableOpacity>
@@ -2926,18 +2921,8 @@ function AlbumDetailScreen({ route, navigation }) {
       const photo = photos.find(p => p.id === id);
       if (!photo?.public_url) continue;
       try {
-        if (isVideoFile(photo.public_url)) {
-          await saveVideoToGallery(photo);
-          saved++;
-        } else {
-          // Imágenes: ImageManipulator maneja redirects CDN correctamente
-          // (mismo patrón que saveToGallery en PhotoDetailScreen, que funciona)
-          const result = await ImageManipulator.manipulateAsync(
-            photo.public_url, [], { format: ImageManipulator.SaveFormat.JPEG }
-          );
-          await MediaLibrary.saveToLibraryAsync(result.uri);
-          saved++;
-        }
+        await saveToDeviceGallery(photo);
+        saved++;
       } catch (e) {
         console.log('Error descargando foto:', e);
       }
@@ -2967,16 +2952,8 @@ function AlbumDetailScreen({ route, navigation }) {
     for (const photo of allPhotos) {
       if (!photo.public_url) continue;
       try {
-        if (isVideoFile(photo.public_url)) {
-          await saveVideoToGallery(photo);
-          saved++;
-        } else {
-          const result = await ImageManipulator.manipulateAsync(
-            photo.public_url, [], { format: ImageManipulator.SaveFormat.JPEG }
-          );
-          await MediaLibrary.saveToLibraryAsync(result.uri);
-          saved++;
-        }
+        await saveToDeviceGallery(photo);
+        saved++;
       } catch (e) {
         console.log('Error descargando foto:', e);
       }
@@ -2992,10 +2969,7 @@ function AlbumDetailScreen({ route, navigation }) {
     if (!user) throw new Error('Sin sesión');
     const fileName = `${Date.now()}_cam.jpg`;
     const path = `${album.id}/${user.id}/${fileName}`;
-    const manipResult = await ImageManipulator.manipulateAsync(
-      asset.uri, [], { compress: 0.82, format: ImageManipulator.SaveFormat.JPEG }
-    );
-    const arrayBuffer = await fetch(manipResult.uri).then(r => r.arrayBuffer());
+    const arrayBuffer = await compressedBuffer(asset.uri, album.uploadQuality);
     const { error: uploadError } = await supabase.storage
       .from('alubum-photos')
       .upload(path, arrayBuffer, { contentType: 'image/jpeg', upsert: false });
@@ -3020,7 +2994,7 @@ function AlbumDetailScreen({ route, navigation }) {
   const launchCamera = () =>
     ImagePicker.launchCameraAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      quality: 0.85,
+      quality: 1, // se comprime una sola vez, al subir
       allowsEditing: false,
     });
 
@@ -4116,7 +4090,7 @@ function UploadScreen({ route }) {
   const [activeAlbum, setActiveAlbum] = React.useState(null);
   const [uploadStatus, setUploadStatus] = React.useState('');
   const [albums, setAlbums] = React.useState([]);
-  const [compressionQuality, setCompressionQuality] = React.useState('media');
+  const [compressionQuality, setCompressionQuality] = React.useState(null); // null: la de cada álbum
   const [savedBytes, setSavedBytes] = React.useState(null);
   const [showPreview, setShowPreview] = React.useState(false);
   const [previewCandidates, setPreviewCandidates] = React.useState([]); // [{asset, targetAlbums, selected}]
@@ -4900,6 +4874,8 @@ function UploadScreen({ route }) {
         const assetIsVideo = asset.mediaType === 'video' || isVideoFile(asset.filename);
 
         let arrayBuffer, fileExt, contentType;
+        const byQuality = {}; // un mismo archivo puede ir a álbumes de distinta calidad
+        const qualityFor = (album) => compressionQuality || album.uploadQuality || 'media';
         if (assetIsVideo) {
           // ── Video: subir sin comprimir ────────────────────────────────────────
           setUploadStatus('Subiendo video ' + (i + 1) + ' de ' + toUpload.length + '...');
@@ -4908,14 +4884,18 @@ function UploadScreen({ route }) {
           contentType = fileExt === 'mov' ? 'video/quicktime' : 'video/mp4';
           if (asset.fileSize) { totalOriginalBytes += asset.fileSize; totalCompressedBytes += arrayBuffer.byteLength; }
         } else {
-          // ── Foto: comprimir como antes ────────────────────────────────────────
+          // ── Foto: comprimir con la calidad de cada álbum ──────────────────────
           setUploadStatus('Comprimiendo ' + (i + 1) + ' de ' + toUpload.length + '...');
-          const compressedUri = await compressImage(asset.uri, asset.width, compressionQuality);
-          if (asset.fileSize) totalOriginalBytes += asset.fileSize;
-          arrayBuffer = await fetch(compressedUri).then(r => r.arrayBuffer());
-          const validationError = validateImageBuffer(arrayBuffer);
+          let validationError = null;
+          for (const quality of new Set(targetAlbums.map(qualityFor))) {
+            byQuality[quality] = await compressedBuffer(asset.uri, quality);
+            validationError = validationError || validateImageBuffer(byQuality[quality]);
+          }
           if (validationError) { lastError = validationError; failed++; continue; }
-          totalCompressedBytes += arrayBuffer.byteLength;
+          if (asset.fileSize && targetAlbums.length) {
+            totalOriginalBytes += asset.fileSize;
+            totalCompressedBytes += byQuality[qualityFor(targetAlbums[0])].byteLength;
+          }
           fileExt = 'jpg'; contentType = 'image/jpeg';
         }
 
@@ -4930,6 +4910,7 @@ function UploadScreen({ route }) {
 
         setUploadStatus('Subiendo ' + (i + 1) + ' de ' + toUpload.length + '...');
         for (const album of targetAlbums) {
+          if (!assetIsVideo) arrayBuffer = byQuality[qualityFor(album)];
           const baseName = asset.filename?.replace(/\.[^.]+$/, '') || (assetIsVideo ? 'video' : 'photo');
           const fileName = Date.now() + '_' + baseName + '.' + fileExt;
           const storagePath = album.id + '/' + user.id + '/' + fileName;
@@ -5284,8 +5265,9 @@ function UploadScreen({ route }) {
                   </Text>
                 )}
               </View>
-              <View style={{flexDirection: 'row', gap: 8}}>
+              <View style={{flexDirection: 'row', gap: 8, alignSelf: 'stretch'}}>
                 {[
+                  { key: null,    label: 'Del álbum' },
                   { key: 'alta',  label: 'Alta'  },
                   { key: 'media', label: 'Media' },
                   { key: 'baja',  label: 'Baja'  },
@@ -6440,14 +6422,7 @@ function PhotoDetailScreen({ route, navigation }) {
         return;
       }
       const isVideo = currentPhoto.media_type === 'video' || isVideoFile(uri);
-      if (isVideo) {
-        await saveVideoToGallery(currentPhoto);
-      } else {
-        const result = await ImageManipulator.manipulateAsync(uri, [], {
-          format: ImageManipulator.SaveFormat.JPEG,
-        });
-        await MediaLibrary.saveToLibraryAsync(result.uri);
-      }
+      await saveToDeviceGallery(currentPhoto);
       Keyboard.dismiss();
       Alert.alert(isVideo ? '✓ Guardado' : '✓ Guardada', (isVideo ? 'El video' : 'La foto') + ' se guardó en tu galería.');
     } catch (e) {

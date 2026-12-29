@@ -17,10 +17,12 @@ const form = (extra) => ({
 test('web: usa el mismo dominio, calidades y clave pública que la app', () => {
   const links = loadModule('src/config/links.js');
   assert.equal(web.JOIN_URL_BASE, links.JOIN_URL_BASE);
-  const presets = read('src/services/imageCompression.js');
-  for (const [k, q] of Object.entries(web.QUALITY)) {
-    assert.match(presets, new RegExp(`${k}:\\s*\\{ compress: ${q.quality.toFixed(2)}, maxWidth:\\s*${q.maxWidth} \\}`));
-  }
+  const app = loadModule('src/services/imageCompression.js');
+  assert.deepEqual(plain(web.QUALITY), plain(app.COMPRESS_PRESETS));
+  const code = (fn) => String(fn).replace(/\r/g, '');
+  assert.equal(code(web.fitWeight), code(app.fitWeight));
+  assert.equal(code(web.isFlat), code(app.isFlat));
+  assert.equal(code(web.isCameraSize), code(app.isCameraSize));
   const key = read('supabase.js').match(/sb_publishable_[A-Za-z0-9_-]+/)[0];
   assert.ok(read('web/main.js').includes(`'${key}'`));
   assert.doesNotMatch(read('web/main.js'), /service_role|sb_secret_/);

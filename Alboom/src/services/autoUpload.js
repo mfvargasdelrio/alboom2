@@ -7,7 +7,7 @@ import { dbToAlbum, normalizeRole } from '../utils/album';
 import { classifyMedia } from '../utils/cameraMedia';
 import { decideAutoUpload, getAssetKey, isVideoAsset } from '../utils/autoUploadDecision';
 import { validateImageBuffer } from '../utils/security';
-import { compressImage } from './imageCompression';
+import { compressedBuffer } from './imageCompression';
 import { sendPushBatch } from './pushNotifications';
 import {
   claimPendingUploads, enqueueAutoUploads, isMissingInfraError,
@@ -155,16 +155,16 @@ const uploadRow = async (row, userId, targets) => {
   if (!decision.upload) { await markPendingUploadSkipped(row, decision.reason); return false; }
 
   const isVideo = row.media_type === 'video';
-  let uri = asset.uri, ext = 'jpg', contentType = 'image/jpeg';
+  let buffer, ext = 'jpg', contentType = 'image/jpeg';
   if (isVideo) {
     const file = await getInfoAsync(asset.uri);
     if (file.size > MAX_VIDEO_BYTES) { await markPendingUploadSkipped(row, 'Video de más de 100 MB: súbelo a mano'); return false; }
     ext = (asset.filename.match(/\.([a-z0-9]{2,4})$/i)?.[1] || 'mp4').toLowerCase();
     contentType = ext === 'mov' ? 'video/quicktime' : 'video/mp4';
+    buffer = await fetch(asset.uri).then((r) => r.arrayBuffer());
   } else {
-    uri = await compressImage(asset.uri, asset.width, target.album.uploadQuality);
+    buffer = await compressedBuffer(asset.uri, target.album.uploadQuality);
   }
-  const buffer = await fetch(uri).then((r) => r.arrayBuffer());
   if (!isVideo) {
     const problem = validateImageBuffer(buffer, contentType);
     if (problem) { await markPendingUploadSkipped(row, problem); return false; }

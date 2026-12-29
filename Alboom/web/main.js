@@ -478,20 +478,31 @@ async function readFile(file) {
 
 // Achica y convierte a JPG con la calidad del álbum, igual que la app.
 async function toJpeg(file, preset) {
-  const { quality, maxWidth } = L$.QUALITY[preset];
+  const target = L$.QUALITY[preset];
   let bitmap;
   try { bitmap = await createImageBitmap(file); } catch (_) {
     throw new Error(/\.(heic|heif)$/i.test(file.name) ? 'Este navegador no lee fotos HEIC. Conviértela a JPG.' : 'No se pudo leer la imagen.');
   }
-  const scale = Math.min(1, maxWidth / bitmap.width);
-  const canvas = el('canvas', { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const longest = Math.max(bitmap.width, bitmap.height);
+  const draw = (side) => {
+    const scale = Math.min(1, side / longest);
+    const c = el('canvas', { width: Math.round(bitmap.width * scale), height: Math.round(bitmap.height * scale) });
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(bitmap, 0, 0, c.width, c.height);
+    return c;
+  };
+  const encode = (c, quality) => new Promise((ok, fail) => c.toBlob((b) => (b ? ok(b) : fail(new Error('No se pudo procesar la imagen.'))), 'image/jpeg', quality));
+  let canvas = draw(target.maxSide);
+  let blob = await encode(canvas, target.compress);
+  if (target.minBytes && L$.isFlat(blob.size, canvas.width, canvas.height)) {
+    canvas = draw(1280);
+    blob = await encode(canvas, 0.72);
+  } else {
+    blob = await L$.fitWeight((q) => encode(canvas, q), target, L$.isCameraSize(longest), blob);
+  }
   bitmap.close();
-  const blob = await new Promise((ok) => canvas.toBlob(ok, 'image/jpeg', quality));
-  if (!blob) throw new Error('No se pudo procesar la imagen.');
   if (blob.size > L$.MAX_PHOTO_BYTES) throw new Error('La foto supera el límite de 20 MB.');
   return { blob, width: canvas.width, height: canvas.height };
 }
