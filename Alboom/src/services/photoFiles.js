@@ -1,6 +1,8 @@
-// Mover y eliminar varias fotos. Cada foto es una fila en `photos` y un archivo en
+// Mover y eliminar fotos: siempre las propias, nadie toca las de otra persona. Cada foto es una fila en `photos` y un archivo en
 // '{álbum}/{persona}/{archivo}'; las reglas de Storage dan acceso según esa carpeta.
 // Regla que manda en todo el archivo: ante la duda sobra un archivo, nunca falta.
+
+import { normalizeRole, roleCanUpload } from '../utils/album';
 
 export const PHOTO_BUCKET = 'alubum-photos';
 
@@ -74,6 +76,22 @@ async function removeFiles(db, paths) {
   return paths.length - removed; // los que quedaron ocupando espacio
 }
 
+// Álbumes a los que esta persona puede mover fotos: los suyos y los compartidos donde puede
+// subir. null si no se pudieron cargar, que no es lo mismo que no tener ninguno.
+export const loadMoveAlbums = async (db, { userId, exceptId }) => {
+  const [own, shared] = await Promise.all([
+    run(db.from('albums').select('id, name, emoji, created_at').eq('owner_id', userId)),
+    run(db.from('album_collaborators').select('role, albums(id, name, emoji, created_at)').eq('user_id', userId)),
+  ]);
+  if (own.error || shared.error || !own.data || !shared.data) return null;
+  const all = [
+    ...own.data,
+    ...shared.data.filter((r) => r.albums && roleCanUpload(normalizeRole(r.role))).map((r) => r.albums),
+  ];
+  const byId = new Map(all.filter((a) => a.id !== exceptId).map((a) => [a.id, a]));
+  return [...byId.values()].sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+};
+
 // Mueve las fotos de `userId`. Por foto: copiar el archivo, cambiar la fila y, solo si la
 // fila cambió, borrar el original.
 // → { movedIds, failed: { other, repeated, gone, error }, coverKept, filesLeft }
@@ -134,16 +152,18 @@ export const movePhotos = async (db, { ids, userId, fromAlbumId, toAlbumId, onPr
   return { movedIds, failed, coverKept: covers, filesLeft: keep.size - covers + notRemoved };
 };
 
-// Elimina primero las filas y después solo los archivos de las que de verdad se eliminaron.
-// → { deletedIds, failed, filesLeft }
-export const deletePhotos = async (db, { photos, albumId }) => {
+// Elimina las fotos de `userId`; las de otras personas (other) no se tocan. Primero las filas y
+// después solo los archivos de las que de verdad se eliminaron.
+// → { deletedIds, failed, other, filesLeft }
+export const deletePhotos = async (db, { photos: chosen, albumId, userId }) => {
+  const photos = chosen.filter((p) => !!userId && p.uploaded_by === userId);
   const deletedIds = [];
   const paths = [];
   const pathById = new Map(photos.map((p) => [p.id, pathOf(p)]));
 
   const deleteRows = async (ids) => {
     const { data, error } = await run(db.from('photos').delete()
-      .in('id', ids).eq('album_id', albumId).select('id, storage_path, public_url'));
+      .in('id', ids).eq('album_id', albumId).eq('uploaded_by', userId).select('id, storage_path, public_url'));
     let gone = data || [];
     if (error && refused(error)) {
       if (ids.length === 1) return;
@@ -169,7 +189,17 @@ export const deletePhotos = async (db, { photos, albumId }) => {
     const { keep } = await releaseCovers(db, albumId, paths);
     filesLeft = keep.size + await removeFiles(db, paths.filter((p) => !keep.has(p)));
   }
-  return { deletedIds, failed: photos.length - deletedIds.length, filesLeft };
+  return { deletedIds, failed: photos.length - deletedIds.length, other: chosen.length - photos.length, filesLeft };
+};
+
+// Desde el visor: además limpia comentarios y avisos, pero solo si la foto se eliminó.
+export const deleteOnePhoto = async (db, { photo, userId }) => {
+  const result = await deletePhotos(db, { photos: [photo], albumId: photo.album_id, userId });
+  if (result.deletedIds.length) {
+    await run(db.from('photo_comments').delete().eq('photo_id', photo.id));
+    await run(db.from('notifications').delete().eq('data->>photo_id', photo.id));
+  }
+  return result;
 };
 
 const fotos = (n) => n + ' foto' + (n === 1 ? '' : 's');
@@ -192,16 +222,36 @@ export function moveMessage({ movedIds, failed, coverKept, filesLeft }, from, to
   return { title: 'Se movieron algunas', body: [moved, 'No se movieron:', ...why, ...notes].join('\n') };
 }
 
+// Lo que se confirma antes de eliminar
+export function deleteQuestion(own, other) {
+  const skipped = other === 1 ? '1 foto es de otra persona y no se eliminará.' : `${other} fotos son de otras personas y no se eliminarán.`;
+  return {
+    title: `Eliminar ${fotos(own)}`,
+    body: (other ? skipped + ' Solo quien subió una foto puede eliminarla.\n\n' : '') + 'Esta acción no se puede deshacer.',
+  };
+}
+
 // Si todo salió bien no hay nada que avisar: las fotos ya no están en pantalla.
-export function deleteMessage({ deletedIds, failed, filesLeft }) {
+export function deleteMessage({ deletedIds, failed, other, filesLeft }) {
   const n = deletedIds.length;
-  if (!n) return { title: 'No se eliminó ninguna foto', body: 'Revisa tu conexión e intenta de nuevo.' };
+  const skipped = other > 0 && (other === 1
+    ? '1 foto de otra persona sigue en el álbum.' : `${other} fotos de otras personas siguen en el álbum.`);
+  if (!n) {
+    return {
+      title: failed + other === 1 ? 'No se eliminó la foto' : 'No se eliminó ninguna foto',
+      body: [failed > 0 && 'Revisa tu conexión e intenta de nuevo.', skipped].filter(Boolean).join('\n'),
+    };
+  }
   const left = filesLeft > 0 && `${filesLeft === 1 ? 'El archivo de una foto sigue' : `Los archivos de ${filesLeft} fotos siguen`} ocupando espacio porque no se ${filesLeft === 1 ? 'pudo' : 'pudieron'} borrar.`;
   if (failed) {
     return {
       title: 'Se eliminaron algunas',
-      body: [`${fotos(n)} eliminada${n === 1 ? '' : 's'}. ${fotos(failed)} no se ${failed === 1 ? 'pudo' : 'pudieron'} eliminar: intenta de nuevo.`, left].filter(Boolean).join('\n'),
+      body: [`${fotos(n)} eliminada${n === 1 ? '' : 's'}. ${fotos(failed)} no se ${failed === 1 ? 'pudo' : 'pudieron'} eliminar: intenta de nuevo.`, skipped, left].filter(Boolean).join('\n'),
     };
   }
-  return left ? { title: n === 1 ? 'Foto eliminada' : 'Fotos eliminadas', body: left } : null;
+  if (!skipped && !left) return null;
+  return {
+    title: n === 1 ? 'Foto eliminada' : 'Fotos eliminadas',
+    body: [skipped && `${fotos(n)} eliminada${n === 1 ? '' : 's'}. ${skipped}`, left].filter(Boolean).join('\n'),
+  };
 }

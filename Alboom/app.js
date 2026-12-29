@@ -13,7 +13,7 @@ import DateTimePicker from '@react-native-community/datetimepicker';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { registerRootComponent } from 'expo';
 import React from 'react';
-import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, BackHandler, Keyboard, KeyboardAvoidingView, Dimensions, ActivityIndicator, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text, View, ScrollView, FlatList, TouchableOpacity, Animated, Easing, RefreshControl, TextInput, Platform, Share, Linking, Modal, Image, ImageBackground, StatusBar, AppState, Alert, BackHandler, DeviceEventEmitter, Keyboard, KeyboardAvoidingView, Dimensions, ActivityIndicator, useWindowDimensions } from 'react-native';
 import { NavigationContainer, useFocusEffect } from '@react-navigation/native';
 import { useColorScheme } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
@@ -80,7 +80,7 @@ import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoU
 import { useUploadFacts } from './src/services/uploadStatus';
 import { uploadStatusLine, isUploadOff } from './src/utils/uploadStatus';
 import { groupPhotosByDay, rowLayouts, sortByTakenAt } from './src/utils/photoRows';
-import { PHOTO_BUCKET, storagePathOf, movePhotos, deletePhotos, moveMessage, deleteMessage } from './src/services/photoFiles';
+import { PHOTO_BUCKET, storagePathOf, loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, moveMessage, deleteQuestion, deleteMessage } from './src/services/photoFiles';
 import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
@@ -103,7 +103,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 25 · mover y eliminar';
+const BUILD_TAG = 'build 26 · cada quien elimina las suyas';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
 // Cache de GPS por asset.id (leer EXIF es lento) -> el 2º escaneo es instantáneo.
@@ -2778,7 +2778,7 @@ function AlbumDetailScreen({ route, navigation }) {
 
   // ── Mover fotos entre álbumes ──────────────────────────────────────────────
   const [showMoveModal, setShowMoveModal] = React.useState(false);
-  const [moveAlbums, setMoveAlbums] = React.useState([]);
+  const [moveAlbums, setMoveAlbums] = React.useState([]); // null = no se pudieron cargar
   const [loadingMoveAlbums, setLoadingMoveAlbums] = React.useState(false);
   const [batchMoving, setBatchMoving] = React.useState(false);
   const [moveProgress, setMoveProgress] = React.useState('');
@@ -2787,18 +2787,7 @@ function AlbumDetailScreen({ route, navigation }) {
     setLoadingMoveAlbums(true);
     setShowMoveModal(true);
     const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { setLoadingMoveAlbums(false); return; }
-    // Álbumes donde el usuario es miembro, excepto el actual
-    const { data } = await supabase
-      .from('album_collaborators')
-      .select('album_id, albums(id, name, emoji)')
-      .eq('user_id', user.id)
-      .neq('album_id', album.id);
-    const list = (data || [])
-      .map(r => r.albums)
-      .filter(Boolean)
-      .filter((a, i, arr) => arr.findIndex(x => x.id === a.id) === i); // dedup
-    setMoveAlbums(list);
+    setMoveAlbums(user ? await loadMoveAlbums(supabase, { userId: user.id, exceptId: album.id }) : null);
     setLoadingMoveAlbums(false);
   };
 
@@ -2832,6 +2821,12 @@ function AlbumDetailScreen({ route, navigation }) {
     exitSelectionMode();
   };
 
+  // El visor avisa cuando elimina una foto: al volver, el álbum ya no la muestra
+  React.useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('photoDeleted', ({ id, albumId }) => { if (albumId === album.id) dropPhotos([id]); });
+    return () => sub.remove();
+  }, []); // eslint-disable-line
+
   // ── Selección múltiple: helpers ────────────────────────────────────────────
   const toggleSelectPhoto = (photoId) => {
     setSelectedPhotos(prev => {
@@ -2858,16 +2853,23 @@ function AlbumDetailScreen({ route, navigation }) {
     return () => back.remove();
   }, [selectionMode])); // eslint-disable-line
 
+  // Cada persona elimina solo las fotos que subió, también el dueño del álbum
+  const ownSelected = React.useMemo(
+    () => photos.filter(p => selectedPhotos.has(p.id) && !!currentUserId && p.uploaded_by === currentUserId).length,
+    [photos, selectedPhotos, currentUserId]
+  );
+
   const batchDeletePhotos = async () => {
-    if (selectedPhotos.size === 0) return;
+    if (!ownSelected) return;
+    const question = deleteQuestion(ownSelected, selectedPhotos.size - ownSelected);
     Alert.alert(
-      `Eliminar ${selectedPhotos.size} foto${selectedPhotos.size !== 1 ? 's' : ''}`,
-      'Esta acción no se puede deshacer.',
+      question.title,
+      question.body,
       [
         { text: 'Cancelar', style: 'cancel' },
         { text: 'Eliminar', style: 'destructive', onPress: async () => {
           setBatchDeleting(true);
-          const result = await deletePhotos(supabase, { photos: photos.filter(p => selectedPhotos.has(p.id)), albumId: album.id });
+          const result = await deletePhotos(supabase, { photos: photos.filter(p => selectedPhotos.has(p.id)), albumId: album.id, userId: currentUserId });
           dropPhotos(result.deletedIds);
           setBatchDeleting(false);
           const message = deleteMessage(result);
@@ -3253,7 +3255,9 @@ function AlbumDetailScreen({ route, navigation }) {
     if (loadingMore || !hasMore || loadingPhotos) return;
     setLoadingMore(true);
     try {
-      const from = page * PAGE_SIZE;
+      // Si se movieron o eliminaron fotos, las siguientes se corrieron hacia arriba: sin esto
+      // la página nueva se saltaría algunas
+      const from = Math.min(page * PAGE_SIZE, photos.length);
       const { data, error } = await queryAlbumPhotosPage(album.id, from);
       if (!error && data) {
         const signed = await withSignedPhotoUrls(data);
@@ -3708,8 +3712,8 @@ function AlbumDetailScreen({ route, navigation }) {
             <TouchableOpacity onPress={openMoveModal} disabled={batchBusy || selectedPhotos.size === 0} accessibilityLabel="Mover fotos a otro álbum" style={{flex: 1, backgroundColor: C.surface2, borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
               <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.text}}>{batchMoving ? '⏳' : '📂 Mover'}</Text>
             </TouchableOpacity>
-            {currentUserId === album.ownerId && (
-              <TouchableOpacity onPress={batchDeletePhotos} disabled={batchBusy || selectedPhotos.size === 0} accessibilityLabel="Eliminar fotos seleccionadas" style={{flex: 1, backgroundColor: '#FDECEA', borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
+            {ownSelected > 0 && (
+              <TouchableOpacity onPress={batchDeletePhotos} disabled={batchBusy} accessibilityLabel="Eliminar fotos seleccionadas" style={{flex: 1, backgroundColor: '#FDECEA', borderRadius: 10, height: SELECTION_BAR_ACTION_H, justifyContent: 'center', alignItems: 'center'}}>
                 <Text style={{fontSize: 12, fontFamily: F.semibold, color: C.error}}>{batchDeleting ? '⏳' : '🗑 Eliminar'}</Text>
               </TouchableOpacity>
             )}
@@ -3849,6 +3853,15 @@ function AlbumDetailScreen({ route, navigation }) {
             {loadingMoveAlbums ? (
               <View style={{padding:24, alignItems:'center'}}>
                 <Text style={{color:C.textFaint, fontFamily:F.regular}}>Cargando álbumes…</Text>
+              </View>
+            ) : !moveAlbums ? (
+              <View style={{padding:24, alignItems:'center'}}>
+                <Text style={{fontSize:14, color:C.textFaint, fontFamily:F.regular, textAlign:'center'}}>
+                  No se pudieron cargar tus álbumes.{'\n'}Revisa tu conexión.
+                </Text>
+                <TouchableOpacity onPress={openMoveModal} accessibilityRole="button" style={{minHeight:44, justifyContent:'center', paddingHorizontal:16, marginTop:8}}>
+                  <Text style={{fontSize:14, color:C.brand, fontFamily:F.semibold}}>Reintentar</Text>
+                </TouchableOpacity>
               </View>
             ) : moveAlbums.length === 0 ? (
               <View style={{padding:24, alignItems:'center'}}>
@@ -6080,7 +6093,7 @@ function HelpScreen({ navigation }) {
     },
     {
       q: '¿Puedo eliminar fotos?',
-      a: 'Sí. Abre la foto, toca ⋯ arriba y luego "Eliminar". Solo puedes eliminar tus propias fotos, salvo que seas el anfitrión del álbum, en cuyo caso puedes eliminar cualquier foto.',
+      a: 'Sí. Abre la foto, toca ⋯ arriba y luego "Eliminar". Solo puedes eliminar las fotos que subiste tú: nadie más puede eliminarlas, ni siquiera el anfitrión del álbum. Si el anfitrión elimina el álbum completo, se eliminan todas.',
     },
     {
       q: '¿Qué pasa si desactivo la subida automática?',
@@ -6599,11 +6612,8 @@ function PhotoDetailScreen({ route, navigation }) {
     setSendingComment(false);
   };
 
-  // Editor/owner pueden borrar cualquier foto; el resto solo las suyas.
-  const canDelete = !!currentUserId && (
-    currentUserId === currentPhoto?.uploaded_by ||
-    roleIsEditor(myRole)
-  );
+  // Solo quien subió la foto puede eliminarla: ni el dueño ni un editor eliminan las de otros.
+  const canDelete = !!currentUserId && currentUserId === currentPhoto?.uploaded_by;
 
   // Portada: solo owner/editor.
   const canSetCover = roleIsEditor(myRole) && !!currentPhoto?.public_url;
@@ -6635,27 +6645,13 @@ function PhotoDetailScreen({ route, navigation }) {
           style: 'destructive',
           onPress: async () => {
             setDeleting(true);
-            try {
-              if (currentPhoto.storage_path) {
-                await supabase.storage.from('alubum-photos').remove([currentPhoto.storage_path]);
-              }
-              await supabase.from('photo_comments').delete().eq('photo_id', currentPhoto.id);
-              await supabase.from('notifications').delete().eq('data->>photo_id', currentPhoto.id);
-              const { error } = await supabase.from('photos').delete().eq('id', currentPhoto.id);
-              if (error) throw error;
-              // Si quedan fotos, ir a la siguiente; si no, volver
-              if (photosList.length <= 1) {
-                navigation.goBack();
-              } else {
-                const nextIdx = currentIndex > 0 ? currentIndex - 1 : 0;
-                // Eliminar foto de la lista local no es posible (useMemo), volvemos atrás
-                navigation.goBack();
-              }
-            } catch (e) {
-              console.log('Error eliminando foto:', e);
-              Alert.alert('Error', 'No se pudo eliminar la foto. Intenta de nuevo.');
-              setDeleting(false);
-            }
+            const result = await deleteOnePhoto(supabase, { photo: currentPhoto, userId: currentUserId });
+            setDeleting(false);
+            const message = deleteMessage(result);
+            if (message) Alert.alert(message.title, message.body);
+            if (!result.deletedIds.length) return; // sigue ahí: el visor no se cierra
+            DeviceEventEmitter.emit('photoDeleted', { id: currentPhoto.id, albumId: currentPhoto.album_id });
+            if (navigation.isFocused()) navigation.goBack();
           },
         },
       ]
@@ -8231,7 +8227,7 @@ function InviteScreen({ route, navigation }) {
           {[
             ['view',   'Invitado',    'Puede ver, reaccionar y comentar'],
             ['collab', 'Colaborador', 'También puede subir fotos y borrar las suyas'],
-            ['editor', 'Editor',      'Además puede borrar cualquier foto y editar zona y fechas'],
+            ['editor', 'Editor',      'Además puede editar la zona, las fechas y la portada'],
           ].map(([value, title, desc]) => {
             const on = inviteRole === value;
             return (

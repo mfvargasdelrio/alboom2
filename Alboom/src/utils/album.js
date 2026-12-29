@@ -1,8 +1,9 @@
 // Permisos de colaborador. 3 roles + dueño:
 //   'view'   → ver, reaccionar y comentar
 //   'collab' → + subir fotos y borrar las propias
-//   'editor' → + borrar cualquier foto, editar zona/fechas y portada
+//   'editor' → + editar zona/fechas y portada
 //   'owner'  → control total (resuelto aparte comparando con owner_id)
+// Una foto solo la elimina quien la subió: ni el dueño ni un editor eliminan las de otros.
 // Normaliza valores históricos ('viewer' y 'editor' se usaban sin aplicarse).
 export const normalizeRole = (r) => {
   if (r === 'view' || r === 'viewer') return 'view';
