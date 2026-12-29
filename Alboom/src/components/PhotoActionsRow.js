@@ -5,7 +5,7 @@ import { HeartIcon, CommentIcon, SaveIcon, ShareIcon } from './ActionIcons';
 
 // Row de acciones del detalle de foto. Portada y Eliminar van en el menú ⋯ de la foto.
 export function PhotoActionsRow({
-  reacted, saving, canDownload = true, reactScale,
+  reacted, saving, sharing, canDownload = true, reactScale,
   onReact, onReactLongPress, onComment, onSave, onShare,
 }) {
   const C = useC();
@@ -36,7 +36,7 @@ export function PhotoActionsRow({
             onPress={onSave}
           />
         )}
-        <ActionButton C={C} icon={<ShareIcon color={muted} />} label="Compartir" onPress={onShare} />
+        <ActionButton C={C} icon={<ShareIcon color={muted} />} label={sharing ? 'Preparando…' : 'Compartir'} disabled={sharing} onPress={onShare} />
       </View>
     </View>
   );

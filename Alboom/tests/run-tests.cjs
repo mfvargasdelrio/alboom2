@@ -12,3 +12,4 @@ require('./unit/upload-status.test.cjs');
 require('./unit/album-end.test.cjs');
 require('./unit/photo-rows.test.cjs');
 require('./unit/photo-files.test.cjs');
+require('./unit/share-photo.test.cjs');

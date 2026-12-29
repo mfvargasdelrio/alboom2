@@ -81,6 +81,7 @@ import { useUploadFacts } from './src/services/uploadStatus';
 import { uploadStatusLine, isUploadOff } from './src/utils/uploadStatus';
 import { groupPhotosByDay, rowLayouts, sortByTakenAt } from './src/utils/photoRows';
 import { PHOTO_BUCKET, storagePathOf, loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, deleteWholeAlbum, moveMessage, notYours, deleteQuestion, deleteMessage } from './src/services/photoFiles';
+import { sharesFile, sharePhotoFile } from './src/services/sharePhoto';
 import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
@@ -6161,6 +6162,8 @@ function PhotoDetailScreen({ route, navigation }) {
     ]).start();
   };
   const [savingPhoto, setSavingPhoto] = React.useState(false);
+  const [sharingPhoto, setSharingPhoto] = React.useState(false);
+  const sharingRef = React.useRef(false); // un doble toque llega antes que el cambio de estado
   const [albumName, setAlbumName] = React.useState('');
   const [uploaderProfiles, setUploaderProfiles] = React.useState({}); // { userId: { full_name, email } }
   const [albumCollaborators, setAlbumCollaborators] = React.useState([]); // [{ id, name, initials }]
@@ -6424,8 +6427,22 @@ function PhotoDetailScreen({ route, navigation }) {
   };
 
   const sharePhoto = async () => {
-    const uri = currentPhoto?.public_url;
-    if (!uri) return;
+    if (!currentPhoto?.public_url || sharingRef.current) return;
+    // Sin dueño cargado todavía no se sabe si el álbum permite descargas: va con el link
+    if (sharesFile(currentPhoto, !!albumOwnerId && canDownload)) {
+      sharingRef.current = true;
+      setSharingPhoto(true);
+      try {
+        // La dirección firmada de la lista puede haber vencido
+        const url = (await signOne(currentPhoto.storage_path || currentPhoto.public_url)) || currentPhoto.public_url;
+        await sharePhotoFile(currentPhoto, url);
+      } catch (e) {
+        Alert.alert('No se pudo compartir la foto', 'Revisa tu conexión e intenta de nuevo.');
+      }
+      sharingRef.current = false;
+      setSharingPhoto(false);
+      return;
+    }
     try {
       const dateStr = currentPhoto?.taken_at
         ? new Date(currentPhoto.taken_at).toLocaleDateString('es-CL', { day: 'numeric', month: 'long', year: 'numeric' })
@@ -6439,9 +6456,9 @@ function PhotoDetailScreen({ route, navigation }) {
           ? `\n\n🤖 Android: ${STORE_LINKS.android}\n` +
             `🍎 iPhone: ${STORE_LINKS.ios}`
           : '');
+      // Solo el link para verla: nunca la dirección directa del archivo
       await Share.share({
         message: msg,
-        url: uri,        // iOS muestra la imagen adjunta
         title: albumName ? `Foto de ${albumName}` : 'Foto de alboom',
       });
     } catch (e) { /* cancelado */ }
@@ -6813,6 +6830,7 @@ function PhotoDetailScreen({ route, navigation }) {
         }}
         onSave={saveToGallery}
         onShare={sharePhoto}
+        sharing={sharingPhoto}
       />
 
       {/* Badges de reacciones */}
