@@ -12,8 +12,9 @@ const ICON_COMPONENTS = {
 };
 
 // Tab bar inferior: íconos SVG custom, dot pink indicador, micro-scale y crossfade del label.
-// Props de React Navigation: state, navigation. Extra: unreadCount.
-export function AnimatedTabBar({ state, navigation, unreadCount = 0 }) {
+// Props de React Navigation: state, navigation. Extra: unreadCount y onAdd, el botón del
+// centro: no cambia de pestaña, recibe la que está a la vista.
+export function AnimatedTabBar({ state, navigation, unreadCount = 0, onAdd }) {
   const C = useC();
   const insets = useSafeAreaInsets();
 
@@ -90,7 +91,7 @@ export function AnimatedTabBar({ state, navigation, unreadCount = 0 }) {
 
         if (isUpload) {
           return (
-            <Pressable key={route.key} style={styles.tab} onPress={onPress}>
+            <Pressable key={route.key} style={styles.tab} onPress={() => onAdd(state.routes[state.index])} accessibilityRole="button" accessibilityLabel="Agregar fotos">
               <View style={[styles.uploadBtn, { backgroundColor: C.brand }]}>
                 <Image
                   source={require('../../../assets/ic_launcher_foreground.png')}

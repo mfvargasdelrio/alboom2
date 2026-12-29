@@ -17,3 +17,4 @@ require('./unit/slideshow.test.cjs');
 require('./unit/image-weight.test.cjs');
 require('./unit/save-to-gallery.test.cjs');
 require('./unit/album-search.test.cjs');
+require('./unit/add-photos.test.cjs');

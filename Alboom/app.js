@@ -47,7 +47,7 @@ import { Image as ExpoImage } from 'expo-image';
 import Stepper from './src/screens/CreateAlbum/Stepper';
 import { EVENTS } from './src/screens/CreateAlbum/EventTypeIcons';
 import { GoogleIcon, OnbCamera, OnbZone, OnbPeople, OnbPlans } from './src/screens/auth/Illustrations';
-import { PinIcon, PinCheckIcon, CameraIcon, EditIcon, RefreshIcon, SearchIcon, TrashIcon, CheckIcon, UploadIcon } from './src/screens/AutoUpload/AutoUploadIcons';
+import { CameraIcon, SearchIcon, UploadIcon } from './src/screens/AutoUpload/AutoUploadIcons';
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
 import { Video, ResizeMode } from 'expo-av';
 import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
@@ -60,12 +60,9 @@ import { loadMyAlbums } from './src/services/albumList';
 import { syncAlbumEndNotices, clearAlbumEndNotices } from './src/services/albumEndNotices';
 import { useInvite } from './src/services/invites';
 import { canManagePhoto, dbToAlbum, normalizeRole, roleCanUpload, roleIsEditor } from './src/utils/album';
-import { getAssetKey } from './src/utils/autoUploadDecision';
 import { WHEN_OPTIONS, defaultsFor, rangeFor, stepRadius } from './src/utils/albumDefaults';
-import { classifyMedia } from './src/utils/cameraMedia';
-import { albumDateStart, albumDateEnd, passesDateFilter as assetPassesDateFilter } from './src/utils/dateFilters';
-import { sanitizeText, isValidUUID, validateImageBuffer, validateDeepLinkId } from './src/utils/security';
-import { compressedBuffer } from './src/services/imageCompression';
+import { passesDateFilter as assetPassesDateFilter } from './src/utils/dateFilters';
+import { sanitizeText, isValidUUID, validateDeepLinkId } from './src/utils/security';
 import { saveToDeviceGallery } from './src/services/saveToGallery';
 import {
   setupPushNotificationHandler,
@@ -76,7 +73,9 @@ import {
   notifyAlbumCollaborators,
 } from './src/services/pushNotifications';
 import { initPurchases, purchaseProduct, restorePurchases, PRODUCT_IDS } from './src/services/payments';
-import { getPendingUploads } from './src/services/uploadQueue';
+import { uploadToAlbum } from './src/services/albumUpload';
+import { addPhotos, clearAddPhotos, clearDone, discardFailed, getAddPhotosState, loadUploadAlbum, loadUploadAlbums, retryFailed, subscribeAddPhotos } from './src/services/addPhotos';
+import { albumChoices, albumIdOnTop, failedText } from './src/utils/addPhotos';
 import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoUpload, runAutoUpload, removeLegacyPending } from './src/services/autoUpload';
 import { useUploadFacts } from './src/services/uploadStatus';
 import { uploadStatusLine, isUploadOff } from './src/utils/uploadStatus';
@@ -84,7 +83,7 @@ import { groupPhotosByDay, rowLayouts, sortByTakenAt } from './src/utils/photoRo
 import { PHOTO_BUCKET, storagePathOf, loadMoveAlbums, movePhotos, deletePhotos, deleteOnePhoto, deleteWholeAlbum, moveMessage, notYours, deleteQuestion, deleteMessage } from './src/services/photoFiles';
 import { sharesFile, sharePhotoFile } from './src/services/sharePhoto';
 import { slidesOf } from './src/utils/slideshow';
-import { registerGeofences, enableBackgroundUpload, isBackgroundUploadEnabled } from './src/services/geofencing';
+import { registerGeofences, enableBackgroundUpload } from './src/services/geofencing';
 
 const LOCATION_TASK = 'background-location-task';
 
@@ -106,11 +105,9 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 30 · fotos para imprimir';
+const BUILD_TAG = 'build 31 · agregar fotos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
-// Cache de GPS por asset.id (leer EXIF es lento) -> el 2º escaneo es instantáneo.
-const _assetGpsCache = new Map(); // asset.id -> {latitude,longitude} | null
 
 async function signOne(value) {
   const path = storagePathOf(value);
@@ -433,31 +430,6 @@ const Tab = createBottomTabNavigator();
 const Stack = createNativeStackNavigator();
 const HomeStackNav = createNativeStackNavigator();
 const ProfileStackNav = createNativeStackNavigator();
-
-// ─── Memoria local de fotos subidas y descartadas ─────────────────────────────
-const DISMISSED_PHOTOS_KEY    = 'alboom_dismissed_photos'; // IDs de fotos que el usuario descartó
-const UPLOADED_ASSETS_KEY     = 'alboom_uploaded_assets'; // IDs de fotos ya subidas (cache local)
-
-// ── Fotos ya subidas localmente ─────────────────────────────────────────────
-// Capa local que complementa el chequeo en BD para ser 100% robustos:
-// aunque por algún motivo `wasUploaded` (basado en timestamp) falle, este set
-// garantiza que una foto ya subida no vuelve a aparecer en la lista de candidatos.
-const loadUploadedAssetIds = async () => {
-  try {
-    const raw = await AsyncStorage.getItem(UPLOADED_ASSETS_KEY);
-    return new Set(raw ? JSON.parse(raw) : []);
-  } catch (_) { return new Set(); }
-};
-const addUploadedAssetIds = async (assetIds) => {
-  if (!Array.isArray(assetIds) || assetIds.length === 0) return;
-  try {
-    const set = await loadUploadedAssetIds();
-    for (const id of assetIds) if (id) set.add(String(id));
-    // Limitar a 5000 IDs (FIFO) para no crecer indefinidamente
-    const arr = Array.from(set).slice(-5000);
-    await AsyncStorage.setItem(UPLOADED_ASSETS_KEY, JSON.stringify(arr));
-  } catch (_) {}
-};
 
 // ── Pantalla para editar un álbum existente ──────────────────────────────
 // Dueño: todos los ajustes. Editor: nombre, emoji, calidad y fechas.
@@ -2857,6 +2829,12 @@ function AlbumDetailScreen({ route, navigation }) {
     return () => sub.remove();
   }, []); // eslint-disable-line
 
+  // Llegaron fotos por "Agregar fotos": mostrarlas, como hace la cámara de aquí
+  React.useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('photosAdded', ({ albumId }) => { if (albumId === album.id) loadPhotos(); });
+    return () => sub.remove();
+  }, []); // eslint-disable-line
+
   // ── Selección múltiple: helpers ────────────────────────────────────────────
   const toggleSelectPhoto = (photoId) => {
     setSelectedPhotos(prev => {
@@ -2969,22 +2947,8 @@ function AlbumDetailScreen({ route, navigation }) {
   const uploadCameraAsset = async (asset) => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) throw new Error('Sin sesión');
-    const fileName = `${Date.now()}_cam.jpg`;
-    const path = `${album.id}/${user.id}/${fileName}`;
-    const arrayBuffer = await compressedBuffer(asset.uri, album.uploadQuality);
-    const { error: uploadError } = await supabase.storage
-      .from('alubum-photos')
-      .upload(path, arrayBuffer, { contentType: 'image/jpeg', upsert: false });
-    if (uploadError) throw uploadError;
-    const { error: insertError } = await supabase.from('photos').insert({
-      album_id: album.id,
-      uploaded_by: user.id,
-      storage_path: path,
-      file_size: Math.round(arrayBuffer.byteLength),
-      media_type: 'photo',
-      taken_at: new Date().toISOString(),
-    });
-    if (insertError) throw insertError;
+    const now = Date.now();
+    await uploadToAlbum({ album, userId: user.id, uri: asset.uri, path: `${album.id}/${user.id}/${now}_cam.jpg`, takenAt: now });
     notifyAlbumCollaborators(
       album.id, user.id,
       `📸 ${album.emoji} ${album.name}`,
@@ -3519,7 +3483,7 @@ function AlbumDetailScreen({ route, navigation }) {
       {canUpload && showManualUpload && (
         <TouchableOpacity
           style={[styles.btnPrimary, {marginTop: 12, marginBottom: 4, padding: 0, height: 48, justifyContent: 'center'}]}
-          onPress={() => navigation.navigate('Subir', { albumId: album.id })}>
+          onPress={() => openAddPhotos(album.id)}>
           <Text style={styles.btnText}>Subir fotos</Text>
         </TouchableOpacity>
       )}
@@ -3706,9 +3670,9 @@ function AlbumDetailScreen({ route, navigation }) {
             {/* Lo que antes estaba sobre las fotos */}
             <View style={[styles.configBlock, {marginBottom: 20}]}>
               {[
-                canUpload && ['Subir fotos', () => { setShowMenu(false); navigation.navigate('Subir', { albumId: album.id }); }],
+                // Subir y Slideshow esperan a que se cierre Opciones: en iPhone no se abren dos ventanas a la vez
+                canUpload && ['Subir fotos', () => { setShowMenu(false); setTimeout(() => openAddPhotos(album.id), 350); }],
                 photos.length > 0 && [viewMode === 'grid' ? 'Ver timeline' : 'Ver cuadrícula', () => { setShowMenu(false); setViewMode(v => (v === 'grid' ? 'timeline' : 'grid')); }],
-                // Espera a que se cierre Opciones: en iPhone no se abren dos ventanas a la vez
                 photos.length > 0 && ['Slideshow', () => { setShowMenu(false); setTimeout(() => setShowSlideshow(true), 350); }],
                 ['Ver estadísticas', () => openFromMenu('AlbumStats')],
               ].filter(Boolean).map(([label, onPress], i, list) => (
@@ -4069,1740 +4033,6 @@ function MapScreen() {
           </View>
         )}
       />
-    </View>
-  );
-}
-
-function UploadScreen({ route }) {
-  const C = useC();
-  const styles = useStyles();
-  const insets = useSafeAreaInsets();
-  const manualAlbumId = route?.params?.albumId || null;
-  const [useTime, setUseTime] = React.useState(true);
-  const [useGeo, setUseGeo] = React.useState(true);
-  const [uploading, setUploading] = React.useState(false);
-  const [progress, setProgress] = React.useState(0);
-  const [location, setLocation] = React.useState(null);
-  const [geoStatus, setGeoStatus] = React.useState('Sin ubicacion');
-  const [locationPermission, setLocationPermission] = React.useState(null);
-  const [mediaPermission, setMediaPermission] = React.useState(null);
-  const [recentPhotos, setRecentPhotos] = React.useState([]);
-  const [loadingRecent, setLoadingRecent] = React.useState(false);
-  const [autoUploadActive, setAutoUploadActive] = React.useState(false);
-  const [activeAlbum, setActiveAlbum] = React.useState(null);
-  const [uploadStatus, setUploadStatus] = React.useState('');
-  const [albums, setAlbums] = React.useState([]);
-  const [compressionQuality, setCompressionQuality] = React.useState(null); // null: la de cada álbum
-  const [savedBytes, setSavedBytes] = React.useState(null);
-  const [showPreview, setShowPreview] = React.useState(false);
-  const [previewCandidates, setPreviewCandidates] = React.useState([]); // [{asset, targetAlbums, selected}]
-  const [preparingPreview, setPreparingPreview] = React.useState(false);
-  const [albumPickerIdx, setAlbumPickerIdx] = React.useState(null); // índice del candidato sin GPS esperando album
-  const [refreshing, setRefreshing] = React.useState(false);
-  const [showAllPhotos, setShowAllPhotos] = React.useState(false); // bypass dismissed + mostrar todas
-  const [diagnosticInfo, setDiagnosticInfo] = React.useState(null); // info última corrida
-  const [mediaAccessLevel, setMediaAccessLevel] = React.useState(null); // 'all' | 'limited' | 'none'
-  const [cameraAlbumName, setCameraAlbumName] = React.useState(undefined); // null = no encontrado, string = encontrado
-  const [queueSummary, setQueueSummary] = React.useState({ queued: 0, processing: 0, retrying: 0, failed: 0, total: 0, lastError: null });
-  const [queueItems, setQueueItems] = React.useState([]);
-  const queueProcessingRef = React.useRef(false);
-  // Contador animado de fotos en cola de subida
-  const [uploadRemaining, setUploadRemaining] = React.useState(0);
-  // Tamaño de thumbnail en el grid de preview (2 columnas)
-  const previewThumb = (Dimensions.get('window').width - 30) / 2;
-
-  // ── Estado solo de interfaz (no participa en la lógica de subida) ─────────
-  const [showAdvanced, setShowAdvanced] = React.useState(false);       // "Opciones avanzadas", cerrada por defecto
-  const [showOtherPhotos, setShowOtherPhotos] = React.useState(false); // "Otras fotos" en la hoja de revisión
-  const [gpsScanStatus, setGpsScanStatus] = React.useState('');        // "GPS leído / Sin GPS" del último análisis
-  const [readyCount, setReadyCount] = React.useState(null);            // fotos listas para subir; null = aún sin revisar
-  const [toast, setToast] = React.useState({ visible: false, message: '' });
-  const showToast = (message) => setToast({ visible: true, message });
-
-  // Subida en segundo plano (geofencing)
-  const [bgUploadOn, setBgUploadOn] = React.useState(false);
-  React.useEffect(() => {
-    isBackgroundUploadEnabled().then(setBgUploadOn).catch(() => {});
-  }, []);
-  const handleEnableBgUpload = async () => {
-    const res = await enableBackgroundUpload();
-    if (res.ok) {
-      setBgUploadOn(true);
-      showToast('Subida en segundo plano activada');
-    } else if (res.reason === 'foreground' || res.reason === 'background') {
-      Alert.alert(
-        'Permiso necesario',
-        'Para subir en segundo plano necesitas dar permiso de ubicación en modo "Permitir siempre" desde los ajustes del teléfono.'
-      );
-    } else {
-      Alert.alert(
-        'Ningún álbum activado',
-        'Abre un álbum y activa "Subida automática" para que tus fotos se suban solas.'
-      );
-    }
-  };
-  // La app no tiene cómo apagar el geofencing: se explica dónde hacerlo.
-  const explainBgUploadOff = () => {
-    Alert.alert(
-      'Subida en segundo plano',
-      'Ya está activada. Para desactivarla, cambia el permiso de ubicación de alboom en los ajustes del teléfono.',
-      [
-        { text: 'Cerrar', style: 'cancel' },
-        { text: 'Abrir ajustes', onPress: () => Linking.openSettings() },
-      ]
-    );
-  };
-
-  const findActiveAlbum = (coords, albumList) => {
-    const now = new Date();
-    const list = albumList || albums;
-    for (const album of list) {
-      // Si el álbum tiene zona, verificar; si no tiene, se considera "en zona" siempre
-      const inZone = albumHasZone(album) ? isInZone(coords, album) : true;
-      // Si dateFilter está desactivado o no tiene fechas, siempre está "en horario"
-      const inTime = !album.dateFilter || !album.startDate || !album.endDate
-        ? true
-        : (() => { const sd = new Date(album.startDate); sd.setHours(0,0,0,0); const ed = new Date(album.endDate); ed.setHours(23,59,59,999); return now >= sd && now <= ed; })();
-      if (inZone && inTime) return { album, inZone, inTime };
-      if (inZone) return { album, inZone, inTime: false };
-    }
-    return null;
-  };
-
-  const getCurrentLocation = async (albumList) => {
-    setGeoStatus('Obteniendo ubicacion...');
-    try {
-      const loc = await Location.getCurrentPositionAsync({accuracy: Location.Accuracy.High});
-      setLocation(loc.coords);
-      const match = findActiveAlbum(loc.coords, albumList);
-      if (match) {
-        setActiveAlbum(match.album);
-        const zoneLabel = match.album.zone_type === 'polygon' ? 'polígono' : 'radio';
-        if (match.inZone && match.inTime) {
-          setGeoStatus('Dentro del ' + zoneLabel + ' de "' + match.album.name + '" ✓');
-        } else if (match.inZone && !match.inTime) {
-          setGeoStatus('"' + match.album.name + '" (' + zoneLabel + ') — fuera de horario');
-        }
-      } else {
-        setActiveAlbum(null);
-        setGeoStatus('No estás en la zona de ningún album');
-      }
-    } catch (e) {
-      setGeoStatus('Error al obtener ubicacion');
-    }
-  };
-
-  // Lee un archivo local como ArrayBuffer (fetch funciona en RN 0.73+)
-  const refreshUploadQueueSummary = async () => {
-    try {
-      const { summary, items } = await getPendingUploads(12);
-      setQueueSummary(summary);
-      setQueueItems(items);
-      return summary;
-    } catch (e) {
-      console.log('pending_uploads summary error:', e?.message || e);
-      return null;
-    }
-  };
-
-  // Sube ahora lo que esté pendiente de la subida automática (src/services/autoUpload.js)
-  const processPendingUploadQueue = async ({ silent = false } = {}) => {
-    if (queueProcessingRef.current) return;
-    queueProcessingRef.current = true;
-    if (!silent) { setAutoUploadActive(true); setUploading(true); setProgress(0); }
-    const result = await runAutoUpload(silent ? {} : { onProgress: (n) => setUploadStatus('Procesando cola ' + n + '...') });
-    if (!silent) {
-      const { uploaded, failed, lastError } = result;
-      setProgress(100);
-      setUploadStatus(uploaded > 0
-        ? '✓ ' + uploaded + ' subida' + (uploaded !== 1 ? 's' : '') + (failed > 0 ? ' · ' + failed + ' en reintento' : '')
-        : lastError ? 'No se pudo completar la cola. (' + lastError + ')' : 'No hay subidas pendientes.');
-      setUploading(false);
-      setAutoUploadActive(false);
-    }
-    await refreshUploadQueueSummary();
-    queueProcessingRef.current = false;
-  };
-
-  const loadRecentPhotos = async () => {
-    setLoadingRecent(true);
-    try {
-      // Escaneo acotado (todas las de zona + últimas 400 sin zona). Evita cargar
-      // miles de fotos y miles de lecturas de GPS → pantalla mucho más liviana.
-      const assets = await scanCameraPhotos(getZonedAlbums());
-      setRecentPhotos(assets);
-      // Detectar el nivel de acceso de la galería (granted-all vs limited)
-      try {
-        const perm = await MediaLibrary.getPermissionsAsync();
-        // Android 14+ y iOS exponen accessPrivileges: 'all' | 'limited' | 'none'
-        const level = perm?.accessPrivileges || (perm?.granted ? 'all' : 'none');
-        setMediaAccessLevel(level);
-      } catch (_) {}
-    } catch (e) {
-      console.log('Error cargando fotos:', e);
-    } finally {
-      setLoadingRecent(false);
-    }
-  };
-
-  const loadUserAlbums = async () => {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return [];
-
-      // Álbumes propios
-      const { data: ownData } = await supabase
-        .from('albums')
-        .select('*')
-        .eq('owner_id', user.id)
-        .order('created_at', { ascending: false });
-
-      // Álbumes donde es colaborador
-      const { data: collabRows } = await supabase
-        .from('album_collaborators')
-        .select('album_id')
-        .eq('user_id', user.id);
-
-      let collabData = [];
-      if (collabRows && collabRows.length > 0) {
-        const ids = collabRows.map(r => r.album_id);
-        const { data: cd } = await supabase
-          .from('albums')
-          .select('*')
-          .in('id', ids);
-        if (cd) collabData = cd;
-      }
-
-      const seen = new Set();
-      const all = [...(ownData || []), ...collabData].filter(r => {
-        if (seen.has(r.id)) return false;
-        seen.add(r.id);
-        return true;
-      });
-
-      const normalized = all.map(dbToAlbum);
-      setAlbums(normalized);
-      return normalized;
-    } catch (e) {
-      console.log('Error cargando albumes en Upload:', e);
-    }
-    return [];
-  };
-
-  const requestPermissions = async (albumList) => {
-    const locPerm = await Location.requestForegroundPermissionsAsync();
-    setLocationPermission(locPerm.status);
-    // Pedir acceso completo a la galería (necesario para GPS de fotos)
-    const mediaPerm = await MediaLibrary.requestPermissionsAsync(false);
-    setMediaPermission(mediaPerm.status);
-    // Detectar nivel de acceso (Android 14+ y iOS soportan 'limited')
-    const level = mediaPerm?.accessPrivileges || (mediaPerm.status === 'granted' ? 'all' : 'none');
-    setMediaAccessLevel(level);
-    if (locPerm.status === 'granted') getCurrentLocation(albumList);
-    if (mediaPerm.status === 'granted') loadRecentPhotos();
-  };
-
-  // Detecta el álbum de cámara de forma robusta:
-  //   1) Nombre exacto coincide con "Camera"/"Cámara"/"DCIM" → usar ese
-  //   2) Fallback: inspeccionar la ruta del archivo del primer asset de cada álbum;
-  //      las fotos de cámara siempre viven en /DCIM/ (Android) o cumplen criterios
-  //      de iOS. Screenshots, WhatsApp, descargas se ignoran.
-  const findCameraAlbum = async () => {
-    try {
-      const allAlbums = await MediaLibrary.getAlbumsAsync({ includeSmartAlbums: false });
-      // Paso 1: match por nombre, eligiendo el de más fotos si hay varios
-      const NAME_REGEX = /^(camera|cámara|camara|dcim|samsung camera|fotos cámara)$/i;
-      const nameMatches = allAlbums
-        .filter(a => NAME_REGEX.test((a.title || '').trim()))
-        .sort((a, b) => (b.assetCount || 0) - (a.assetCount || 0));
-      if (nameMatches[0]) return nameMatches[0];
-
-      // Paso 2: identificar por la ruta real del archivo (más confiable que el nombre)
-      // Android: las fotos de cámara están en /DCIM/Camera/... — WhatsApp, screenshots,
-      // descargas viven en otros directorios. Ordenamos por assetCount descendente
-      // para revisar primero los álbumes con más fotos (más probable que sea el de cámara).
-      const sortedBySize = [...allAlbums].sort((a, b) => (b.assetCount || 0) - (a.assetCount || 0));
-      for (const album of sortedBySize) {
-        try {
-          const { assets: sample } = await MediaLibrary.getAssetsAsync({
-            album: album,
-            first: 1,
-          });
-          if (!sample?.[0]) continue;
-          const info = await MediaLibrary.getAssetInfoAsync(sample[0]);
-          const path = String(info?.localUri || info?.uri || sample[0].uri || '').toLowerCase();
-          // Camera = en DCIM, NO en subcarpeta de app social/screenshots
-          const isCameraPath =
-            path.includes('/dcim/') &&
-            !/whatsapp|telegram|messenger|screenshot|signal|wechat|line|facebook/.test(path);
-          if (isCameraPath) return album;
-        } catch (_) {}
-      }
-      return null;
-    } catch (e) {
-      return null;
-    }
-  };
-
-  // Además de limitarse al álbum de cámara, el análisis automático revisa archivo por
-  // archivo (carpeta de origen y nombre) y descarta capturas de pantalla, descargas y
-  // archivos de otras apps. En la subida manual (abierta desde un álbum) no se
-  // descarta nada aquí: las capturas piden confirmación al subir (executeUpload).
-  const passesCameraFilter = (asset) => !!manualAlbumId || classifyMedia(asset).verdict !== 'other';
-
-  // Obtiene EXCLUSIVAMENTE fotos tomadas con la cámara del dispositivo.
-  // Filtra por álbum/ruta — no por GPS ni heurísticas de EXIF (más robusto).
-  // Si no detecta álbum de cámara, devuelve [] y `setCameraAlbumName(null)`.
-  // Carga TODAS las fotos de la cámara paginando con endCursor (sin tope artificial
-  // de 200; un viaje puede tener miles). onPage(parcial) permite ir actualizando la
-  // UI a medida que llegan las páginas (estilo "scroll infinito"). PHOTO_LOAD_MAX es
-  // un tope de seguridad para librerías enormes.
-  const PHOTO_LOAD_PAGE = 200;
-  const PHOTO_LOAD_MAX = 10000;
-  const getCameraPhotos = async (onPage) => {
-    const cameraAlbum = await findCameraAlbum();
-    if (!cameraAlbum) {
-      setCameraAlbumName(null);
-      return [];
-    }
-    setCameraAlbumName(cameraAlbum.title);
-    let all = [];
-    let after;
-    try {
-      while (all.length < PHOTO_LOAD_MAX) {
-        const page = await MediaLibrary.getAssetsAsync({
-          album: cameraAlbum,
-          mediaType: [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video],
-          sortBy: [['creationTime', false]],
-          first: PHOTO_LOAD_PAGE,
-          after,
-        });
-        const assets = page?.assets || [];
-        if (assets.length === 0) break;
-        all = all.concat(assets.filter(passesCameraFilter));
-        if (onPage) onPage(all);
-        if (!page.hasNextPage) break;
-        after = page.endCursor;
-      }
-      return all;
-    } catch (e) {
-      console.log('getCameraPhotos error:', e?.message || e);
-      return all;
-    }
-  };
-
-  // Álbumes con zona relevantes para el escaneo (según modo y si la validación
-  // de zona está activa). Si no hay ninguno, el escaneo cae a "últimas 400".
-  const getZonedAlbums = () => {
-    if (!useGeo) return [];
-    if (manualAlbumId && activeAlbum) return albumHasZone(activeAlbum) ? [activeAlbum] : [];
-    return albums.filter(a => a.isActive !== false && albumHasZone(a));
-  };
-
-  // Escaneo acotado de fotos de cámara (recientes primero) con la regla del usuario:
-  //   • TODAS las fotos dentro de la zona de algún álbum relevante.
-  //   • Las que NO están en zona (sin GPS o fuera): solo las últimas NONZONE_CAP.
-  // Lee el GPS durante el escaneo y lo adjunta como asset._exifLocation, para que
-  // prepareUploadCandidates lo reutilice y no lo vuelva a leer.
-  // Corte de costo: si NO hay zonas → no lee GPS, trae las últimas NONZONE_CAP.
-  // Con zonas + fechas → corta al pasar la ventana del evento. Tope duro de seguridad.
-  const NONZONE_CAP = 400;
-  const SCAN_HARD_CAP = 4000;
-  const scanCameraPhotos = async (zonedAlbums, onProgress) => {
-    const cameraAlbum = await findCameraAlbum();
-    if (!cameraAlbum) { setCameraAlbumName(null); return []; }
-    setCameraAlbumName(cameraAlbum.title);
-
-    // Caso barato: sin zonas → solo últimas NONZONE_CAP, sin leer GPS.
-    if (!zonedAlbums || zonedAlbums.length === 0) {
-      try {
-        const page = await MediaLibrary.getAssetsAsync({
-          album: cameraAlbum,
-          mediaType: [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video],
-          sortBy: [['creationTime', false]],
-          first: NONZONE_CAP,
-        });
-        return (page?.assets || []).filter(passesCameraFilter);
-      } catch (e) { console.log('scanCameraPhotos(simple) error:', e?.message || e); return []; }
-    }
-
-    // Piso de fecha: inicio más antiguo entre álbumes con zona Y filtro de fecha.
-    // Si algún álbum con zona NO tiene filtro de fecha, no hay piso (puede haber
-    // fotos en zona de cualquier época) → escaneamos hasta el tope duro.
-    let dateFloor = null, anyZoneWithoutDate = false;
-    for (const a of zonedAlbums) {
-      if (a.dateFilter && a.startDate && a.endDate) {
-        const s = albumDateStart(a.startDate).getTime();
-        dateFloor = dateFloor == null ? s : Math.min(dateFloor, s);
-      } else { anyZoneWithoutDate = true; }
-    }
-
-    // SOLO fotos con GPS (las sin ubicación no se cargan). Si hay álbum con zona
-    // sin filtro de fecha, no hay piso → acotamos el escaneo a NODATE_SCAN_CAP
-    // para que sea responsivo (el GPS se lee con getAssetInfoAsync, que es lento).
-    const cap = anyZoneWithoutDate ? 1500 : SCAN_HARD_CAP;
-    const withGps = [];
-    let after, scanned = 0;
-    try {
-      while (scanned < cap) {
-        const page = await MediaLibrary.getAssetsAsync({
-          album: cameraAlbum,
-          mediaType: [MediaLibrary.MediaType.photo, MediaLibrary.MediaType.video],
-          sortBy: [['creationTime', false]],
-          first: PHOTO_LOAD_PAGE, after,
-        });
-        const assets = page?.assets || [];
-        if (assets.length === 0) break;
-        for (const asset of assets) {
-          scanned++;
-          if (!passesCameraFilter(asset)) { if (onProgress) onProgress(scanned); continue; }
-          // GPS desde cache; si no está, leer EXIF (lento) y cachear.
-          let assetLocation = _assetGpsCache.get(asset.id);
-          if (assetLocation === undefined) {
-            assetLocation = null;
-            try {
-              const info = await MediaLibrary.getAssetInfoAsync(asset, { shouldDownloadFromNetwork: false });
-              let loc = info?.location; if (loc?.coords) loc = loc.coords;
-              if (loc?.latitude != null) assetLocation = { latitude: Number(loc.latitude), longitude: Number(loc.longitude) };
-            } catch {}
-            _assetGpsCache.set(asset.id, assetLocation);
-          }
-          asset._exifLocation = assetLocation;
-          if (assetLocation) withGps.push(asset); // solo con GPS
-          if (onProgress) onProgress(scanned);
-        }
-        const lastTs = new Date(assets[assets.length - 1].creationTime).getTime();
-        if (dateFloor != null && lastTs < dateFloor) break; // pasamos la ventana del evento
-        if (!page.hasNextPage) break;
-        after = page.endCursor;
-      }
-    } catch (e) { console.log('scanCameraPhotos error:', e?.message || e); }
-    return withGps.sort((a, b) => new Date(b.creationTime) - new Date(a.creationTime));
-  };
-
-  // Filtra fotos por rango de fechas del album (sync, no necesita EXIF)
-  const passesDateFilter = (asset, album) => assetPassesDateFilter(asset, album, useTime);
-
-  // ── Feature 3: distribuir fotos por EXIF GPS a múltiples álbumes ──────────────
-  const prepareUploadCandidates = async () => {
-    setPreparingPreview(true);
-    setUploadStatus('Cargando fotos...');
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { setPreparingPreview(false); return; }
-
-    // 1. Cargar SOLO fotos de la cámara del dispositivo (no galería completa ni Google Photos)
-    setUploadStatus('Cargando fotos de la cámara...');
-    let freshPhotos = [];
-    try {
-      // Pedir permiso explícitamente (incluye ACCESS_MEDIA_LOCATION para leer GPS)
-      const mediaPerm = await MediaLibrary.requestPermissionsAsync(false);
-      if (mediaPerm.status !== 'granted') {
-        setUploadStatus('Se necesita permiso de galería para continuar. Ve a Ajustes > Aplicaciones > alboom > Permisos.');
-        setPreparingPreview(false);
-        return;
-      }
-      // Escaneo acotado: todas las de zona + últimas 400 sin zona. Adjunta el GPS
-      // leído en asset._exifLocation, que el loop de abajo reutiliza (sin re-leer).
-      freshPhotos = await scanCameraPhotos(getZonedAlbums(), (n) => {
-        setUploadStatus('Analizando fotos de la cámara... (' + n + ')');
-      });
-    } catch (e) {
-      setUploadStatus('Error al leer fotos: ' + e.message);
-      setPreparingPreview(false);
-      return;
-    }
-
-    if (freshPhotos.length === 0) {
-      setUploadStatus('No se encontraron fotos de cámara. Toma fotos con la cámara del teléfono y vuelve a intentar.');
-      setPreparingPreview(false);
-      return;
-    }
-
-    // 2. Obtener GPS actual si no está disponible (fallback para fotos sin EXIF)
-    let currentLocation = location;
-    if (!currentLocation) {
-      try {
-        const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-        currentLocation = { latitude: loc.coords.latitude, longitude: loc.coords.longitude };
-        setLocation(currentLocation);
-        setGeoStatus('GPS obtenido ✓');
-      } catch (e) { /* sin GPS */ }
-    }
-
-    // Modo manual: todas las fotos recientes → álbum específico.
-    // Si el álbum tiene zona, las fotos fuera del radio quedan VISIBLES pero
-    // sin tildar — el usuario puede subirlas igual si quiere, pero no se
-    // auto-seleccionan para evitar subir fotos de otros lugares por accidente.
-    if (manualAlbumId && activeAlbum) {
-      const hasZone = albumHasZone(activeAlbum);
-      const candidates = [];
-      for (const asset of freshPhotos) {
-        // Leer GPS de la foto (EXIF o MediaLibrary)
-        let assetLocation = asset._exifLocation || null;
-        if (!asset._fromPicker && !assetLocation) {
-          try {
-            const info = await MediaLibrary.getAssetInfoAsync(asset, { shouldDownloadFromNetwork: false });
-            const loc = info?.location;
-            if (loc && loc.latitude != null && loc.longitude != null) {
-              assetLocation = { latitude: Number(loc.latitude), longitude: Number(loc.longitude) };
-            }
-          } catch {}
-        }
-        const inZone = !hasZone || (!!assetLocation && isInZone(assetLocation, activeAlbum));
-        candidates.push({
-          id: asset.id, asset,
-          targetAlbums: [activeAlbum],
-          selected: inZone,
-          noGps: hasZone && !assetLocation,
-          noMatch: hasZone && !!assetLocation && !inZone,
-          gpsCoords: assetLocation,
-        });
-      }
-      setPreviewCandidates(candidates);
-      setShowPreview(true);
-      setPreparingPreview(false);
-      return;
-    }
-
-    // Modo auto: cada foto → álbumes cuya zona coincide con GPS de la foto (EXIF)
-    const { data: collabPaused } = await supabase
-      .from('album_collaborators')
-      .select('album_id, upload_paused, role')
-      .eq('user_id', user.id);
-    const pausedIds = new Set((collabPaused || []).filter(r => r.upload_paused).map(r => r.album_id));
-    // Álbumes donde solo soy "invitado" (view): no puedo subir
-    const viewOnlyIds = new Set(
-      (collabPaused || []).filter(r => normalizeRole(r.role) === 'view').map(r => r.album_id)
-    );
-
-    const activeAlbums = albums.filter(a =>
-      a.isActive !== false && !pausedIds.has(a.id) &&
-      (a.ownerId === user.id || !viewOnlyIds.has(a.id))
-    );
-    if (activeAlbums.length === 0) {
-      setUploadStatus('No hay álbumes activos disponibles.');
-      setPreparingPreview(false);
-      return;
-    }
-
-    // NOTA: NO llamar a requestPermissionsAsync(true) aquí — en Android 14+
-    // dispara el "Selector de fotos" del sistema, lo que rompe el flujo automático.
-    // El permiso ACCESS_MEDIA_LOCATION se otorga vía manifest (app.json plugin config).
-
-    // ── Fotos ya subidas por este usuario → excluirlas ────────────────────────
-    const activeAlbumIds = activeAlbums.map(a => a.id);
-    const { data: uploadedPhotos } = await supabase
-      .from('photos')
-      .select('taken_at, album_id, file_size, file_name')
-      .eq('uploaded_by', user.id);
-
-    // Clave robusta: redondear a segundos (no milisegundos) para tolerar diferencias
-    // de precisión entre creationTime de MediaLibrary y taken_at en la BD
-    const tsKey = (ms) => Math.floor(ms / 1000);
-    const uploadedSet = new Set(
-      (uploadedPhotos || []).map(p => tsKey(new Date(p.taken_at).getTime()) + '|' + p.album_id)
-    );
-    // Set global: timestamps de fotos que el usuario YA subió a cualquier álbum.
-    // Independiente de AsyncStorage → sobrevive a reinstalaciones de la app.
-    const uploadedTimestamps = new Set(
-      (uploadedPhotos || []).map(p => tsKey(new Date(p.taken_at).getTime()))
-    );
-    const wasUploaded = (asset, albumId) =>
-      uploadedSet.has(tsKey(new Date(asset.creationTime).getTime()) + '|' + albumId);
-    const isUploadedAnywhere = (asset) =>
-      activeAlbumIds.some(id => wasUploaded(asset, id));
-
-    // Cargar IDs de fotos que el usuario descartó permanentemente
-    // (si showAllPhotos = true, ignorar la lista de descartadas para mostrar absolutamente todo)
-    let dismissedIds = new Set();
-    if (!showAllPhotos) {
-      try {
-        const dismissedStr = await AsyncStorage.getItem(DISMISSED_PHOTOS_KEY);
-        if (dismissedStr) dismissedIds = new Set(JSON.parse(dismissedStr));
-      } catch (_) {}
-    }
-
-    // Cargar IDs de fotos ya subidas localmente (cache redundante con la BD)
-    const uploadedAssetIds = await loadUploadedAssetIds();
-
-    const candidates = [];
-    setUploadStatus('Analizando ' + freshPhotos.length + ' fotos en ' + activeAlbums.length + ' álbumes...');
-    let geoFailCount = 0, timeFailCount = 0, gpsReadCount = 0, noGpsCount = 0, alreadyUploadedCount = 0, dismissedCount = 0;
-    for (const asset of freshPhotos) {
-      // Saltar fotos que el usuario descartó permanentemente
-      if (dismissedIds.has(asset.id)) { dismissedCount++; continue; }
-      // Saltar fotos ya subidas (cache local) — capa adicional de seguridad
-      if (uploadedAssetIds.has(String(asset.id))) { alreadyUploadedCount++; continue; }
-      // Saltar fotos ya subidas a cualquier álbum (chequeo global por timestamp en BD).
-      // Se omite solo si el usuario pidió explícitamente "Mostrar todas".
-      if (!showAllPhotos && uploadedTimestamps.has(tsKey(new Date(asset.creationTime).getTime()))) {
-        alreadyUploadedCount++;
-        continue;
-      }
-      // Para assets del picker la ubicación viene del EXIF directamente
-      let assetLocation = asset._exifLocation || null;
-      if (!asset._fromPicker && !assetLocation) {
-        try {
-          const info = await MediaLibrary.getAssetInfoAsync(asset, { shouldDownloadFromNetwork: false });
-          // Samsung/Android puede devolver location en distintos formatos
-          let loc = info?.location;
-          if (loc?.coords) loc = loc.coords;
-          if (loc?.latitude != null) {
-            assetLocation = { latitude: Number(loc.latitude), longitude: Number(loc.longitude) };
-          } else if (info?.exif) {
-            // Fallback: leer directamente del EXIF si está disponible
-            const exif = info.exif;
-            const rawLat = exif?.GPSLatitude ?? exif?.['{GPS}']?.Latitude;
-            const rawLon = exif?.GPSLongitude ?? exif?.['{GPS}']?.Longitude;
-            const latRef = exif?.GPSLatitudeRef ?? exif?.['{GPS}']?.LatitudeRef ?? 'N';
-            const lonRef = exif?.GPSLongitudeRef ?? exif?.['{GPS}']?.LongitudeRef ?? 'W';
-            if (rawLat != null && rawLon != null) {
-              assetLocation = {
-                latitude: Number(rawLat) * (latRef === 'S' ? -1 : 1),
-                longitude: Number(rawLon) * (lonRef === 'W' ? -1 : 1),
-              };
-            }
-          }
-        } catch (e) {}
-      }
-
-      const locToCheck = assetLocation;
-      const photoHasGps = locToCheck != null;
-      if (photoHasGps) gpsReadCount++; else noGpsCount++;
-      // Actualizar estado con diagnóstico en tiempo real
-      setGpsScanStatus('GPS leído: ' + gpsReadCount + ' fotos ✓  |  Sin GPS: ' + noGpsCount + ' fotos');
-
-      // Lógica de matching según combinación de filtros activos
-      // Reglas:
-      //   useGeo + useTime → debe cumplir AMBAS condiciones
-      //   solo useGeo      → solo condición de zona
-      //   solo useTime     → solo condición de fecha
-      //   ninguno          → incluir en todos los álbumes activos
-
-      const matchingAlbums = activeAlbums.filter(album => {
-        // ── Filtro geográfico ──────────────────────────────────────────────
-        if (useGeo && albumHasZone(album)) {
-          if (!photoHasGps) {
-            // Foto sin GPS leído: NO puede verificarse zona → excluir si solo hay geo
-            // Solo incluir si también hay filtro de tiempo y la fecha coincide
-            if (!useTime) { geoFailCount++; return false; }
-            // Si hay tiempo también, dejar que el filtro de tiempo decida
-          } else {
-            if (!isInZone(locToCheck, album)) { geoFailCount++; return false; }
-          }
-        }
-
-        // ── Filtro de fecha ────────────────────────────────────────────────
-        if (useTime) {
-          if (!album.dateFilter || !album.startDate || !album.endDate) return true;
-          const takenAt = new Date(asset.creationTime);
-          if (!(takenAt >= albumDateStart(album.startDate) && takenAt <= albumDateEnd(album.endDate))) {
-            timeFailCount++;
-            return false;
-          }
-        }
-
-        return true;
-      });
-
-      // Filtrar álbumes donde la foto YA fue subida
-      const freshAlbums = matchingAlbums.filter(album => !wasUploaded(asset, album.id));
-
-      if (photoHasGps && freshAlbums.length > 0) {
-        // GPS + coincide con álbum(es) nuevos → asignación automática
-        candidates.push({
-          id: asset.id, asset, targetAlbums: freshAlbums,
-          selected: true, noGps: false, noMatch: false, gpsCoords: locToCheck,
-        });
-      } else if (photoHasGps && matchingAlbums.length > 0 && freshAlbums.length === 0) {
-        // GPS + coincide con álbumes pero ya fue subida a todos ellos → omitir
-        alreadyUploadedCount++;
-      } else if (photoHasGps && matchingAlbums.length === 0) {
-        // GPS + no coincide con ninguna zona → mostrar para asignación manual
-        // (NO descartar silenciosamente — el usuario puede asignarla manualmente)
-        if (!isUploadedAnywhere(asset)) {
-          candidates.push({
-            id: asset.id, asset, targetAlbums: [],
-            selected: false, noGps: false, noMatch: true, gpsCoords: locToCheck,
-          });
-        } else {
-          alreadyUploadedCount++;
-        }
-      } else if (!photoHasGps) {
-        // Sin GPS → mostrar para asignación manual SIN auto-asignar.
-        // Importante: NO inferir el álbum por la ubicación actual del dispositivo.
-        // Inferir desde el GPS actual hace que screenshots, fotos descargadas,
-        // etc. se auto-asignen al álbum donde estás físicamente, lo que es incorrecto.
-        // Si la foto no tiene GPS propio, el USUARIO debe decidir el álbum manualmente.
-        if (!isUploadedAnywhere(asset)) {
-          candidates.push({
-            id: asset.id, asset,
-            targetAlbums: [],          // sin auto-asignar
-            selected: false,           // sin auto-seleccionar
-            noGps: true, noMatch: false,
-            gpsCoords: null,
-            inferred: false,
-          });
-        } else {
-          alreadyUploadedCount++;
-        }
-      }
-    }
-
-    // Guardar info de diagnóstico para mostrar al usuario
-    const diag = {
-      total: freshPhotos.length,
-      withGps: gpsReadCount,
-      withoutGps: noGpsCount,
-      uploaded: alreadyUploadedCount,
-      dismissed: dismissedCount,
-      geoFail: geoFailCount,
-      timeFail: timeFailCount,
-      candidates: candidates.length,
-    };
-    setDiagnosticInfo(diag);
-
-    if (candidates.length === 0) {
-      let reason = 'No hay fotos nuevas para subir.';
-      if (freshPhotos.length === 0) {
-        reason = 'No se detectaron fotos en el teléfono. Verifica permisos en Ajustes.';
-      } else if (dismissedCount === freshPhotos.length) {
-        reason = 'Todas las fotos están descartadas. Puedes restaurarlas en Opciones avanzadas.';
-      } else if (alreadyUploadedCount > 0 && alreadyUploadedCount === freshPhotos.length - dismissedCount) {
-        reason = 'Todas tus fotos ya fueron subidas (' + alreadyUploadedCount + ').';
-      } else if (alreadyUploadedCount > 0) {
-        reason = alreadyUploadedCount + ' ya subidas, ' + dismissedCount + ' descartadas. Las demás no coinciden con ningún álbum activo.';
-      } else if (useGeo && geoFailCount > 0 && timeFailCount === 0) {
-        reason = 'Ninguna foto está dentro de la zona de tus álbumes. Prueba desactivar "Validar zona" en Opciones avanzadas.';
-      } else if (useTime && timeFailCount > 0 && geoFailCount === 0) {
-        reason = 'Ninguna foto está dentro del horario de tus álbumes. Prueba desactivar "Validar horario" en Opciones avanzadas.';
-      } else if (useGeo && useTime && (geoFailCount > 0 || timeFailCount > 0)) {
-        reason = 'Ninguna foto coincide con la zona y horario. Prueba desactivar los filtros en Opciones avanzadas.';
-      } else if (freshPhotos.length > 0) {
-        reason = 'Las ' + freshPhotos.length + ' fotos no coinciden con ningún álbum activo.';
-      }
-      setUploadStatus(reason);
-      setPreparingPreview(false);
-      return;
-    }
-
-    setPreviewCandidates(candidates);
-    setShowPreview(true);
-    setPreparingPreview(false);
-  };
-
-  // ── Modo diagnóstico: mostrar TODAS las fotos sin filtros ──────────────────
-  // Útil cuando el usuario dice "tomé una foto y no aparece"
-  const prepareUploadAllPhotos = async () => {
-    setShowAllPhotos(true);
-    // forzar nueva ejecución después de actualizar el estado
-    setTimeout(() => prepareUploadCandidates().finally(() => setShowAllPhotos(false)), 50);
-  };
-
-  // Limpiar lista de fotos descartadas
-  const clearDismissedPhotos = async () => {
-    Alert.alert(
-      'Restaurar fotos descartadas',
-      '¿Quieres volver a ver todas las fotos que habías descartado con la X?',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Restaurar',
-          onPress: async () => {
-            try { await AsyncStorage.removeItem(DISMISSED_PHOTOS_KEY); } catch (_) {}
-            setUploadStatus('✓ Lista de descartadas borrada. Toca "Ver fotos a subir" de nuevo.');
-            setDiagnosticInfo(null);
-          },
-        },
-      ]
-    );
-  };
-
-  // ── Ejecutar subida desde la preview confirmada ────────────────────────────
-  const executeUpload = async (opts) => {
-    let toUpload = previewCandidates.filter(c => c.selected);
-    if (toUpload.length === 0) return;
-
-    // Se puede elegir cualquier imagen, pero una captura de pantalla nunca se sube
-    // sin que el usuario lo confirme. (onPress pasa el evento del toque como 'opts':
-    // por eso se compara con === true.)
-    const decided = !!opts && opts.screenshotsDecided === true;
-    const shots = toUpload.filter(c => classifyMedia(c.asset).screenshot);
-    if (shots.length > 0 && !decided) {
-      const one = shots.length === 1;
-      const allShots = shots.length === toUpload.length; // no hay nada más que subir
-      const what = allShots
-        ? (one ? 'La foto elegida parece una captura de pantalla.' : 'Las ' + shots.length + ' fotos elegidas parecen capturas de pantalla.')
-        : (one ? 'Una de las fotos elegidas parece una captura de pantalla.' : shots.length + ' de las fotos elegidas parecen capturas de pantalla.');
-      Alert.alert(
-        one ? 'Hay una captura de pantalla' : 'Hay ' + shots.length + ' capturas de pantalla',
-        what + ' ¿Quieres subir' + (one ? 'la' : 'las') + ' al álbum?',
-        [
-          { text: 'Cancelar', style: 'cancel' },
-          // "Subir sin capturas" solo tiene sentido si queda algo más que subir
-          ...(allShots ? [] : [
-            { text: 'Subir sin capturas', onPress: () => executeUpload({ screenshotsDecided: true, skipScreenshots: true }) },
-          ]),
-          { text: one ? 'Subirla igual' : 'Subirlas igual', onPress: () => executeUpload({ screenshotsDecided: true }) },
-        ]
-      );
-      return;
-    }
-    if (decided && opts.skipScreenshots === true) {
-      toUpload = toUpload.filter(c => !classifyMedia(c.asset).screenshot);
-      if (toUpload.length === 0) return;
-    }
-    setShowPreview(false);
-    setAutoUploadActive(true);
-    setUploading(true);
-    setProgress(0);
-    setUploadRemaining(toUpload.length);
-
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { setUploading(false); setAutoUploadActive(false); return; }
-
-    // Subida directa: foto por foto, insert directo en `photos` table.
-    // (NO usamos la cola pending_uploads porque requiere funciones SQL que aún
-    // no están desplegadas. Cuando se desplieguen, podemos reactivar el path de cola.)
-    let uploaded = 0, failed = 0, repeated = 0, lastError = '';
-    let totalOriginalBytes = 0, totalCompressedBytes = 0;
-    const affectedAlbumIds = new Set();
-    const successfulAssetIds = []; // IDs de fotos subidas con éxito (para cache local)
-
-    for (let i = 0; i < toUpload.length; i++) {
-      const { asset, targetAlbums } = toUpload[i];
-      setUploadStatus('Subiendo ' + (i + 1) + ' de ' + toUpload.length + '...');
-      try {
-        const assetIsVideo = asset.mediaType === 'video' || isVideoFile(asset.filename);
-
-        let arrayBuffer, fileExt, contentType;
-        const byQuality = {}; // un mismo archivo puede ir a álbumes de distinta calidad
-        const qualityFor = (album) => compressionQuality || album.uploadQuality || 'media';
-        if (assetIsVideo) {
-          // ── Video: subir sin comprimir ────────────────────────────────────────
-          setUploadStatus('Subiendo video ' + (i + 1) + ' de ' + toUpload.length + '...');
-          arrayBuffer = await fetch(asset.uri).then(r => r.arrayBuffer());
-          fileExt = (asset.filename?.split('.').pop()?.toLowerCase()) || 'mp4';
-          contentType = fileExt === 'mov' ? 'video/quicktime' : 'video/mp4';
-          if (asset.fileSize) { totalOriginalBytes += asset.fileSize; totalCompressedBytes += arrayBuffer.byteLength; }
-        } else {
-          // ── Foto: comprimir con la calidad de cada álbum ──────────────────────
-          setUploadStatus('Comprimiendo ' + (i + 1) + ' de ' + toUpload.length + '...');
-          let validationError = null;
-          for (const quality of new Set(targetAlbums.map(qualityFor))) {
-            byQuality[quality] = await compressedBuffer(asset.uri, quality);
-            validationError = validationError || validateImageBuffer(byQuality[quality]);
-          }
-          if (validationError) { lastError = validationError; failed++; continue; }
-          if (asset.fileSize && targetAlbums.length) {
-            totalOriginalBytes += asset.fileSize;
-            totalCompressedBytes += byQuality[qualityFor(targetAlbums[0])].byteLength;
-          }
-          fileExt = 'jpg'; contentType = 'image/jpeg';
-        }
-
-        // Ubicación: del EXIF (picker) o de MediaLibrary (solo fotos), o fallback al GPS actual
-        let assetLocation = asset._exifLocation || null;
-        if (!assetIsVideo && !asset._fromPicker && !assetLocation) {
-          try {
-            const info = await MediaLibrary.getAssetInfoAsync(asset);
-            assetLocation = info?.location || null;
-          } catch (e) {}
-        }
-
-        setUploadStatus('Subiendo ' + (i + 1) + ' de ' + toUpload.length + '...');
-        for (const album of targetAlbums) {
-          if (!assetIsVideo) arrayBuffer = byQuality[qualityFor(album)];
-          const baseName = asset.filename?.replace(/\.[^.]+$/, '') || (assetIsVideo ? 'video' : 'photo');
-          const fileName = Date.now() + '_' + baseName + '.' + fileExt;
-          const storagePath = album.id + '/' + user.id + '/' + fileName;
-          const { error: storageErr } = await supabase.storage
-            .from('alubum-photos')
-            .upload(storagePath, arrayBuffer, { contentType, upsert: false });
-          if (storageErr) { lastError = storageErr.message || JSON.stringify(storageErr); failed++; continue; }
-          const { error: dbErr } = await supabase.from('photos').insert({
-            album_id: album.id, uploaded_by: user.id, storage_path: storagePath,
-            asset_key: getAssetKey(asset), taken_at: new Date(asset.creationTime).toISOString(),
-            lat: assetIsVideo ? null : (assetLocation?.latitude ?? location?.latitude ?? null),
-            lon: assetIsVideo ? null : (assetLocation?.longitude ?? location?.longitude ?? null),
-            file_name: fileName, width: asset.width ?? null, height: asset.height ?? null,
-            file_size: arrayBuffer.byteLength,
-            media_type: assetIsVideo ? 'video' : 'photo',
-          });
-          if (dbErr?.code === '23505') { // ese mismo archivo ya estaba en el álbum
-            repeated++;
-            await supabase.storage.from('alubum-photos').remove([storagePath]);
-          } else if (dbErr) { lastError = 'DB: ' + (dbErr.message || JSON.stringify(dbErr)); failed++; }
-          else { uploaded++; affectedAlbumIds.add(album.id); }
-        }
-        // Si al menos UN álbum se subió exitosamente, marcar el asset como subido
-        if (asset?.id) successfulAssetIds.push(String(asset.id));
-      } catch (e) { lastError = e?.message || String(e); failed++; }
-      setProgress(Math.round(((i + 1) / toUpload.length) * 100));
-      setUploadRemaining(toUpload.length - (i + 1));
-    }
-
-    // Persistir los IDs en AsyncStorage para que no vuelvan a aparecer
-    await addUploadedAssetIds(successfulAssetIds);
-
-    if (totalOriginalBytes > 0 && totalCompressedBytes > 0)
-      setSavedBytes(totalOriginalBytes - totalCompressedBytes);
-
-    // Actualizar photo_count y notificar — batch por álbum afectado
-    const affectedAlbumIdList = [...affectedAlbumIds];
-    const uploaderName = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Alguien';
-    const mySuccessNotifs = affectedAlbumIdList.map(albumId => ({
-      user_id: user.id, type: 'upload_success',
-      title: uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + ' correctamente',
-      body: albums.find(a => a.id === albumId)?.name || '', data: { album_id: albumId }, read: false,
-    }));
-    await Promise.all([
-      // a) actualizar photo_count + auto-cover en todos los álbumes afectados
-      ...affectedAlbumIdList.map(async albumId => {
-        const { count } = await supabase.from('photos').select('*', { count: 'exact', head: true }).eq('album_id', albumId);
-        const { data: albumRow } = await supabase.from('albums').select('cover_url').eq('id', albumId).maybeSingle();
-        const updates = { photo_count: count };
-        if (!albumRow?.cover_url) {
-          const { data: firstPhoto } = await supabase
-            .from('photos').select('storage_path')
-            .eq('album_id', albumId)
-            .order('taken_at', { ascending: true })
-            .limit(1).maybeSingle();
-          if (firstPhoto?.storage_path) updates.cover_url = firstPhoto.storage_path;
-        }
-        await supabase.from('albums').update(updates).eq('id', albumId);
-      }),
-      // b) notificación de éxito al propio usuario (batch)
-      mySuccessNotifs.length > 0
-        ? supabase.from('notifications').insert(mySuccessNotifs)
-        : Promise.resolve(),
-    ]);
-    // c) notificar colaboradores de todos los álbumes (batch de tokens por álbum)
-    let allCollabs = [];
-    if (affectedAlbumIdList.length > 0) {
-      const { data } = await supabase
-        .from('album_collaborators')
-        .select('user_id, album_id')
-        .in('album_id', affectedAlbumIdList)
-        .neq('user_id', user.id);
-      allCollabs = data || [];
-    }
-    if (allCollabs?.length > 0) {
-      const pushTitle = uploaderName + ' subió ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '');
-      const collabNotifs = allCollabs.map(c => {
-        const album = albums.find(a => a.id === c.album_id);
-        return { user_id: c.user_id, type: 'new_photo', title: pushTitle, body: 'Album: ' + (album?.name || ''), data: { album_id: c.album_id }, read: false };
-      });
-      const pushMessages = allCollabs.map(c => {
-        const album = albums.find(a => a.id === c.album_id);
-        return {
-          userId: c.user_id,
-          title: pushTitle,
-          body: album?.name || '',
-          data: { album_id: c.album_id, album_name: album?.name || '', album_emoji: album?.emoji },
-        };
-      });
-      await Promise.all([
-        supabase.from('notifications').insert(collabNotifs),
-        sendPushBatch(pushMessages),
-      ]);
-    }
-
-    setUploading(false);
-    setAutoUploadActive(false);
-    const savingsStr = (totalOriginalBytes > 0 && totalCompressedBytes > 0 && totalOriginalBytes > totalCompressedBytes)
-      ? ' · ahorrado ' + formatBytes(totalOriginalBytes - totalCompressedBytes) : '';
-    if (uploaded > 0 && failed === 0)
-      setUploadStatus('✓ ' + uploaded + ' foto' + (uploaded !== 1 ? 's' : '') + ' subida' + (uploaded !== 1 ? 's' : '') + savingsStr);
-    else if (uploaded > 0)
-      setUploadStatus('✓ ' + uploaded + ' subidas' + savingsStr + (failed > 0 ? ' · ' + failed + ' fallaron' : ''));
-    else if (repeated > 0 && failed === 0)
-      setUploadStatus('Esas fotos ya estaban en el álbum.');
-    else
-      setUploadStatus('Error al subir.' + (lastError ? ' (' + lastError + ')' : ' Verifica tu conexión.'));
-  };
-
-  React.useEffect(() => {
-    loadUserAlbums().then(list => {
-      // Modo manual: preseleccionar el álbum recibido por parámetro
-      if (manualAlbumId) {
-        const found = list.find(a => a.id === manualAlbumId);
-        if (found) {
-          setActiveAlbum(found);
-          setGeoStatus('Álbum seleccionado: ' + found.emoji + ' ' + found.name);
-        }
-      }
-      requestPermissions(list).then(async () => {
-        await refreshUploadQueueSummary();
-        processPendingUploadQueue({ silent: true });
-      });
-    });
-  }, [manualAlbumId]);
-
-  const onRefresh = async () => {
-    setRefreshing(true);
-    const list = await loadUserAlbums();
-    await requestPermissions(list);
-    await refreshUploadQueueSummary();
-    setRefreshing(false);
-  };
-
-  // ── Derivados solo de interfaz ─────────────────────────────────────────────
-  const selectedCount = previewCandidates.filter(c => c.selected).length;
-  // "Otras fotos": fuera de zona o sin GPS que todavía no tienen álbum elegido.
-  const isOtherPhoto = (c) => (c.noGps || c.noMatch) && !c.selected;
-
-  // Fotos listas para subir que muestra la vista principal.
-  React.useEffect(() => { if (showPreview) setReadyCount(selectedCount); }, [showPreview, selectedCount]);
-  React.useEffect(() => { if (diagnosticInfo && diagnosticInfo.candidates === 0) setReadyCount(0); }, [diagnosticInfo]);
-  React.useEffect(() => { if (uploading) setReadyCount(null); }, [uploading]);
-  // Al abrir la hoja: "Otras fotos" parte plegada (salvo que no haya nada más que
-  // mostrar) y se borra el mensaje de avance del análisis, que ya terminó.
-  React.useEffect(() => {
-    if (!showPreview) return;
-    setShowOtherPhotos(previewCandidates.length > 0 && previewCandidates.every(isOtherPhoto));
-    setUploadStatus('');
-  }, [showPreview]);
-
-  // Filas de la hoja de revisión: un encabezado por álbum de destino y debajo sus
-  // fotos de a 2 por fila; al final "Otras fotos". Cada foto guarda su índice
-  // original (idx) porque el selector de álbum y el descarte trabajan por índice.
-  const previewRows = React.useMemo(() => {
-    const rows = [];
-    const pushGrid = (items, prefix) => {
-      for (let i = 0; i < items.length; i += 2) {
-        rows.push({ type: 'row', key: prefix + items[i].c.id, items: items.slice(i, i + 2) });
-      }
-    };
-    const groups = new Map(); // id de álbum → { album, items }
-    const others = [];
-    previewCandidates.forEach((c, idx) => {
-      if (isOtherPhoto(c)) { others.push({ c, idx }); return; }
-      const album = c.targetAlbums[0] || null;
-      const key = album ? String(album.id) : 'sin-album';
-      if (!groups.has(key)) groups.set(key, { album, items: [] });
-      groups.get(key).items.push({ c, idx });
-    });
-    groups.forEach((g, key) => {
-      rows.push({ type: 'album', key: 'album-' + key, album: g.album, count: g.items.filter(it => it.c.selected).length });
-      pushGrid(g.items, 'foto-' + key + '-');
-    });
-    if (others.length > 0) {
-      rows.push({ type: 'others', key: 'otras', count: others.length });
-      if (showOtherPhotos) pushGrid(others, 'otra-');
-    }
-    return rows;
-  }, [previewCandidates, showOtherPhotos]);
-
-  return (
-    <View style={{ flex: 1 }}>
-    <ScrollView
-      style={styles.container}
-      contentContainerStyle={{ paddingBottom: insets.bottom + 80 }}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={C.brand} colors={[C.brand]} />}
-    >
-      <View style={styles.uploadHeader}>
-        <Text style={{fontSize: 34, fontFamily: F.display, color: C.text, letterSpacing: -0.8}}>
-          {manualAlbumId ? 'Subida manual' : 'Subida automática'}
-        </Text>
-        {manualAlbumId && activeAlbum ? (
-          <Text style={{fontSize: 13, color: C.textFaint, fontFamily: F.regular, marginTop: 4}}>
-            {activeAlbum.name}
-          </Text>
-        ) : (
-          <Text style={{fontSize: 12.5, color: C.textFaint, fontFamily: F.regular, marginTop: 6}}>
-            Tus fotos del evento se suben solas, sin abrir la app.
-          </Text>
-        )}
-      </View>
-
-      {/* ── Banner de diagnóstico de permisos ────────────────────────────── */}
-      {mediaAccessLevel === 'limited' && (
-        <View style={{marginHorizontal: 20, marginBottom: 12, backgroundColor: '#FFF4E5', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: '#FFB300'}}>
-          <Text style={{fontSize: 14, fontFamily: F.bold, color: '#7C5D00', marginBottom: 6}}>
-            ⚠️ Acceso limitado a tus fotos
-          </Text>
-          <Text style={{fontSize: 12, color: '#7C5D00', fontFamily: F.regular, marginBottom: 10, lineHeight: 17}}>
-            Tienes habilitado solo el modo <Text style={{fontFamily: F.bold}}>"Acceso a fotos seleccionadas"</Text>. Para detectar automáticamente las fotos de tu cámara y filtrarlas por zona, necesitas dar acceso completo:{'\n\n'}
-            <Text style={{fontFamily: F.semibold}}>Ajustes → Aplicaciones → alboom → Permisos → Fotos y videos → Permitir todo</Text>
-          </Text>
-          <TouchableOpacity
-            onPress={() => Linking.openSettings()}
-            style={{backgroundColor: '#FFB300', borderRadius: 8, paddingVertical: 10, alignItems: 'center'}}>
-            <Text style={{fontSize: 13, color: 'white', fontFamily: F.bold}}>Abrir ajustes de permisos</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* ── Banner: no se encontró álbum de cámara ──────────────────────── */}
-      {cameraAlbumName === null && mediaPermission === 'granted' && (
-        <View style={{marginHorizontal: 20, marginBottom: 12, backgroundColor: '#FDECEA', borderRadius: 12, padding: 14, borderWidth: 1, borderColor: C.error}}>
-          <Text style={{fontSize: 14, fontFamily: F.bold, color: C.error, marginBottom: 6}}>
-            ❌ No detectamos tu álbum de cámara
-          </Text>
-          <Text style={{fontSize: 12, color: C.error, fontFamily: F.regular, lineHeight: 17}}>
-            alboom busca el álbum donde tu app de cámara guarda las fotos (carpeta DCIM). Toma una foto con la cámara estándar de tu teléfono y toca "↻ Actualizar".
-          </Text>
-          <TouchableOpacity onPress={loadRecentPhotos} style={{marginTop: 10, backgroundColor: C.error, borderRadius: 8, paddingVertical: 8, alignItems: 'center'}}>
-            <Text style={{fontSize: 12, color: 'white', fontFamily: F.bold}}>↻ Actualizar</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {/* ── Estado en una frase + fotos listas para subir ────────────────── */}
-      {(() => {
-        const sinFechas = !activeAlbum || !activeAlbum.dateFilter || !activeAlbum.startDate || !activeAlbum.endDate;
-        const dentroFecha = sinFechas
-          || (new Date() >= new Date(activeAlbum.startDate) && new Date() <= new Date(activeAlbum.endDate));
-        const live = !!activeAlbum && dentroFecha;
-        const statusText = activeAlbum
-          ? (manualAlbumId ? `Subirás a ${activeAlbum.name}`
-            : dentroFecha ? `Estás en ${activeAlbum.name}`
-            : `Estás en ${activeAlbum.name}, fuera de su horario`)
-          : location ? 'No estás en ningún álbum activo'
-          : (locationPermission && locationPermission !== 'granted') ? 'Activa la ubicación para saber en qué álbum estás'
-          : 'Buscando tu ubicación…';
-        const countText = readyCount === null
-          ? 'Toca "Ver fotos a subir" para buscar fotos nuevas.'
-          : readyCount === 0
-            ? 'No hay fotos nuevas para subir.'
-            : `${readyCount} foto${readyCount !== 1 ? 's' : ''} lista${readyCount !== 1 ? 's' : ''} para subir`;
-        return (
-          <View style={[styles.configBlock, {padding: SP.lg, borderWidth: 1, borderColor: live ? C.liveLine : C.border, backgroundColor: live ? C.liveTint : C.surface}]}>
-            <View style={{flexDirection: 'row', alignItems: 'center', gap: SP.sm}}>
-              {live
-                ? <PinCheckIcon color={C.live} size={SIZE.iconMd} />
-                : <PinIcon color={C.textFaint} size={SIZE.iconMd} />}
-              <Text style={[T.h3, {flex: 1, color: C.text}]}>{statusText}</Text>
-            </View>
-            <Text style={[T.body, {color: C.textSoft, marginTop: SP.sm}]}>{countText}</Text>
-            {queueSummary.total > 0 && (
-              <Text style={[T.caption, {color: queueSummary.failed > 0 ? C.error : C.textFaint, marginTop: SP.xs}]}>
-                {queueSummary.total} en cola de subida{queueSummary.failed > 0 ? ` · ${queueSummary.failed} con error` : ''}
-              </Text>
-            )}
-            {uploadStatus !== '' && !uploading && (
-              <Text style={[T.caption, {color: C.textSoft, marginTop: SP.sm}]}>{uploadStatus}</Text>
-            )}
-            {diagnosticInfo && diagnosticInfo.candidates === 0 && !showAdvanced && (
-              <TouchableOpacity onPress={() => setShowAdvanced(true)} hitSlop={10} style={{marginTop: SP.sm, alignSelf: 'flex-start'}}>
-                <Text style={[T.caption, {color: C.brand, fontFamily: F.semibold}]}>Ver detalle en Opciones avanzadas</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        );
-      })()}
-
-      {uploading && (
-        <View style={styles.progressWrap}>
-          <View style={styles.progressBg}>
-            <Animated.View style={[styles.progressFill, {width: progress + '%'}]} />
-          </View>
-          <Text style={styles.progressLabel}>{uploadStatus || (progress < 100 ? progress + '%' : '¡Completado! ✓')}</Text>
-        </View>
-      )}
-
-      {/* Botón principal: preparar preview */}
-      <TouchableOpacity
-        style={[styles.btnPrimary, {flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, opacity: (autoUploadActive || preparingPreview) ? 0.6 : 1}]}
-        onPress={prepareUploadCandidates}
-        disabled={autoUploadActive || preparingPreview}>
-        <SearchIcon color="#fff" size={16} />
-        <Text style={styles.btnText}>
-          {autoUploadActive ? 'Subiendo...' : preparingPreview ? 'Analizando fotos...' : 'Ver fotos a subir'}
-        </Text>
-      </TouchableOpacity>
-
-      {/* Subida en segundo plano (geofencing) — interruptor */}
-      {!manualAlbumId && (
-        <View style={[styles.configBlock, {flexDirection: 'row', alignItems: 'center', gap: SP.md, padding: SP.lg}]}>
-          <View style={{flex: 1}}>
-            <Text style={[T.bodyMed, {color: C.text}]}>Subida en segundo plano</Text>
-            <Text style={[T.caption, {color: C.textFaint, marginTop: 2}]}>
-              {bgUploadOn
-                ? 'Tus fotos se suben solas al salir de la zona, en los álbumes donde lo elegiste.'
-                : 'Actívala para que tus fotos se suban solas al salir de la zona, en los álbumes donde lo elegiste.'}
-            </Text>
-          </View>
-          <AppToggle
-            value={bgUploadOn}
-            onPress={bgUploadOn ? explainBgUploadOff : handleEnableBgUpload}
-            accessibilityLabel="Subida en segundo plano"
-          />
-        </View>
-      )}
-
-      {/* ── Opciones avanzadas (plegadas por defecto) ────────────────────── */}
-      <TouchableOpacity
-        onPress={() => setShowAdvanced(v => !v)}
-        accessibilityRole="button"
-        accessibilityState={{expanded: showAdvanced}}
-        style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginHorizontal: 20, marginBottom: SP.sm, paddingVertical: SP.md, minHeight: 44}}>
-        <Text style={[T.bodyMed, {color: C.textSoft}]}>Opciones avanzadas</Text>
-        <Text style={{fontSize: 22, color: C.textFaint, transform: [{rotate: showAdvanced ? '90deg' : '0deg'}]}}>›</Text>
-      </TouchableOpacity>
-
-      {showAdvanced && (
-        <>
-          <View style={styles.configBlock}>
-            <View style={styles.configRow}>
-              <Text style={styles.configLabel}>Álbumes activos</Text>
-              <Text style={styles.configVal}>{albums.length}</Text>
-            </View>
-            <View style={[styles.configRow, {opacity: useTime ? 1 : 0.4}]}>
-              <Text style={styles.configLabel}>Validar horario</Text>
-              <AppToggle value={useTime} onPress={() => setUseTime(!useTime)} accessibilityLabel="Validar horario" />
-            </View>
-            <View style={[styles.configRow, {opacity: useGeo ? 1 : 0.4}]}>
-              <Text style={styles.configLabel}>Validar zona</Text>
-              <AppToggle value={useGeo} onPress={() => setUseGeo(!useGeo)} accessibilityLabel="Validar zona geográfica" />
-            </View>
-            {/* Selector de calidad de compresión */}
-            <View style={[styles.configRow, {borderBottomWidth: 0, flexDirection: 'column', alignItems: 'flex-start', gap: 10}]}>
-              <View style={{flexDirection: 'row', justifyContent: 'space-between', width: '100%', alignItems: 'center'}}>
-                <Text style={styles.configLabel}>Calidad de subida</Text>
-                {savedBytes !== null && savedBytes > 0 && (
-                  <Text style={{fontSize: 11, color: C.success, fontFamily: F.medium}}>
-                    ↓ {formatBytes(savedBytes)} ahorrados
-                  </Text>
-                )}
-              </View>
-              <View style={{flexDirection: 'row', gap: 8, alignSelf: 'stretch'}}>
-                {[
-                  { key: null,    label: 'Del álbum' },
-                  { key: 'alta',  label: 'Alta'  },
-                  { key: 'media', label: 'Media' },
-                  { key: 'baja',  label: 'Baja'  },
-                ].map(opt => (
-                  <TouchableOpacity
-                    key={opt.key}
-                    onPress={() => setCompressionQuality(opt.key)}
-                    style={{
-                      flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: 10,
-                      backgroundColor: compressionQuality === opt.key ? C.brand : C.surface2,
-                      borderWidth: 1,
-                      borderColor: compressionQuality === opt.key ? C.brand : 'transparent',
-                    }}>
-                    <Text style={{
-                      fontSize: 13, fontFamily: F.semibold,
-                      color: compressionQuality === opt.key ? '#fff' : C.text,
-                    }}>{opt.label}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-          </View>
-
-          <View style={styles.geoCard}>
-            <View style={styles.geoCardHeader}>
-              <Text style={styles.geoCardTitle}>Mi ubicación actual</Text>
-              <TouchableOpacity style={[styles.geoCardBtn, {flexDirection: 'row', alignItems: 'center', gap: 6}]} onPress={() => getCurrentLocation()}>
-                <RefreshIcon color="#fff" size={13} />
-                <Text style={styles.geoCardBtnText}>Actualizar GPS</Text>
-              </TouchableOpacity>
-            </View>
-            <View style={[styles.geoStatusBadge, {backgroundColor: activeAlbum ? C.successLight : C.surface2}]}>
-              <Text style={[styles.geoStatusText, {color: activeAlbum ? C.successDark : C.textFaint}]}>
-                {geoStatus}
-              </Text>
-            </View>
-            {location && (
-              <View style={{flexDirection: 'row', gap: 10, marginTop: 12}}>
-                <View style={{flex: 1, backgroundColor: C.surface2, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 13}}>
-                  <Text style={{fontSize: 10, fontFamily: F.semibold, letterSpacing: 0.8, color: C.textFaint}}>LATITUD</Text>
-                  <Text style={{fontSize: 14, fontFamily: F.mono, color: C.text, marginTop: 3}}>{location.latitude.toFixed(5)}</Text>
-                </View>
-                <View style={{flex: 1, backgroundColor: C.surface2, borderRadius: 12, paddingVertical: 10, paddingHorizontal: 13}}>
-                  <Text style={{fontSize: 10, fontFamily: F.semibold, letterSpacing: 0.8, color: C.textFaint}}>LONGITUD</Text>
-                  <Text style={{fontSize: 14, fontFamily: F.mono, color: C.text, marginTop: 3}}>{location.longitude.toFixed(5)}</Text>
-                </View>
-              </View>
-            )}
-            {gpsScanStatus !== '' && (
-              <Text style={[T.caption, {color: C.textFaint, marginTop: SP.md}]}>Último análisis · {gpsScanStatus}</Text>
-            )}
-          </View>
-
-          {/* ── Diagnóstico siempre visible: fotos de cámara detectadas ───────── */}
-          {cameraAlbumName && recentPhotos.length > 0 && (
-            <View style={{marginHorizontal: 20, marginBottom: 12, paddingHorizontal: 14, paddingVertical: 10, backgroundColor: C.surface2, borderRadius: 12, flexDirection: 'row', alignItems: 'center', gap: 10}}>
-              <CameraIcon color={C.textFaint} size={18} />
-              <Text style={{flex: 1, fontSize: 12.5, color: C.textFaint, fontFamily: F.regular}}>
-                <Text style={{fontFamily: F.semibold, color: C.text}}>{recentPhotos.length}</Text> foto{recentPhotos.length !== 1 ? 's' : ''} de cámara · álbum "<Text style={{fontFamily: F.semibold, color: C.text}}>{cameraAlbumName}</Text>"
-              </Text>
-              <TouchableOpacity onPress={loadRecentPhotos} hitSlop={10}>
-                <RefreshIcon color={C.brand} size={16} />
-              </TouchableOpacity>
-            </View>
-          )}
-
-          {/* Diagnóstico detallado: cuando se analizó pero no aparecieron candidatos */}
-          {diagnosticInfo && diagnosticInfo.candidates === 0 && !preparingPreview && !autoUploadActive && (
-            <View style={{marginHorizontal: 20, backgroundColor: C.surface, borderRadius: 12, padding: 14, marginBottom: 12, borderWidth: 1, borderColor: C.border}}>
-              <Text style={{fontSize: 12, color: C.textSoft, fontFamily: F.semibold, marginBottom: 10}}>Análisis de fotos</Text>
-              {/* Stats GPS — dos cifras grandes (legibles de un vistazo) */}
-              <View style={{flexDirection: 'row', gap: 10, marginBottom: 10}}>
-                <View style={{flex: 1, backgroundColor: C.surface2, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14}}>
-                  <Text style={{fontSize: 28, fontFamily: F.display, color: C.text, letterSpacing: -0.6}}>{diagnosticInfo.withGps}</Text>
-                  <View style={{flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4}}>
-                    <CheckIcon color={C.live} size={13} />
-                    <Text style={{fontSize: 11.5, color: C.textSoft, fontFamily: F.regular}}>con datos de GPS</Text>
-                  </View>
-                </View>
-                <View style={{flex: 1, backgroundColor: C.surface2, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 14}}>
-                  <Text style={{fontSize: 28, fontFamily: F.display, color: C.textFaint, letterSpacing: -0.6}}>{diagnosticInfo.withoutGps}</Text>
-                  <Text style={{fontSize: 11.5, color: C.textSoft, fontFamily: F.regular, marginTop: 4}}>sin GPS · se omiten</Text>
-                </View>
-              </View>
-              {/* Chips de detalle */}
-              <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10}}>
-                <View style={{backgroundColor: C.surface2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-                  <Text style={{fontSize: 11, color: C.text}}>Total: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.total}</Text></Text>
-                </View>
-                {diagnosticInfo.uploaded > 0 && (
-                  <View style={{backgroundColor: C.surface2, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-                    <Text style={{fontSize: 11, color: C.text}}>Ya subidas: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.uploaded}</Text></Text>
-                  </View>
-                )}
-                {diagnosticInfo.dismissed > 0 && (
-                  <View style={{backgroundColor: '#FFF3CD', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-                    <Text style={{fontSize: 11, color: '#7C5D00'}}>Descartadas: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.dismissed}</Text></Text>
-                  </View>
-                )}
-                {diagnosticInfo.geoFail > 0 && (
-                  <View style={{backgroundColor: '#FFEDED', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-                    <Text style={{fontSize: 11, color: C.error}}>Fuera de zona: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.geoFail}</Text></Text>
-                  </View>
-                )}
-                {diagnosticInfo.timeFail > 0 && (
-                  <View style={{backgroundColor: '#FFEDED', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4}}>
-                    <Text style={{fontSize: 11, color: C.error}}>Fuera de horario: <Text style={{fontFamily: F.semibold}}>{diagnosticInfo.timeFail}</Text></Text>
-                  </View>
-                )}
-              </View>
-              {/* Acciones de recuperación */}
-              <View style={{flexDirection: 'row', gap: 8, flexWrap: 'wrap'}}>
-                {/* Botón principal: empezar de cero */}
-                <TouchableOpacity
-                  onPress={async () => {
-                    try {
-                      await AsyncStorage.removeItem(DISMISSED_PHOTOS_KEY);
-                      await AsyncStorage.removeItem(UPLOADED_ASSETS_KEY);
-                    } catch (_) {}
-                    setDiagnosticInfo(null);
-                    setUploadStatus('Caché limpio. Volviendo a analizar...');
-                    await loadRecentPhotos();
-                    prepareUploadCandidates();
-                  }}
-                  style={{flex: 1, minWidth: '100%', backgroundColor: C.brand, borderRadius: 8, paddingVertical: 10, alignItems: 'center'}}>
-                  <Text style={{fontSize: 13, color: 'white', fontFamily: F.bold}}>Empezar de cero (limpiar caché + analizar)</Text>
-                </TouchableOpacity>
-                {diagnosticInfo.dismissed > 0 && (
-                  <TouchableOpacity
-                    onPress={clearDismissedPhotos}
-                    style={{flex: 1, minWidth: 140, backgroundColor: C.brandLight, borderRadius: 8, paddingVertical: 8, alignItems: 'center'}}>
-                    <Text style={{fontSize: 12, color: C.brand, fontFamily: F.semibold}}>Restaurar descartadas</Text>
-                  </TouchableOpacity>
-                )}
-                {(useGeo || useTime) && (
-                  <TouchableOpacity
-                    onPress={() => { setUseGeo(false); setUseTime(false); setUploadStatus('Filtros desactivados — toca "Ver fotos a subir"'); setDiagnosticInfo(null); }}
-                    style={{flex: 1, minWidth: 140, backgroundColor: C.surface2, borderRadius: 8, paddingVertical: 8, alignItems: 'center'}}>
-                    <Text style={{fontSize: 12, color: C.text, fontFamily: F.semibold}}>Quitar filtros</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </View>
-          )}
-
-          {queueSummary.total > 0 && (
-            <View style={{marginHorizontal: 20, backgroundColor: C.surface, borderRadius: 10, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: C.border}}>
-              <Text style={{fontSize: 12, color: C.text, fontFamily: F.semibold, textAlign: 'center'}}>
-                Cola: {queueSummary.queued} pendiente{queueSummary.queued !== 1 ? 's' : ''} · {queueSummary.retrying} reintento{queueSummary.retrying !== 1 ? 's' : ''} · {queueSummary.processing} en proceso · {queueSummary.failed} fallida{queueSummary.failed !== 1 ? 's' : ''}
-              </Text>
-              {queueSummary.lastError && (
-                <Text style={{fontSize: 11, color: C.error, textAlign: 'center', marginTop: 4}} numberOfLines={2}>
-                  Ultimo error: {queueSummary.lastError}
-                </Text>
-              )}
-              {queueItems.slice(0, 4).map(item => (
-                <View key={item.id} style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginTop: 6}}>
-                  <Text style={{flex: 1, fontSize: 11, color: C.textSoft}} numberOfLines={1}>
-                    {item.file_name || 'Foto sin nombre'}
-                  </Text>
-                  <Text style={{fontSize: 11, color: item.status === 'failed' ? C.error : C.brand, fontFamily: F.semibold}}>
-                    {item.status}{item.status === 'retrying' ? ' ' + item.attempt_count + '/' + item.max_attempts : ''}
-                  </Text>
-                </View>
-              ))}
-              <TouchableOpacity
-                onPress={() => processPendingUploadQueue()}
-                disabled={uploading || autoUploadActive}
-                style={{alignSelf: 'center', marginTop: 8, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, backgroundColor: C.brandLight}}>
-                <Text style={{fontSize: 12, color: C.brand, fontFamily: F.semibold}}>Procesar cola</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          {recentPhotos.length > 0 && (
-            <>
-              <Text style={styles.recentTitle}>
-                Fotos en tu teléfono ({recentPhotos.length}{loadingRecent ? '+' : ''})
-                {loadingRecent ? '  ·  cargando…' : ''}
-              </Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{paddingHorizontal: 20, marginBottom: 4}}>
-                {recentPhotos.slice(0, 15).map((photo, i) => {
-                  const passes = activeAlbum ? passesDateFilter(photo, activeAlbum) : true;
-                  return (
-                    <View key={i} style={{marginRight: 6, position: 'relative'}}>
-                      <ExpoImage
-                        source={{ uri: photo.uri }}
-                        style={{
-                          width: 72, height: 72, borderRadius: 10,
-                          backgroundColor: C.surface2,
-                          opacity: activeAlbum && !passes ? 0.35 : 1,
-                        }}
-                        contentFit="cover"
-                        cachePolicy="memory-disk"
-                        recyclingKey={photo.id}
-                        transition={0}
-                      />
-                      {activeAlbum && passes && (
-                        <View style={{position: 'absolute', top: 4, right: 4, backgroundColor: C.successDark, borderRadius: 8, width: 16, height: 16, alignItems: 'center', justifyContent: 'center'}}>
-                          <Text style={{fontSize: 9, color: 'white'}}>✓</Text>
-                        </View>
-                      )}
-                    </View>
-                  );
-                })}
-              </ScrollView>
-              {activeAlbum && (() => {
-                const enFechas = recentPhotos.filter(a => passesDateFilter(a, activeAlbum)).length;
-                return (
-                  <Text style={[T.micro, {color: C.textFaint, textAlign: 'center', marginBottom: 20, paddingHorizontal: 20}]}>
-                    {enFechas === 0
-                      ? `Ninguna foto de tu cámara está dentro de las fechas de "${activeAlbum.name}"`
-                      : `${enFechas} foto${enFechas !== 1 ? 's' : ''} de tu cámara ${enFechas !== 1 ? 'están' : 'está'} dentro de las fechas de "${activeAlbum.name}"`}
-                  </Text>
-                );
-              })()}
-            </>
-          )}
-
-          {/* Botón de mantenimiento: limpiar cache local */}
-          <TouchableOpacity
-            onPress={() => {
-              Alert.alert(
-                'Limpiar cache de fotos',
-                'Esto borrará la lista local de fotos descartadas (con ✕) y de fotos ya subidas. Las fotos del álbum en Supabase NO se borran. Útil si fotos no aparecen aunque deberían.',
-                [
-                  { text: 'Cancelar', style: 'cancel' },
-                  {
-                    text: 'Limpiar cache',
-                    style: 'destructive',
-                    onPress: async () => {
-                      try {
-                        await AsyncStorage.removeItem(DISMISSED_PHOTOS_KEY);
-                        await AsyncStorage.removeItem(UPLOADED_ASSETS_KEY);
-                      } catch (_) {}
-                      setDiagnosticInfo(null);
-                      setUploadStatus('Caché limpio. Toca "Ver fotos a subir" de nuevo.');
-                    },
-                  },
-                ]
-              );
-            }}
-            style={{marginHorizontal: 20, marginTop: 12, paddingVertical: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8}}>
-            <TrashIcon color={C.textFaint} size={15} />
-            <Text style={{fontSize: 12.5, color: C.textFaint, fontFamily: F.regular}}>
-              Limpiar caché de fotos subidas/descartadas
-            </Text>
-          </TouchableOpacity>
-        </>
-      )}
-
-      {/* Modal de preview de fotos */}
-      {/* Overlay de carga mientras se analizan las fotos a subir */}
-      <Modal visible={preparingPreview} transparent animationType="fade">
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', alignItems: 'center', justifyContent: 'center' }}>
-          <View style={{ backgroundColor: C.surface, borderRadius: 18, paddingVertical: 26, paddingHorizontal: 32, alignItems: 'center', gap: 14, maxWidth: '80%' }}>
-            <ActivityIndicator size="large" color={C.brand} />
-            <Text style={{ color: C.text, fontFamily: F.semibold, fontSize: 15 }}>Analizando fotos…</Text>
-            {uploadStatus ? (
-              <Text style={{ color: C.textFaint, fontFamily: F.regular, fontSize: 12, textAlign: 'center' }}>{uploadStatus}</Text>
-            ) : null}
-          </View>
-        </View>
-      </Modal>
-
-      <Modal visible={showPreview} transparent animationType="slide">
-        <View style={{flex:1, backgroundColor:'rgba(0,0,0,0.5)', justifyContent:'flex-end'}}>
-          <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, height: '90%'}}>
-            {/* Header */}
-            <View style={{flexDirection:'row', alignItems:'center', justifyContent:'space-between', padding: 20, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: C.border}}>
-              <View>
-                <Text style={{fontSize: 18, fontFamily: F.bold, color: C.text}}>
-                  {previewCandidates.filter(c=>c.selected).length} fotos para subir
-                </Text>
-                <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginTop: 2}}>
-                  Toca una foto para quitarla de la selección
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setShowPreview(false)} style={{padding: 6}}>
-                <Text style={{fontSize: 22, color: C.textFaint}}>✕</Text>
-              </TouchableOpacity>
-            </View>
-
-            {/* Lista virtualizada: primero las fotos seleccionadas, agrupadas por álbum de
-                destino; al final "Otras fotos" (fuera de zona / sin GPS), plegadas. */}
-            <FlatList
-              style={{ flex: 1 }}
-              data={previewRows}
-              keyExtractor={(row) => row.key}
-              contentContainerStyle={{ padding: 12 }}
-              removeClippedSubviews
-              windowSize={5}
-              maxToRenderPerBatch={8}
-              initialNumToRender={8}
-              renderItem={({ item: row }) => {
-                if (row.type === 'album') {
-                  return (
-                    <View style={{flexDirection: 'row', alignItems: 'center', gap: SP.sm, marginTop: SP.sm, marginBottom: SP.sm}}>
-                      <Text style={[T.bodyMed, {flex: 1, color: C.text}]} numberOfLines={1}>
-                        {row.album ? `${row.album.emoji || '📸'} ${row.album.name}` : 'Sin álbum'}
-                      </Text>
-                      <Text style={[T.caption, {color: C.textFaint}]}>
-                        {row.count} foto{row.count !== 1 ? 's' : ''}
-                      </Text>
-                    </View>
-                  );
-                }
-                if (row.type === 'others') {
-                  return (
-                    <TouchableOpacity
-                      onPress={() => setShowOtherPhotos(v => !v)}
-                      accessibilityRole="button"
-                      accessibilityState={{expanded: showOtherPhotos}}
-                      style={{flexDirection: 'row', alignItems: 'center', gap: SP.sm, marginTop: SP.md, marginBottom: SP.sm, padding: SP.md, borderRadius: R.md, backgroundColor: C.surface2}}>
-                      <View style={{flex: 1}}>
-                        <Text style={[T.bodyMed, {color: C.text}]}>Otras fotos ({row.count})</Text>
-                        <Text style={[T.caption, {color: C.textFaint}]}>Fuera de zona o sin GPS. Toca una para elegir su álbum.</Text>
-                      </View>
-                      <Text style={{fontSize: 22, color: C.textFaint, transform: [{rotate: showOtherPhotos ? '90deg' : '0deg'}]}}>›</Text>
-                    </TouchableOpacity>
-                  );
-                }
-                return (
-                  <View style={{flexDirection: 'row', gap: 6, marginBottom: 6}}>
-                    {row.items.map(({ c, idx }) => (
-                      <TouchableOpacity
-                        key={c.id}
-                        onPress={() => {
-                          if (c.noGps || c.noMatch) {
-                            // Sin GPS o fuera de zona → abrir selector de álbum
-                            setAlbumPickerIdx(idx);
-                          } else {
-                            // GPS + álbum asignado → toggle selección
-                            setPreviewCandidates(prev => prev.map((p, i) => i === idx ? {...p, selected: !p.selected} : p));
-                          }
-                        }}
-                        style={{position:'relative'}}>
-                        <ExpoImage
-                          contentFit="cover"
-                          cachePolicy="memory-disk"
-                          recyclingKey={c.asset.id}
-                          transition={0}
-                          source={{uri: c.asset.uri}}
-                          style={{
-                            width: previewThumb, height: previewThumb, borderRadius: 10,
-                            opacity: c.selected ? 1 : 0.35,
-                            borderWidth: (c.noGps || c.noMatch) && !c.selected ? 2 : c.selected ? 2 : 0,
-                            borderColor: (c.noGps || c.noMatch) && !c.selected ? '#FFB300' : C.brand,
-                          }}
-                        />
-                        {/* Indicador de video */}
-                        {(c.asset.mediaType === 'video' || isVideoFile(c.asset.filename)) && (
-                          <View style={{position:'absolute', top:0, left:0, right:0, bottom:0, alignItems:'center', justifyContent:'center', borderRadius:10}}>
-                            <View style={{backgroundColor:'rgba(0,0,0,0.55)', borderRadius:20, width:34, height:34, alignItems:'center', justifyContent:'center'}}>
-                              <Text style={{fontSize:16}}>▶</Text>
-                            </View>
-                            {c.asset.duration > 0 && (
-                              <View style={{position:'absolute', bottom:22, right:4, backgroundColor:'rgba(0,0,0,0.7)', borderRadius:4, paddingHorizontal:3, paddingVertical:1}}>
-                                <Text style={{fontSize:8, color:'white', fontFamily:F.medium}}>
-                                  {Math.floor(c.asset.duration/60)}:{String(Math.round(c.asset.duration%60)).padStart(2,'0')}
-                                </Text>
-                              </View>
-                            )}
-                          </View>
-                        )}
-                        {/* Álbumes destino — barra inferior */}
-                        <View style={{position:'absolute', bottom:0, left:0, right:0,
-                          borderBottomLeftRadius:10, borderBottomRightRadius:10, overflow:'hidden'}}>
-                          {c.targetAlbums.length > 0 ? (
-                            <View style={{backgroundColor:'rgba(0,0,0,0.76)', paddingHorizontal:6, paddingVertical:5}}>
-                              <Text style={{fontSize:11, color:'white', fontFamily:F.semibold, lineHeight:14}} numberOfLines={1}>
-                                {c.targetAlbums[0].emoji} {c.targetAlbums[0].name}
-                                {c.targetAlbums.length > 1 ? ` +${c.targetAlbums.length-1}` : ''}
-                              </Text>
-                            </View>
-                          ) : (!c.noGps && !c.noMatch) ? (
-                            <View style={{backgroundColor:'rgba(229,57,53,0.88)', paddingHorizontal:6, paddingVertical:5}}>
-                              <Text style={{fontSize:11, color:'white', fontFamily:F.semibold}}>Sin álbum</Text>
-                            </View>
-                          ) : null}
-                        </View>
-                        {/* Indicador GPS */}
-                        <View style={{position:'absolute', top: 4, right: 4, backgroundColor:'rgba(0,0,0,0.8)', borderRadius: 6, padding: 3}}>
-                          {c.noGps
-                            ? <Text style={{fontSize: 9, color:'#FFB300'}}>
-                                {c.inferred ? '📍 inferido' : c.targetAlbums.length > 0 ? '📍 manual' : '📍 sin GPS'}
-                              </Text>
-                            : c.noMatch
-                              ? <Text style={{fontSize: 9, color:'#FF8C00'}}>📍 fuera zona</Text>
-                              : c.gpsCoords?.latitude != null && c.gpsCoords?.longitude != null
-                                ? <Text style={{fontSize: 8, color:'#7CFC00'}} numberOfLines={2}>
-                                    {'📍' + Number(c.gpsCoords.latitude).toFixed(3) + '\n' + Number(c.gpsCoords.longitude).toFixed(3)}
-                                  </Text>
-                                : <Text style={{fontSize: 9, color:'#7CFC00'}}>📍 ✓</Text>
-                          }
-                        </View>
-                        {/* X para fotos con GPS auto-asignadas deseleccionadas */}
-                        {!c.selected && !c.noGps && !c.noMatch && (
-                          <View style={{position:'absolute', top:0, left:0, right:0, bottom:0, alignItems:'center', justifyContent:'center'}}>
-                            <Text style={{fontSize: 24}}>✕</Text>
-                          </View>
-                        )}
-                        {/* Overlay "elige álbum" para fotos sin GPS o fuera de zona */}
-                        {(c.noGps || c.noMatch) && c.targetAlbums.length === 0 && (
-                          <View style={{position:'absolute', top:0, left:0, right:0, bottom:0, alignItems:'center', justifyContent:'center', backgroundColor:'rgba(0,0,0,0.35)', borderRadius: 10}}>
-                            <Text style={{fontSize: 20, marginBottom: 2}}>📂</Text>
-                            <Text style={{fontSize: 10, color:'white', fontFamily: F.medium, textAlign:'center'}}>
-                              {c.noMatch ? 'Fuera de zona' : 'Sin GPS'}{'\n'}elegir álbum
-                            </Text>
-                          </View>
-                        )}
-                        {/* Botón ✕ para descartar foto permanentemente */}
-                        {(c.noGps || c.noMatch) && (
-                          <View
-                            onStartShouldSetResponder={() => true}
-                            onTouchEnd={async (e) => {
-                              e.stopPropagation?.();
-                              // Guardar en AsyncStorage para que no vuelva a aparecer
-                              try {
-                                const stored = await AsyncStorage.getItem(DISMISSED_PHOTOS_KEY);
-                                const ids = stored ? JSON.parse(stored) : [];
-                                // Limitar a 1000 IDs para no crecer indefinidamente
-                                const updated = [c.id, ...ids].slice(0, 1000);
-                                await AsyncStorage.setItem(DISMISSED_PHOTOS_KEY, JSON.stringify(updated));
-                              } catch (_) {}
-                              setPreviewCandidates(prev => prev.filter((_, i) => i !== idx));
-                            }}
-                            style={{position:'absolute', top: 4, left: 4, backgroundColor:'rgba(0,0,0,0.75)', borderRadius: 10, width: 26, height: 26, alignItems:'center', justifyContent:'center'}}>
-                            <Text style={{color:'white', fontSize: 13, lineHeight: 16}}>✕</Text>
-                          </View>
-                        )}
-                      </TouchableOpacity>
-                    ))}
-                  </View>
-                );
-              }}
-            />
-
-            {/* Acciones */}
-            <View style={{padding: 16, gap: 10}}>
-              <TouchableOpacity
-                style={[styles.btnPrimary, {marginHorizontal: 0, marginBottom: 0, opacity: previewCandidates.filter(c=>c.selected).length === 0 ? 0.4 : 1}]}
-                onPress={executeUpload}
-                disabled={previewCandidates.filter(c=>c.selected).length === 0}>
-                <Text style={styles.btnText}>
-                  ⬆ Subir {previewCandidates.filter(c=>c.selected).length} foto{previewCandidates.filter(c=>c.selected).length !== 1 ? 's' : ''}
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[styles.btnGhost, {marginHorizontal: 0, marginBottom: 0}]}
-                onPress={() => setShowPreview(false)}>
-                <Text style={styles.btnGhostText}>Cancelar</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      {/* Modal: elegir álbum para foto sin GPS o fuera de zona */}
-      <Modal visible={albumPickerIdx !== null} transparent animationType="fade">
-        <TouchableOpacity style={{flex:1, backgroundColor:'rgba(0,0,0,0.5)', justifyContent:'flex-end'}}
-          activeOpacity={1} onPress={() => setAlbumPickerIdx(null)}>
-          <View style={{backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: '80%'}}>
-            <Text style={{fontSize: 16, fontFamily: F.bold, color: C.text, marginBottom: 4}}>
-              ¿A qué álbum subir esta foto?
-            </Text>
-            <Text style={{fontSize: 12, color: C.textFaint, fontFamily: F.regular, marginBottom: 12}}>
-              {albumPickerIdx !== null && previewCandidates[albumPickerIdx]?.noMatch
-                ? 'El GPS de esta foto no coincide con ninguna zona. Elige el álbum manualmente.'
-                : 'Esta foto no tiene GPS. Elige el álbum manualmente.'}
-            </Text>
-            {/* Acceso rápido: álbum donde estás ahora */}
-            {activeAlbum && (
-              <TouchableOpacity
-                onPress={() => {
-                  setPreviewCandidates(prev => prev.map((p, i) =>
-                    i === albumPickerIdx
-                      ? { ...p, targetAlbums: [activeAlbum], selected: true, inferred: true }
-                      : p
-                  ));
-                  setAlbumPickerIdx(null);
-                }}
-                style={{flexDirection:'row', alignItems:'center', gap: 12, paddingVertical: 14,
-                  marginBottom: 8, borderRadius: 12,
-                  backgroundColor: C.brandLight, paddingHorizontal: 12}}>
-                <Text style={{fontSize: 28}}>{activeAlbum.emoji}</Text>
-                <View style={{flex:1}}>
-                  <Text style={{fontSize: 13, color: C.brand, fontFamily: F.semibold}}>📍 Estás aquí ahora</Text>
-                  <Text style={{fontSize: 15, fontFamily: F.bold, color: C.text}}>{activeAlbum.name}</Text>
-                </View>
-                <Text style={{fontSize: 20, color: C.brand}}>›</Text>
-              </TouchableOpacity>
-            )}
-            <ScrollView style={{maxHeight: 280}}>
-              {albums.filter(a => a.isActive !== false && a.id !== activeAlbum?.id).map(album => (
-                <TouchableOpacity
-                  key={album.id}
-                  onPress={() => {
-                    setPreviewCandidates(prev => prev.map((p, i) =>
-                      i === albumPickerIdx
-                        ? { ...p, targetAlbums: [album], selected: true }
-                        : p
-                    ));
-                    setAlbumPickerIdx(null);
-                  }}
-                  style={{flexDirection:'row', alignItems:'center', gap: 12, paddingVertical: 14,
-                    borderBottomWidth: 1, borderBottomColor: C.border}}>
-                  <Text style={{fontSize: 28}}>{album.emoji}</Text>
-                  <View style={{flex:1}}>
-                    <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text}}>{album.name}</Text>
-                    <Text style={{fontSize: 12, color: C.textFaint}}>{album.photos} foto{album.photos !== 1 ? 's' : ''}</Text>
-                  </View>
-                  <Text style={{fontSize: 20, color: C.brand}}>›</Text>
-                </TouchableOpacity>
-              ))}
-            </ScrollView>
-            <TouchableOpacity
-              onPress={() => setAlbumPickerIdx(null)}
-              style={{marginTop: 12, paddingVertical: 12, alignItems:'center'}}>
-              <Text style={{color: C.textFaint, fontFamily: F.medium}}>Cancelar (no subir esta foto)</Text>
-            </TouchableOpacity>
-          </View>
-        </TouchableOpacity>
-      </Modal>
-
-    </ScrollView>
-    <UploadIndicator count={uploadRemaining} />
-    <StatusToast
-      visible={toast.visible}
-      message={toast.message}
-      dotColor={C.live}
-      onHide={() => setToast(t => ({ ...t, visible: false }))}
-    />
     </View>
   );
 }
@@ -9626,10 +7856,242 @@ function LoginScreen({ navigation }) {
   );
 }
 
-function HomeTabs() {
+// ── Agregar fotos: lo que abre el botón del centro ─────────────────────────
+// Abre la hoja con ese álbum ya elegido (los "Subir fotos" del álbum)
+const openAddPhotos = (albumId) => DeviceEventEmitter.emit('openAddPhotos', { albumId });
+
+// request: { albumId } con el álbum que está a la vista, { albumId: null } para elegir, null cerrada.
+// Cada vez que se abre es una hoja nueva (key), para no mostrar un instante el álbum anterior.
+function AddPhotosSheet({ request, onClose, onCreateAlbum }) {
+  const C = useC();
+  const styles = useStyles();
+  const insets = useSafeAreaInsets();
+  const unlocked = useAlbumUnlocked();
+  const [albumId, setAlbumId] = React.useState(request?.albumId || null);
+  const [kind, setKind] = React.useState(null); // 'camera' | 'gallery': eligiendo álbum
+  const [loaded, setLoaded] = React.useState(null); // { album, canUpload } | { albums } | { failed: true }
+  const loadId = React.useRef(0); // al pasar de este álbum a la lista, vale la última carga
+
+  const load = async (id) => {
+    const mine = ++loadId.current;
+    setLoaded(null);
+    let next;
+    try {
+      const { data, error } = await supabase.auth.getUser();
+      if (!data?.user) throw error || new Error('Sin sesión');
+      next = id ? await loadUploadAlbum(data.user.id, id) : { albums: await loadUploadAlbums(data.user.id) };
+    } catch (e) {
+      console.log('No se pudieron cargar los álbumes para subir:', e?.message || e);
+      next = { failed: true };
+    }
+    if (mine === loadId.current) setLoaded(next);
+  };
+  const start = (id) => { setAlbumId(id); setKind(null); load(id); };
+  React.useEffect(() => { if (request) load(albumId); }, []); // eslint-disable-line
+
+  const launch = async (action, album) => {
+    onClose();
+    // En iPhone no se abre la cámara mientras la hoja se está cerrando
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    try {
+      const result = action === 'camera'
+        ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1, allowsEditing: false })
+        : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images', 'videos'], allowsMultipleSelection: true, orderedSelection: true, quality: 1, exif: true });
+      if (!result.canceled) addPhotos(album, result.assets, { camera: action === 'camera' });
+    } catch (e) {
+      Alert.alert(action === 'camera' ? 'No se pudo abrir la cámara' : 'No se pudieron abrir esas fotos', e?.message || 'Inténtalo de nuevo.');
+    }
+  };
+
+  // El permiso se pide recién aquí, al tocar la acción
+  const allowed = async (action) => {
+    if (action === 'gallery') {
+      // El selector funciona igual sin permiso; con él se sabe la fecha de cada foto y si ya está
+      const now = await MediaLibrary.getPermissionsAsync().catch(() => null);
+      if (now && now.status !== 'granted' && now.canAskAgain !== false) await MediaLibrary.requestPermissionsAsync().catch(() => {});
+      return true;
+    }
+    const { status } = await ImagePicker.requestCameraPermissionsAsync();
+    if (status === 'granted') return true;
+    Alert.alert('Falta el permiso de la cámara', 'Actívalo en los ajustes del teléfono para tomar fotos desde alboom.', [
+      { text: 'Ahora no', style: 'cancel' },
+      { text: 'Abrir ajustes', onPress: () => Linking.openSettings() },
+    ]);
+    return false;
+  };
+
+  const shown = (loaded?.albums || []).filter((a) => unlocked || !a.isLocked);
+  const hiddenSome = !!loaded?.albums && shown.length < loaded.albums.length;
+  const choices = (action) => albumChoices(shown, action);
+
+  const pick = async (action) => {
+    if (!albumId && loaded?.albums && choices(action).length === 0) { setKind(action); return; } // sin álbumes: no hay para qué pedir permiso
+    if (!(await allowed(action))) return;
+    if (albumId) launch(action, loaded.album);
+    else setKind(action);
+  };
+
+  const finished = !!loaded?.album && isAlbumFinished(loaded.album);
+  const actions = [
+    // Un álbum terminado no recibe fotos nuevas de la cámara, igual que por dentro
+    !finished && { kind: 'camera', Icon: CameraIcon, label: 'Tomar foto', hint: 'Se sube al instante' },
+    { kind: 'gallery', Icon: UploadIcon, label: 'Elegir de la galería', hint: 'Fotos y videos que ya tienes' },
+  ].filter(Boolean);
+  const groups = kind ? choices(kind) : [];
+
+  const retry = (
+    <View style={{ alignItems: 'center', paddingVertical: 24, paddingHorizontal: 20 }}>
+      <Text style={{ fontSize: 15, fontFamily: F.medium, color: C.text, marginBottom: 6, textAlign: 'center' }}>{albumId ? 'No se pudo cargar el álbum' : 'No se pudieron cargar tus álbumes'}</Text>
+      <Text style={{ fontSize: 13, fontFamily: F.regular, color: C.textFaint, textAlign: 'center' }}>Revisa tu conexión.</Text>
+      <TouchableOpacity style={[styles.btnGhost, { alignSelf: 'stretch' }]} onPress={() => load(albumId)}><Text style={styles.btnGhostText}>Reintentar</Text></TouchableOpacity>
+    </View>
+  );
+  const waiting = <ActivityIndicator color={C.brand} style={{ marginVertical: 40 }} />;
+
+  let body;
+  if (kind) {
+    body = loaded?.failed ? retry : !loaded ? waiting : groups.length === 0 ? (
+      <View style={{ paddingTop: 16 }}>
+        <Text style={{ fontSize: 15, fontFamily: F.medium, color: C.text, textAlign: 'center', paddingHorizontal: 20 }}>
+          {kind === 'camera' ? 'No tienes álbumes activos' : 'No tienes álbumes donde subir fotos'}
+        </Text>
+        <Text style={{ fontSize: 13, fontFamily: F.regular, color: C.textFaint, textAlign: 'center', marginTop: 6, paddingHorizontal: 32 }}>
+          {hiddenSome ? 'Tus álbumes privados aparecen aquí cuando los desbloqueas en Inicio.' : 'Crea uno y agrega ahí tus fotos.'}
+        </Text>
+        <TouchableOpacity style={styles.btnPrimary} onPress={() => { onClose(); onCreateAlbum(); }}><Text style={styles.btnText}>Crear álbum</Text></TouchableOpacity>
+      </View>
+    ) : (
+      <ScrollView contentContainerStyle={{ paddingHorizontal: 20, paddingTop: 8, paddingBottom: 8 }}>
+        {groups.map((group) => (
+          <View key={group.title} style={{ marginBottom: 12 }}>
+            <Text style={[styles.sectionTitle, { paddingHorizontal: 0 }]}>{group.title}</Text>
+            {group.items.map(({ album, dateText }) => (
+              <TouchableOpacity key={album.id} style={styles.searchResult} activeOpacity={0.75} accessibilityRole="button" onPress={() => launch(kind, album)}>
+                <SearchCover path={album.cover_url} />
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.searchResultName} numberOfLines={1}>{album.name}</Text>
+                  <Text style={styles.searchResultMeta}>{albumMetaLine({ album, dateText })}</Text>
+                </View>
+              </TouchableOpacity>
+            ))}
+          </View>
+        ))}
+        {hiddenSome && <Text style={{ fontSize: 12, fontFamily: F.regular, color: C.textFaint, textAlign: 'center', marginBottom: 8 }}>Tus álbumes privados aparecen aquí cuando los desbloqueas en Inicio.</Text>}
+      </ScrollView>
+    );
+  } else if (albumId && !loaded) body = waiting;
+  else if (albumId && loaded.failed) body = retry;
+  else if (albumId && !loaded.canUpload) {
+    body = (
+      <View style={{ paddingTop: 12 }}>
+        <Text style={{ fontSize: 14, fontFamily: F.regular, color: C.textSoft, textAlign: 'center', paddingHorizontal: 32 }}>
+          {loaded.album ? `En ${loaded.album.name} puedes ver las fotos, pero no subir.` : 'No puedes subir fotos a este álbum.'}
+        </Text>
+        <TouchableOpacity style={styles.btnGhost} onPress={() => start(null)}><Text style={styles.btnGhostText}>Elegir otro álbum</Text></TouchableOpacity>
+      </View>
+    );
+  } else {
+    body = (
+      <View style={{ paddingHorizontal: 20, paddingTop: 12 }}>
+        {actions.map(({ kind: action, Icon, label, hint }) => (
+          <TouchableOpacity key={action} style={[styles.searchResult, { minHeight: 72 }]} activeOpacity={0.75} accessibilityRole="button" onPress={() => pick(action)}>
+            <View style={{ width: 44, height: 44, borderRadius: 14, backgroundColor: C.brandLight, alignItems: 'center', justifyContent: 'center' }}>
+              <Icon color={C.brand} size={22} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.searchResultName, { fontSize: 15 }]}>{label}</Text>
+              <Text style={styles.searchResultMeta}>{hint}</Text>
+            </View>
+          </TouchableOpacity>
+        ))}
+        {finished && <Text style={{ fontSize: 12, fontFamily: F.regular, color: C.textFaint, textAlign: 'center' }}>Este álbum terminó, pero puedes sumar fotos que ya tomaste.</Text>}
+      </View>
+    );
+  }
+
+  return (
+    <Modal visible={!!request} transparent animationType="slide" onRequestClose={() => (kind ? setKind(null) : onClose())}>
+      <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
+        <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} accessibilityLabel="Cerrar agregar fotos" />
+        <View style={{ backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '85%', paddingBottom: insets.bottom + 16 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: kind ? 4 : 20, paddingRight: 8, paddingTop: 10 }}>
+            {!!kind && (
+              <TouchableOpacity onPress={() => setKind(null)} accessibilityLabel="Volver" style={{ width: 44, height: 48, alignItems: 'center', justifyContent: 'center' }}>
+                <Text style={{ fontSize: 26, color: C.textSoft }}>‹</Text>
+              </TouchableOpacity>
+            )}
+            <View style={{ flex: 1 }}>
+              <Text style={[T.h3, { color: C.text }]}>{kind ? '¿A qué álbum?' : 'Agregar fotos'}</Text>
+              {!kind && !!loaded?.album && loaded.canUpload && (
+                <Text style={{ fontSize: 13, fontFamily: F.regular, color: C.textSoft, marginTop: 2 }} numberOfLines={2}>Se agregarán a {loaded.album.name}</Text>
+              )}
+            </View>
+            <TouchableOpacity onPress={onClose} accessibilityLabel="Cerrar" style={{ width: 48, height: 48, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ fontSize: 18, color: C.textFaint }}>✕</Text>
+            </TouchableOpacity>
+          </View>
+          {body}
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+// Sobre la barra de abajo: cómo va la subida, qué se subió y qué falló, con Reintentar
+function AddPhotosStatus() {
+  const C = useC();
+  const insets = useSafeAreaInsets();
+  const { progress, failed, done } = React.useSyncExternalStore(subscribeAddPhotos, getAddPhotosState);
+  React.useEffect(() => {
+    if (!done) return undefined;
+    const timer = setTimeout(clearDone, 5000);
+    return () => clearTimeout(timer);
+  }, [done]);
+  if (!progress && !done && failed.length === 0) return null;
+  const problem = !progress && failed.length > 0 ? failedText(failed) : null;
+  const canRetry = failed.some((f) => !f.fatal);
+  const button = (label, onPress, strong) => (
+    <TouchableOpacity onPress={onPress} accessibilityRole="button" style={{ minHeight: 44, paddingHorizontal: 12, justifyContent: 'center' }}>
+      <Text style={{ fontSize: 14, fontFamily: F.semibold, color: strong ? C.brand : C.textSoft }}>{label}</Text>
+    </TouchableOpacity>
+  );
+  return (
+    <View style={[{ position: 'absolute', left: 12, right: 12, bottom: 56 + insets.bottom + 24, backgroundColor: C.surface, borderRadius: 14, borderWidth: 1, borderColor: C.border, paddingHorizontal: 14, paddingVertical: 12 }, C.shadowSm]}>
+      {progress ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <ActivityIndicator size="small" color={C.brand} />
+          <Text style={{ flex: 1, fontSize: 14, fontFamily: F.medium, color: C.text }}>
+            {progress.total === 1 ? 'Subiendo a ' : `Subiendo ${progress.n} de ${progress.total} a `}{progress.album.name}…
+          </Text>
+        </View>
+      ) : !!done && <Text style={{ fontSize: 14, fontFamily: F.medium, color: C.text }}>{done}</Text>}
+      {!!problem && (
+        <View style={{ marginTop: done ? 10 : 0 }}>
+          <Text style={{ fontSize: 14, fontFamily: F.semibold, color: C.text }}>{problem.title}</Text>
+          <Text style={{ fontSize: 13, fontFamily: F.regular, color: C.textSoft, marginTop: 2 }}>{problem.reason}</Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: -8, marginRight: -8 }}>
+            {canRetry ? <>{button('Descartar', discardFailed)}{button('Reintentar', retryFailed, true)}</> : button('Entendido', discardFailed, true)}
+          </View>
+        </View>
+      )}
+    </View>
+  );
+}
+
+// El botón del centro no tiene pantalla: ocupa su lugar en la barra y abre la hoja
+const NoScreen = () => null;
+
+function HomeTabs({ navigation }) {
   const C = useC();
   const insets = useSafeAreaInsets();
   const [unreadCount, setUnreadCount] = React.useState(0);
+  const [adding, setAdding] = React.useState(null); // hoja "Agregar fotos": { albumId } o null
+  const [opened, setOpened] = React.useState(0);
+  const openSheet = (albumId) => { setOpened((n) => n + 1); setAdding({ albumId }); };
+  React.useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('openAddPhotos', ({ albumId }) => openSheet(albumId));
+    return () => sub.remove();
+  }, []);
 
   // Cargar conteo inicial y suscribirse a cambios en tiempo real
   React.useEffect(() => {
@@ -9675,15 +8137,24 @@ function HomeTabs() {
   }, []);
 
   return (
+    <View style={{ flex: 1 }}>
     <Tab.Navigator
       screenOptions={{ headerShown: false }}
-      tabBar={props => <AnimatedTabBar {...props} unreadCount={unreadCount} />}>
+      tabBar={props => <AnimatedTabBar {...props} unreadCount={unreadCount} onAdd={(route) => openSheet(albumIdOnTop(route))} />}>
       <Tab.Screen name="Inicio" component={HomeStack} />
       <Tab.Screen name="Buscar" component={SearchScreen} />
-      <Tab.Screen name="Subir" component={UploadScreen} />
+      <Tab.Screen name="Subir" component={NoScreen} />
       <Tab.Screen name="Avisos" component={NotificationsScreen} />
       <Tab.Screen name="Perfil" component={ProfileStack} />
     </Tab.Navigator>
+    <AddPhotosStatus />
+    <AddPhotosSheet
+      key={opened}
+      request={adding}
+      onClose={() => setAdding(null)}
+      onCreateAlbum={() => navigation.navigate('Main', { screen: 'Inicio', params: { screen: 'NewAlbum', initial: false } })}
+    />
+    </View>
   );
 }
 
@@ -9977,6 +8448,7 @@ function App() {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_OUT') {
         clearAlbumEndNotices();
+        clearAddPhotos();
         navigationRef.current?.reset({ index: 0, routes: [{ name: 'Login' }] });
       } else if (event === 'SIGNED_IN') {
         registerForPushNotifications().then(token => savePushToken(token));
@@ -11044,13 +9516,8 @@ function makeStyles(C) {
   toggleThumbOn:      {alignSelf: 'flex-end'},
 
   // ── Progress bar ─────────────────────────────────────────────────────────────
-  progressWrap:       {marginHorizontal: 20, marginBottom: 12},
-  progressBg:         {height: 6, borderRadius: 3, backgroundColor: C.border, overflow: 'hidden', marginBottom: 6},
-  progressFill:       {height: '100%', borderRadius: 3, backgroundColor: C.brand},
-  progressLabel:      {fontSize: 12, fontFamily: F.regular, color: C.textFaint, textAlign: 'center'},
 
   // ── Recent / upload items ────────────────────────────────────────────────────
-  recentTitle:        {fontSize: 16, fontFamily: F.semibold, color: C.text, paddingHorizontal: 20, marginBottom: 10},
   recentItem:         {flexDirection: 'row', alignItems: 'center', gap: 12, marginHorizontal: 20, marginBottom: 8, padding: 12, backgroundColor: C.surface, borderRadius: 12, ...C.shadowSm},
   recentEmoji:        {fontSize: 24},
   recentName:         {fontSize: 13, fontFamily: F.semibold, color: C.text, marginBottom: 2},
@@ -11400,13 +9867,6 @@ function makeStyles(C) {
   statsLinkText:      {fontSize: 13, fontFamily: F.medium, color: C.brand},
 
   // ── Geo card ─────────────────────────────────────────────────────────────────
-  geoCard:            {backgroundColor: C.surface, marginHorizontal: 20, borderRadius: 16, padding: 16, marginBottom: 16, ...C.shadowSm},
-  geoCardHeader:      {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12},
-  geoCardTitle:       {fontSize: 14, fontFamily: F.semibold, color: C.text},
-  geoCardBtn:         {backgroundColor: C.brand, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 7},
-  geoCardBtnText:     {fontSize: 12, fontFamily: F.semibold, color: 'white'},
-  geoStatusBadge:     {borderRadius: 10, padding: 10, marginBottom: 8},
-  geoStatusText:      {fontSize: 13, fontFamily: F.semibold, textAlign: 'center'},
   geoCoords:          {flexDirection: 'row', justifyContent: 'space-around'},
   geoCoordsText:      {fontSize: 11, fontFamily: F.regular, color: C.textFaint},
 

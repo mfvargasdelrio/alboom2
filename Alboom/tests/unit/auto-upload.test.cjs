@@ -258,8 +258,9 @@ test('pantallas: no queda ningún aviso de "abre la app para subir" ni promesas 
   const geo = fs.readFileSync(path.join(root, 'src/services/geofencing.js'), 'utf8');
   assert.doesNotMatch(app + geo, /pendingGeoUpload:|title: .{1,4} Fotos listas|checkPendingPhotos|autoUploadCheck/);
   assert.doesNotMatch(app, /sin compresión|Colaboradores ilimitados|encriptado|fotos RAW|modo offline/i);
-  const inserts = app.split("from('photos').insert(").slice(1);
-  assert.equal(inserts.length, 2);
+  const upload = fs.readFileSync(path.join(root, 'src/services/albumUpload.js'), 'utf8');
+  const inserts = (app + upload).split("from('photos').insert(").slice(1);
+  assert.equal(inserts.length, 1); // toda subida a mano pasa por el mismo lugar
   for (const block of inserts) assert.match(block.slice(0, 900), /media_type:/);
   assert.doesNotMatch(app, /\.update\(\{[^}]*\bplan:/);
 });

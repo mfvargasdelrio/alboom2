@@ -20,14 +20,14 @@ import {
 // No pregunta nada, y solo avisa cuando algo se subió de verdad.
 
 export const AUTO_UPLOAD_ENABLED_KEY = 'autoUploadEnabled'; // interruptor general, en Perfil
-const UPLOADED_ASSETS_KEY = 'alboom_uploaded_assets';       // compartido con la pantalla Subir
+const UPLOADED_ASSETS_KEY = 'alboom_uploaded_assets';
 const VISITS_KEY = (albumId) => 'autoUploadVisits:' + albumId;
 const SCANNED_KEY = (userId, albumId) => 'autoUploadScanned:' + userId + ':' + albumId;
 
 const BUCKET = 'alubum-photos';
 const MAX_SCAN = 1000;                     // archivos por pasada; el resto, en la siguiente
 const SCAN_OVERLAP_MS = 60 * 60 * 1000;    // la galería puede registrar un archivo con retraso
-const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // se lee completo en memoria: más cerraría la app
+export const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // se lee completo en memoria: más cerraría la app
 
 const must = ({ data, error }) => { if (error) throw error; return data; };
 const readJson = async (key, fallback) => {
@@ -158,7 +158,7 @@ const uploadRow = async (row, userId, targets) => {
   let buffer, ext = 'jpg', contentType = 'image/jpeg';
   if (isVideo) {
     const file = await getInfoAsync(asset.uri);
-    if (file.size > MAX_VIDEO_BYTES) { await markPendingUploadSkipped(row, 'Video de más de 100 MB: súbelo a mano'); return false; }
+    if (file.size > MAX_VIDEO_BYTES) { await markPendingUploadSkipped(row, 'Video de más de 100 MB: es demasiado pesado'); return false; }
     ext = (asset.filename.match(/\.([a-z0-9]{2,4})$/i)?.[1] || 'mp4').toLowerCase();
     contentType = ext === 'mov' ? 'video/quicktime' : 'video/mp4';
     buffer = await fetch(asset.uri).then((r) => r.arrayBuffer());
@@ -198,7 +198,7 @@ const rememberUploaded = async (ids) => {
 };
 
 // "3 fotos", "1 video", "4 fotos y videos", y si va en femenino ("subidas") o no
-const describe = (rows) => {
+export const describe = (rows) => {
   const n = rows.length;
   const videos = rows.filter((r) => r.media_type === 'video').length;
   const what = videos > 0 && videos < n ? ' fotos y videos' : (videos ? ' video' : ' foto') + (n !== 1 ? 's' : '');
@@ -206,7 +206,8 @@ const describe = (rows) => {
 };
 
 // Contador, portada y avisos de un álbum que recibió fotos.
-const finishAlbum = async (user, album, rows) => {
+// tellMe: avisar también a quien las subió (al agregar a mano ya lo ve en pantalla).
+export const finishAlbum = async (user, album, rows, tellMe = true) => {
   const { count } = await supabase.from('photos').select('id', { count: 'exact', head: true }).eq('album_id', album.id);
   const updates = { photo_count: count };
   if (!album.cover_url) {
@@ -218,7 +219,7 @@ const finishAlbum = async (user, album, rows) => {
 
   const { amount, done } = describe(rows);
   const data = { album_id: album.id, album_name: album.name, album_emoji: album.emoji };
-  await Notifications.scheduleNotificationAsync({
+  if (tellMe) await Notifications.scheduleNotificationAsync({
     content: { title: album.emoji + ' ' + album.name, body: amount + ' ' + done + ' a ' + album.name, data },
     trigger: null,
   }).catch(() => {});
