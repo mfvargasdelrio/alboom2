@@ -55,6 +55,8 @@ import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, S
 import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtDay, fmtRelative, formatBytes, formatRadiusKm, albumCountLine, albumPeopleIds } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
 import { albumDates, isAlbumFinished, splitHomeAlbums } from './src/utils/homeAlbums';
+import { albumMetaLine, emptyTitle, searchAlbums } from './src/utils/albumSearch';
+import { loadMyAlbums } from './src/services/albumList';
 import { syncAlbumEndNotices, clearAlbumEndNotices } from './src/services/albumEndNotices';
 import { useInvite } from './src/services/invites';
 import { canManagePhoto, dbToAlbum, normalizeRole, roleCanUpload, roleIsEditor } from './src/utils/album';
@@ -8423,118 +8425,71 @@ function NotifSettingsScreen({ navigation }) {
   );
 }
 
+// Portada chica de Buscar: la misma imagen del inicio, en versión liviana. Sin portada, o si no
+// carga, queda el recuadro gris.
+function SearchCover({ path }) {
+  const styles = useStyles();
+  const thumb = usePhotoThumb(path);
+  const [failed, setFailed] = React.useState(false);
+  return (
+    <View style={styles.searchResultCover}>
+      {!!path && (failed
+        ? <SignedImage path={path} style={StyleSheet.absoluteFill} resizeMode="cover" />
+        : !!thumb && <ExpoImage source={{ uri: thumb }} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="memory-disk" onError={() => setFailed(true)} />)}
+    </View>
+  );
+}
+
 function SearchScreen({ navigation }) {
   const C = useC();
   const styles = useStyles();
   const insets = useSafeAreaInsets();
   const [query, setQuery] = React.useState('');
-  const [activeFilter, setActiveFilter] = React.useState('todos');
+  const [owner, setOwner] = React.useState('todos');
+  const [state, setState] = React.useState('todos');
   const [allAlbums, setAllAlbums] = React.useState([]);
-  const [results, setResults] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
-  const [searching, setSearching] = React.useState(false);
+  const [failed, setFailed] = React.useState(false); // la última carga falló
   const [recentSearches, setRecentSearches] = React.useState([]);
   const [refreshing, setRefreshing] = React.useState(false);
   const [currentUserId, setCurrentUserId] = React.useState(null);
+  const unlocked = useAlbumUnlocked();
   const inputRef = React.useRef(null);
 
-  React.useEffect(() => {
-    supabase.auth.getUser().then(({ data: { user } }) => setCurrentUserId(user?.id || null));
-  }, []);
-
-  const filters = [
-    { id: 'todos',       label: 'Todos' },
-    { id: 'mios',        label: 'Mis álbumes' },
-    { id: 'colaborando', label: 'Colaborando' },
-    { id: 'activos',     label: 'Activos' },
-    { id: 'archivados',  label: 'Archivados' },
+  // Los dos filtros se combinan: de quién es el álbum y en qué está
+  const filterRows = [
+    { value: owner, set: setOwner, all: 'Todos, de cualquier persona', options: [
+      { id: 'todos',       label: 'Todos' },
+      { id: 'mios',        label: 'Mis álbumes' },
+      { id: 'colaborando', label: 'Colaborando' },
+    ] },
+    { value: state, set: setState, all: 'Todos, activos o no', options: [
+      { id: 'todos',    label: 'Todos' },
+      { id: 'active',   label: 'Activos' },
+      { id: 'upcoming', label: 'Próximos' },
+      { id: 'finished', label: 'Terminados' },
+    ] },
   ];
 
-  // Carga inicial: todos los álbumes del usuario
-  React.useEffect(() => {
-    loadAllAlbums();
-  }, []);
-
-  const loadAllAlbums = async () => {
-    setLoading(true);
+  const loadAllAlbums = React.useCallback(async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user }, error } = await supabase.auth.getUser();
+      if (error) throw error; // sin internet: no es que no tenga álbumes
       if (!user) return;
-      const { data: owned } = await supabase
-        .from('albums')
-        .select('*')
-        .eq('owner_id', user.id)
-        .order('created_at', { ascending: false });
-      const { data: collabRows } = await supabase
-        .from('album_collaborators')
-        .select('album_id')
-        .eq('user_id', user.id);
-      let collabAlbums = [];
-      if (collabRows && collabRows.length > 0) {
-        const ownedIds = new Set((owned || []).map(a => a.id));
-        const collabIds = collabRows.map(r => r.album_id).filter(id => !ownedIds.has(id));
-        if (collabIds.length > 0) {
-          const { data: albumData } = await supabase
-            .from('albums').select('*').in('id', collabIds);
-          collabAlbums = albumData || [];
-        }
-      }
-      const all = [...(owned || []), ...collabAlbums]
-        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-      setAllAlbums(all.map(dbToAlbum));
+      const albums = await loadMyAlbums(supabase, user.id);
+      setCurrentUserId(user.id);
+      setAllAlbums(albums);
+      setFailed(false);
     } catch (e) {
       console.log('Error cargando albumes en búsqueda:', e);
+      setFailed(true);
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-  };
+  }, []);
 
-  // Búsqueda debounced: espera 300ms tras el último keystroke
-  React.useEffect(() => {
-    if (query.trim().length === 0) { setResults([]); setSearching(false); return; }
-    setSearching(true);
-    const timer = setTimeout(() => searchAlbums(query.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [query]);
-
-  const searchAlbums = async (term) => {
-    try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-      // Buscar en álbumes propios
-      const { data: owned } = await supabase
-        .from('albums')
-        .select('*')
-        .eq('owner_id', user.id)
-        .ilike('name', `%${term}%`)
-        .order('created_at', { ascending: false })
-        .limit(30);
-      // Buscar en álbumes colaborativos
-      // (query en dos pasos — .ilike/.neq sobre foreign tables es inválido en PostgREST)
-      const { data: collabRows } = await supabase
-        .from('album_collaborators')
-        .select('album_id')
-        .eq('user_id', user.id);
-      let collabAlbums = [];
-      if (collabRows && collabRows.length > 0) {
-        const ownedIds = new Set((owned || []).map(a => a.id));
-        const collabIds = collabRows.map(r => r.album_id).filter(id => !ownedIds.has(id));
-        if (collabIds.length > 0) {
-          const { data: albumData } = await supabase
-            .from('albums').select('*')
-            .in('id', collabIds)
-            .ilike('name', `%${term}%`)
-            .limit(30);
-          collabAlbums = albumData || [];
-        }
-      }
-      const all = [...(owned || []), ...collabAlbums]
-        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-      setResults(all.map(dbToAlbum));
-    } catch (e) {
-      console.log('Error en búsqueda:', e);
-    }
-    setSearching(false);
-  };
+  // Al entrar y cada vez que se vuelve: el número de fotos y las fechas pueden haber cambiado
+  useFocusEffect(React.useCallback(() => { loadAllAlbums(); }, [loadAllAlbums]));
 
   const addToRecent = (term) => {
     if (!term.trim()) return;
@@ -8548,7 +8503,7 @@ function SearchScreen({ navigation }) {
     if (query.trim()) addToRecent(query.trim());
   };
 
-  const clearQuery = () => { setQuery(''); setResults([]); };
+  const clearQuery = () => { setQuery(''); };
 
   const removeRecent = (term) =>
     setRecentSearches(prev => prev.filter(s => s !== term));
@@ -8559,23 +8514,9 @@ function SearchScreen({ navigation }) {
     navigation.navigate('Inicio', { screen: 'AlbumDetail', params: { album } });
   };
 
-  // Aplica el filtro de tab sobre la lista activa
-  const applyFilter = (list) => {
-    const now = new Date();
-    if (activeFilter === 'mios')        return list.filter(a => a.ownerId === currentUserId);
-    if (activeFilter === 'colaborando') return list.filter(a => a.ownerId !== currentUserId);
-    if (activeFilter === 'activos')     return list.filter(a => !a.dateFilter || !a.startDate || !a.endDate || (now >= new Date(a.startDate) && now <= new Date(a.endDate)));
-    if (activeFilter === 'archivados')  return list.filter(a => a.endDate && now > new Date(a.endDate));
-    return list;
-  };
-
-  const displayList = applyFilter(query.trim().length > 0 ? results : allAlbums);
-
-  const isActive = (album) => {
-    const now = new Date();
-    if (!album.startDate || !album.endDate) return true;
-    return now >= new Date(album.startDate) && now <= new Date(album.endDate);
-  };
+  const searching = query.trim() !== '';
+  const displayList = searchAlbums(allAlbums, { term: query, owner, state, userId: currentUserId });
+  const couldNotLoad = failed && allAlbums.length === 0;
 
   // Resalta la parte del nombre que coincide con la búsqueda
   const HighlightName = ({ name }) => {
@@ -8627,19 +8568,24 @@ function SearchScreen({ navigation }) {
         )}
       </View>
 
-      {/* Filtros de tab */}
-      <View style={styles.filterRow}>
-        {filters.map(f => (
-          <TouchableOpacity
-            key={f.id}
-            onPress={() => setActiveFilter(f.id)}
-            style={[styles.filterChip, activeFilter === f.id && styles.filterChipOn]}>
-            <Text style={[styles.filterChipText, activeFilter === f.id && styles.filterChipTextOn]}>
-              {f.label}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
+      {/* Filtros */}
+      {filterRows.map((row, i) => (
+        <View key={i} style={[styles.filterRow, i === 0 && {marginBottom: 8}]}>
+          {row.options.map(f => (
+            <TouchableOpacity
+              key={f.id}
+              onPress={() => row.set(f.id)}
+              accessibilityRole="button"
+              accessibilityLabel={f.id === 'todos' ? row.all : f.label}
+              accessibilityState={{ selected: row.value === f.id }}
+              style={[styles.filterChip, row.value === f.id && styles.filterChipOn]}>
+              <Text style={[styles.filterChipText, row.value === f.id && styles.filterChipTextOn]}>
+                {f.label}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      ))}
 
       {/* Búsquedas recientes (solo cuando no hay query) */}
       {query === '' && recentSearches.length > 0 && (
@@ -8668,18 +8614,18 @@ function SearchScreen({ navigation }) {
       {/* Resultados */}
       <View style={styles.newAlbumSection}>
         <Text style={styles.newAlbumLabel}>
-          {loading || searching
+          {loading
             ? 'Buscando...'
-            : query !== ''
+            : searching
               ? `${displayList.length} resultado${displayList.length !== 1 ? 's' : ''}`
               : `${displayList.length} álbum${displayList.length !== 1 ? 'es' : ''}`}
         </Text>
 
-        {/* Skeleton mientras carga o busca */}
-        {(loading || searching) ? (
+        {/* Skeleton mientras carga */}
+        {loading ? (
           [1,2,3].map(i => (
             <View key={i} style={[styles.searchResult, {gap: 12}]}>
-              <SkeletonPulse style={{width: 44, height: 44, borderRadius: 22}} />
+              <SkeletonPulse style={{width: 48, height: 48, borderRadius: 10}} />
               <View style={{flex: 1, gap: 8}}>
                 <SkeletonPulse style={{width: '60%', height: 13, borderRadius: 4}} />
                 <SkeletonPulse style={{width: '35%', height: 11, borderRadius: 4}} />
@@ -8690,48 +8636,33 @@ function SearchScreen({ navigation }) {
           /* Estado vacío */
           <View style={{alignItems: 'center', paddingVertical: 32}}>
             <Text style={{fontSize: 32, marginBottom: 10}}>
-              {query !== '' ? '🔍' : activeFilter === 'activos' ? '📅' : '📦'}
+              {searching && !couldNotLoad ? '🔍' : state === 'todos' ? '📦' : '📅'}
             </Text>
             <Text style={{fontSize: 15, fontFamily: F.medium, color: C.text, marginBottom: 6}}>
-              {query !== ''
-                ? `Sin resultados para "${query}"`
-                : activeFilter === 'mios'        ? 'No has creado álbumes aún'
-                : activeFilter === 'colaborando' ? 'No colaboras en ningún álbum'
-                : activeFilter === 'activos'     ? 'No hay álbumes activos ahora'
-                : activeFilter === 'archivados'  ? 'No hay álbumes archivados'
-                : 'Aún no tienes álbumes'}
+              {couldNotLoad ? 'No se pudieron cargar tus álbumes'
+                : searching ? `Sin resultados para "${query.trim()}"`
+                : emptyTitle(allAlbums, { owner, state, userId: currentUserId })}
             </Text>
-            <Text style={{fontSize: 13, color: C.textFaint, textAlign: 'center'}}>
-              {query !== ''
-                ? 'Intenta con otro nombre'
-                : 'Crea tu primer álbum desde la pantalla Inicio'}
-            </Text>
+            {(couldNotLoad || searching || allAlbums.length === 0) && (
+              <Text style={{fontSize: 13, color: C.textFaint, textAlign: 'center'}}>
+                {couldNotLoad ? 'Revisa tu conexión y desliza hacia abajo para intentar de nuevo'
+                  : searching ? 'Intenta con otro nombre'
+                  : 'Crea tu primer álbum desde la pantalla Inicio'}
+              </Text>
+            )}
           </View>
         ) : (
-          displayList.map(album => (
+          displayList.map(({ album, dateText }) => (
             <TouchableOpacity
               key={album.id}
               style={styles.searchResult}
               activeOpacity={0.75}
               onPress={() => openAlbum(album)}>
-              <Text style={styles.searchResultEmoji}>{album.emoji}</Text>
+              {/* Un álbum oculto no muestra su portada hasta poner la clave */}
+              <SearchCover key={album.cover_url || 'sin'} path={album.isLocked && !unlocked ? null : album.cover_url} />
               <View style={{flex: 1}}>
                 <HighlightName name={album.name} />
-                <Text style={styles.searchResultMeta}>
-                  {album.photos} foto{album.photos !== 1 ? 's' : ''}
-                  {album.startDate ? ` · ${new Date(album.startDate).toLocaleDateString('es-CL', {month:'short', year:'numeric'})}` : ''}
-                  {album.zone_type === 'polygon' ? ' · Polígono' : ''}
-                </Text>
-              </View>
-              <View style={{alignItems: 'flex-end', gap: 4}}>
-                {isActive(album) && (
-                  <View style={{backgroundColor: C.successBg, borderRadius: 10, paddingHorizontal: 6, paddingVertical: 2}}>
-                    <Text style={{fontSize: 10, color: C.success, fontFamily: F.semibold}}>Activo</Text>
-                  </View>
-                )}
-                <View style={styles.searchResultBadge}>
-                  <Text style={styles.searchResultBadgeText}>{album.plan}</Text>
-                </View>
+                <Text style={styles.searchResultMeta}>{albumMetaLine({ album, dateText })}</Text>
               </View>
             </TouchableOpacity>
           ))
@@ -11374,11 +11305,9 @@ function makeStyles(C) {
   recentSearch:       {flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11, borderBottomWidth: 0.5, borderBottomColor: C.border},
   recentSearchText:   {flex: 1, fontSize: 14, fontFamily: F.regular, color: C.text},
   searchResult:       {flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: C.surface, borderRadius: 14, padding: 14, marginBottom: 8, ...C.shadowSm},
-  searchResultEmoji:  {fontSize: 28},
+  searchResultCover:  {width: 48, height: 48, borderRadius: 10, backgroundColor: C.surface2, overflow: 'hidden'},
   searchResultName:   {fontSize: 14, fontFamily: F.semibold, color: C.text, marginBottom: 2},
   searchResultMeta:   {fontSize: 12, fontFamily: F.regular, color: C.textFaint},
-  searchResultBadge:  {backgroundColor: C.surface2, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3},
-  searchResultBadgeText: {fontSize: 10, fontFamily: F.medium, color: C.textSoft},
 
   // ── Photo detail ─────────────────────────────────────────────────────────────
   photoDetailBig:     {backgroundColor: C.surface2, marginHorizontal: 20, borderRadius: 20, height: 300, alignItems: 'center', justifyContent: 'center', marginBottom: 16, overflow: 'hidden'},
