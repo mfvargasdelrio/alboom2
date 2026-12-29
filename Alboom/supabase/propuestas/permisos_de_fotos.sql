@@ -1,4 +1,4 @@
--- PROPUESTA PENDIENTE DE APROBACIÓN, SIN EJECUTAR.
+-- APLICADO el 2026-12-29.
 -- Antes corre consultas/reglas_mover_y_eliminar.sql: la primera fila tiene que decir "SÍ".
 --
 -- Regla: quien creó el álbum puede eliminar y mover las fotos de todos. Los demás, también los
