@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { loadModule, root } = require('../helpers/loadModule.cjs');
 
-const { albumIdOnTop, albumChoices, exifTime, failReason, failedText } = loadModule('src/utils/addPhotos.js');
+const { albumIdOnTop, albumChoices, albumNames, albumsForPhoto, exifTime, failReason, failedText } = loadModule('src/utils/addPhotos.js');
 const { getAssetKey } = loadModule('src/utils/autoUploadDecision.js');
 const { dbToAlbum } = loadModule('src/utils/album.js');
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
@@ -47,7 +47,7 @@ test('agregar fotos: lee la fecha de la foto y explica por qué falló', () => {
 });
 
 // ── Servicio con teléfono y servidor simulados ──────────────────────────────
-function phone({ gallery = {}, sizes = {}, saved = [], fail = {} } = {}) {
+function phone({ gallery = {}, sizes = {}, saved = [], fail = {}, targets = [], profile = null } = {}) {
   const log = { photos: [...saved], uploads: [], removed: [], deleted: [], finished: [], events: [], buffers: [] };
   const query = (table) => {
     const w = []; let value = null, one = false;
@@ -68,7 +68,7 @@ function phone({ gallery = {}, sizes = {}, saved = [], fail = {} } = {}) {
     return q;
   };
   const supabase = {
-    auth: { getUser: async () => ({ data: { user: { id: 'yo' } } }) }, from: query,
+    auth: { getUser: async () => (fail.offline ? { data: { user: null }, error: new Error('Network request failed') } : { data: { user: { id: 'yo' } } }) }, from: query,
     storage: { from: () => ({
       upload: async (p) => { if (fail.upload) return { error: { message: 'Network request failed' } }; if (log.uploads.includes(p)) return { error: { message: 'The resource already exists' } }; log.uploads.push(p); return { error: null }; },
       remove: async (p) => { log.removed.push(...p); return { error: null }; },
@@ -81,7 +81,13 @@ function phone({ gallery = {}, sizes = {}, saved = [], fail = {} } = {}) {
     'expo-media-library': { getAssetInfoAsync: async (id) => { if (fail.permission) throw new Error('permission'); return gallery[id] || null; } },
     'expo-file-system/legacy': { getInfoAsync: async (uri) => ({ size: sizes[uri] ?? 1000 }), deleteAsync: async (uri) => { log.deleted.push(uri); } },
     './imageCompression': { compressedBuffer: async (uri, quality) => { log.quality = quality; return new ArrayBuffer(fail.huge ? 21 * 1024 * 1024 : 50); } },
-    './autoUpload': { MAX_VIDEO_BYTES: auto.MAX_VIDEO_BYTES, describe: auto.describe, finishAlbum: async (user, album, rows, tellMe) => { log.finished.push([album.id, rows.length, tellMe].join(' ')); } },
+    './autoUpload': { MAX_VIDEO_BYTES: auto.MAX_VIDEO_BYTES, describe: auto.describe, AUTO_UPLOAD_ENABLED_KEY: 'autoUploadEnabled', loadAutoUploadTargets: async () => targets, finishAlbum: async (user, album, rows, tellMe) => { log.finished.push([album.id, rows.length, tellMe].join(' ')); } },
+    '@react-native-async-storage/async-storage': { default: { getItem: async () => profile } },
+    './photoFiles': { deletePhotos: async (db, { photos, albumId }) => {
+      if (fail.remove === albumId) return { failed: photos.length };
+      log.photos = log.photos.filter((p) => !(p.album_id === albumId && photos.some((x) => x.storage_path === p.storage_path)));
+      return { failed: 0 };
+    } },
     fetch: async (uri) => { log.buffers.push(uri); return { arrayBuffer: async () => new ArrayBuffer(50) }; },
   });
   return { ...m, log, fail };
@@ -90,6 +96,7 @@ const casa = make('casa', { name: 'Casa', upload_quality: 'alta' });
 const copy = (name, extra) => ({ uri: 'file:///cache/ImagePicker/' + name, fileName: name, type: 'image', width: 10, height: 20, ...extra });
 const TAKEN = new Date(2026, 11, 24, 21, 5, 9, 123).getTime();
 const original = { id: '77', filename: 'IMG_1.jpg', localUri: 'file:///dcim/IMG_1.jpg', creationTime: TAKEN, mediaType: 'photo', location: { latitude: -33, longitude: -70 } };
+const wait = () => new Promise((resolve) => setTimeout(resolve, 60)); // placePhoto no espera a que termine de subir
 const state = (p) => ({ ...p.getAddPhotosState() });
 
 test('servicio: varias fotos a la vez avisan una sola vez y muestran el avance', async () => {
@@ -97,10 +104,10 @@ test('servicio: varias fotos a la vez avisan una sola vez y muestran el avance',
   const seen = []; p.subscribeAddPhotos(() => { const { progress } = p.getAddPhotosState(); if (progress) seen.push(progress.n + '/' + progress.total); });
   await p.addPhotos(casa, [copy('a.jpg'), copy('b.jpg'), copy('c.jpg')]);
   assert.deepEqual([...new Set(seen)], ['1/3', '2/3', '3/3']);
-  assert.equal(state(p).done, '3 fotos subidas a Casa');
+  assert.equal(state(p).done.text, '3 fotos subidas a Casa');
   assert.equal(state(p).progress, null);
   assert.deepEqual(p.log.finished, ['casa 3 false']);
-  assert.deepEqual(p.log.events, ['photosAdded:casa']);
+  assert.deepEqual(p.log.events, ['photosChanged:casa']);
   assert.equal(p.log.quality, 'alta', 'usa la calidad del álbum');
   assert.equal(new Set(p.log.uploads).size, 3);
   assert.equal(p.log.deleted.length, 3, 'no deja copias en el teléfono');
@@ -133,10 +140,10 @@ test('servicio: las repetidas no se suben de nuevo ni avisan', async () => {
   assert.equal(p.log.photos.length, 1);
   assert.equal(p.log.removed.length, 1, 'no deja el archivo suelto');
   assert.equal(p.log.finished.length, 0);
-  assert.equal(state(p).done, 'Eso ya estaba en Casa');
+  assert.equal(state(p).done.text, 'Eso ya estaba en Casa');
   const older = phone({ gallery: { 77: original }, saved: [{ ...mine, taken_at: new Date(TAKEN + 300).toISOString() }] }); // de antes de la marca
   await older.addPhotos(casa, [copy('77.jpg'), copy('b.jpg')]);
-  assert.equal(state(older).done, '1 foto subida a Casa. 1 ya estaba');
+  assert.equal(state(older).done.text, '1 foto subida a Casa. 1 ya estaba');
   const burst = phone({ gallery: { 77: original }, saved: [{ ...mine, asset_key: 'otra', taken_at: new Date(TAKEN + 300).toISOString() }] });
   await burst.addPhotos(casa, [copy('77.jpg')]);
   assert.equal(burst.log.photos.length, 2, 'dos fotos del mismo segundo son distintas');
@@ -153,7 +160,7 @@ test('servicio: si falla no dice que se subió, conserva la foto y reintenta la 
   p.fail.upload = false;
   await p.retryFailed();
   assert.equal(state(p).failed.length, 0);
-  assert.equal(state(p).done, '1 foto subida a Casa');
+  assert.equal(state(p).done.text, '1 foto subida a Casa');
   assert.equal(p.log.photos[0].taken_at, new Date(taken).toISOString(), 'con la hora en que se tomó');
 });
 
@@ -164,7 +171,7 @@ test('servicio: si llegó pero se perdió la respuesta, reintentar no la duplica
   p.fail.lostAnswer = false;
   await p.retryFailed();
   assert.equal(p.log.photos.length, 1);
-  assert.equal(state(p).done, '1 foto subida a Casa');
+  assert.equal(state(p).done.text, '1 foto subida a Casa');
 });
 
 test('servicio: un video de más de 100 MB no se lee ni se reintenta; uno normal sube como video', async () => {
@@ -173,7 +180,7 @@ test('servicio: un video de más de 100 MB no se lee ni se reintenta; uno normal
   assert.deepEqual(p.log.buffers, ['file:///cache/ImagePicker/chico.mp4']);
   assert.equal(p.log.photos[0].media_type, 'video');
   assert.match(p.log.uploads[0], /\.mp4$/);
-  assert.equal(state(p).done, '1 video subido a Casa');
+  assert.equal(state(p).done.text, '1 video subido a Casa');
   assert.equal(state(p).failed[0].fatal, true);
   assert.match(state(p).failed[0].reason, /demasiado pesado/);
   const gone = phone({ sizes: { 'file:///cache/ImagePicker/a.jpg': 0 } });
@@ -208,6 +215,115 @@ test('servicio: solo ofrece álbumes donde puedo subir; la automática apagada n
   assert.equal((await p.loadUploadAlbum('yo', 'ayudo')).canUpload, true);
   assert.equal((await p.loadUploadAlbum('yo', 'miro')).canUpload, false);
   assert.equal((await p.loadUploadAlbum('yo', 'ajeno')).album, null);
+});
+
+// ── La foto de la cámara busca sola su álbum ────────────────────────────────
+const HERE = { latitude: -33.45, longitude: -70.66 };
+const zone = (lat = HERE.latitude) => ({ zones: JSON.stringify([{ id: '1', type: 'circle', lat, lon: HERE.longitude, radius_km: 0.25 }]), lat, lon: HERE.longitude });
+const on = (id, extra, more) => ({ album: make(id, { ...zone(), ...extra }), member: { role: 'collab', paused: false }, enabledAt: '2026-01-01T00:00:00Z', ...more });
+const names = (list) => list.map((a) => a.id).join(',');
+const shot = { uri: 'file:///cache/ImagePicker/cam.jpg', type: 'image' };
+const here = async () => HERE;
+
+test('foto de la cámara: entra sola solo donde calzan lugar, fecha y permiso', () => {
+  const photo = { coords: HERE, takenAt: NOW.getTime() };
+  const targets = [on('casa'), on('hoy', dates('2026-12-29', '2026-12-30')), on('lejos', zone(-33.6)), on('futuro', dates('2027-01-10', '2027-01-12')),
+    on('viejo', dates('2026-11-01', '2026-11-02')), on('pausado', { is_active: false }), on('apagado', { auto_upload: false }),
+    on('miro', {}, { member: { role: 'view' } }), on('mispausas', {}, { member: { role: 'collab', paused: true } }), { ...on('sinzona'), album: make('sinzona') }];
+  assert.equal(names(albumsForPhoto(targets, photo)), 'casa,hoy');
+  assert.equal(albumNames([{ album: { id: 1, name: 'A' } }, { album: { id: 2, name: 'B' } }, { album: { id: 3, name: 'C' } }, { album: { id: 1, name: 'A' } }]), 'A, B y C');
+});
+
+test('foto de la cámara: va a todos los que calzan, cuenta una foto y avisa cuando ya no se puede deshacer', async () => {
+  const p = phone({ targets: [on('Casa'), on('Boda'), on('Lejos', zone(-33.6))] });
+  const taken = Date.now() - 5000;
+  assert.equal(await p.placePhoto(shot, taken, here), false);
+  await wait();
+  assert.deepEqual(p.log.photos.map((x) => x.album_id), ['Casa', 'Boda']);
+  assert.ok(p.log.photos.every((x) => x.taken_at === new Date(taken).toISOString()), 'con la hora en que se tomó');
+  assert.equal(state(p).done.text, '1 foto subida a Casa y Boda');
+  assert.equal(state(p).done.undo, true);
+  assert.equal(p.log.finished.length + p.log.deleted.length, 0, 'todavía se puede deshacer');
+  p.clearDone();
+  assert.deepEqual(p.log.finished, ['Casa 1 false', 'Boda 1 false']);
+  assert.equal(p.log.deleted.length, 1, 'borra la copia una vez');
+});
+
+test('foto de la cámara: Deshacer la saca de los álbumes sin avisar a nadie, y no la pierde', async () => {
+  const p = phone({ targets: [on('Casa'), on('Boda')] });
+  await p.placePhoto(shot, Date.now(), here);
+  await wait();
+  assert.equal(await p.undoLast(), true);
+  assert.equal(p.log.photos.length, 0);
+  p.clearDone();
+  assert.equal(p.log.finished.length + p.log.deleted.length, 0);
+  assert.equal(state(p).held[0].reason, 'undo');
+  await p.sendHeld(casa);
+  assert.deepEqual(p.log.photos.map((x) => x.album_id), ['casa']);
+  assert.equal(state(p).done.undo, false, 'este lo eligió la persona');
+  assert.equal(p.log.deleted.length, 1);
+});
+
+test('foto de la cámara: si Deshacer falla a medias lo dice, y solo avisa donde la foto quedó', async () => {
+  const p = phone({ targets: [on('Casa'), on('Boda')], fail: { remove: 'Boda' } });
+  await p.placePhoto(shot, Date.now(), here);
+  await wait();
+  assert.equal(await p.undoLast(), false);
+  assert.equal(state(p).done.undo, true, 'se puede volver a intentar');
+  p.clearDone();
+  assert.deepEqual(p.log.finished, ['Boda 1 false']);
+});
+
+test('foto de la cámara: si no se sabe el álbum pregunta, y la foto espera', async () => {
+  const never = async () => { throw new Error('no debía leer la ubicación'); };
+  for (const [reason, options, where] of [
+    ['none', { targets: [on('Lejos', zone(-33.6))] }, here], ['gps', { targets: [on('Casa')] }, async () => null],
+    ['off', { targets: [] }, never], ['off', { targets: [on('Casa')], profile: 'false' }, never],
+  ]) {
+    const p = phone(options);
+    assert.equal(await p.placePhoto(shot, Date.now(), where), true, reason);
+    assert.equal(state(p).held[0].reason, reason);
+    assert.equal(p.log.photos.length + p.log.deleted.length, 0);
+    assert.equal(state(p).placing, 0);
+    p.discardHeld(state(p).held);
+    assert.equal(p.log.deleted.length, 1);
+  }
+});
+
+test('foto de la cámara: sin conexión anota el lugar y al reintentar va al álbum correcto', async () => {
+  const p = phone({ targets: [on('Casa')], fail: { offline: true } });
+  assert.equal(await p.placePhoto(shot, Date.now(), here), false, 'no pregunta: todavía no se sabe');
+  assert.equal(state(p).held[0].problem, 'Revisa tu conexión.');
+  p.fail.offline = false;
+  assert.equal(await p.retryHeld(), false);
+  await wait();
+  assert.equal(state(p).held.length, 0);
+  assert.equal(state(p).done.text, '1 foto subida a Casa');
+});
+
+test('foto de la cámara: si falla en un álbum, la copia sigue para reintentar ahí', async () => {
+  const p = phone({ targets: [on('Casa'), on('Boda')], fail: { upload: true } });
+  await p.placePhoto(shot, Date.now(), here);
+  await wait();
+  assert.equal(failedText(state(p).failed).title, 'No se pudo subir la foto a Casa y Boda');
+  p.fail.upload = false;
+  await p.retryFailed();
+  assert.equal(p.log.photos.length, 2);
+  assert.equal(state(p).done.text, '1 foto subida a Casa y Boda');
+  assert.equal(p.log.deleted.length, 1);
+});
+
+test('ubicación de la foto: con mucho margen de error, vieja o sin permiso, no se adivina', async () => {
+  const at = Date.now(), loc = (accuracy, timestamp = at) => ({ coords: { ...HERE, accuracy }, timestamp });
+  const read = async (answers) => {
+    const { startLocating } = loadModule('src/services/whereTaken.js', { 'expo-location': { Accuracy: {}, getCurrentPositionAsync: async () => { const a = answers.shift(); if (!a) throw new Error('sin permiso'); return a; } } });
+    return (await startLocating()(at))?.latitude ?? null;
+  };
+  assert.equal(await read([loc(20)]), HERE.latitude);
+  assert.equal(await read([loc(900), loc(30)]), HERE.latitude, 'vuelve a leer');
+  assert.equal(await read([loc(900), loc(900)]), null);
+  assert.equal(await read([loc(20, at - 10 * 60000)]), null);
+  assert.equal(await read([]), null);
 });
 
 test('pantallas: el botón del centro abre la hoja y la pantalla técnica ya no existe', () => {

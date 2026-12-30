@@ -74,8 +74,9 @@ import {
 } from './src/services/pushNotifications';
 import { initPurchases, purchaseProduct, restorePurchases, PRODUCT_IDS } from './src/services/payments';
 import { uploadToAlbum } from './src/services/albumUpload';
-import { addPhotos, clearAddPhotos, clearDone, discardFailed, getAddPhotosState, loadUploadAlbum, loadUploadAlbums, retryFailed, subscribeAddPhotos } from './src/services/addPhotos';
-import { albumChoices, albumIdOnTop, failedText } from './src/utils/addPhotos';
+import { addPhotos, clearAddPhotos, clearDone, discardFailed, discardHeld, getAddPhotosState, loadUploadAlbum, loadUploadAlbums, placePhoto, retryFailed, retryHeld, sendHeld, subscribeAddPhotos, undoLast } from './src/services/addPhotos';
+import { HELD_REASON, albumChoices, albumIdOnTop, failedText } from './src/utils/addPhotos';
+import { startLocating } from './src/services/whereTaken';
 import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoUpload, runAutoUpload, removeLegacyPending } from './src/services/autoUpload';
 import { useUploadFacts } from './src/services/uploadStatus';
 import { uploadStatusLine, isUploadOff } from './src/utils/uploadStatus';
@@ -105,7 +106,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 31 · agregar fotos';
+const BUILD_TAG = 'build 32 · la foto encuentra su álbum';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
 
@@ -2829,9 +2830,9 @@ function AlbumDetailScreen({ route, navigation }) {
     return () => sub.remove();
   }, []); // eslint-disable-line
 
-  // Llegaron fotos por "Agregar fotos": mostrarlas, como hace la cámara de aquí
+  // "Agregar fotos" sumó fotos, o las sacó con Deshacer: mostrar lo que hay ahora
   React.useEffect(() => {
-    const sub = DeviceEventEmitter.addListener('photosAdded', ({ albumId }) => { if (albumId === album.id) loadPhotos(); });
+    const sub = DeviceEventEmitter.addListener('photosChanged', ({ albumId }) => { if (albumId === album.id) loadPhotos(); });
     return () => sub.remove();
   }, []); // eslint-disable-line
 
@@ -7860,15 +7861,19 @@ function LoginScreen({ navigation }) {
 // Abre la hoja con ese álbum ya elegido (los "Subir fotos" del álbum)
 const openAddPhotos = (albumId) => DeviceEventEmitter.emit('openAddPhotos', { albumId });
 
-// request: { albumId } con el álbum que está a la vista, { albumId: null } para elegir, null cerrada.
+// La foto de la cámara busca sola su álbum por el lugar y la hora; se pregunta solo si no calza.
+// request: { albumId } con el álbum que está a la vista, { albumId: null } si no hay ninguno,
+// { held: true } para elegir el álbum de una foto ya tomada, null cerrada.
 // Cada vez que se abre es una hoja nueva (key), para no mostrar un instante el álbum anterior.
-function AddPhotosSheet({ request, onClose, onCreateAlbum }) {
+function AddPhotosSheet({ request, onClose, onAsk, onCreateAlbum }) {
   const C = useC();
   const styles = useStyles();
   const insets = useSafeAreaInsets();
   const unlocked = useAlbumUnlocked();
   const [albumId, setAlbumId] = React.useState(request?.albumId || null);
-  const [kind, setKind] = React.useState(null); // 'camera' | 'gallery': eligiendo álbum
+  const held = !!request?.held;
+  const [heldPhotos] = React.useState(() => getAddPhotosState().held.filter((p) => !p.problem));
+  const [kind, setKind] = React.useState(held ? 'camera' : null); // 'camera' | 'gallery': eligiendo álbum
   const [loaded, setLoaded] = React.useState(null); // { album, canUpload } | { albums } | { failed: true }
   const loadId = React.useRef(0); // al pasar de este álbum a la lista, vale la última carga
 
@@ -7889,15 +7894,19 @@ function AddPhotosSheet({ request, onClose, onCreateAlbum }) {
   const start = (id) => { setAlbumId(id); setKind(null); load(id); };
   React.useEffect(() => { if (request) load(albumId); }, []); // eslint-disable-line
 
+  // album null: la foto busca sola su álbum
   const launch = async (action, album) => {
     onClose();
+    const where = action === 'camera' && !album ? startLocating() : null;
     // En iPhone no se abre la cámara mientras la hoja se está cerrando
     await new Promise((resolve) => setTimeout(resolve, 350));
     try {
       const result = action === 'camera'
         ? await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 1, allowsEditing: false })
         : await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images', 'videos'], allowsMultipleSelection: true, orderedSelection: true, quality: 1, exif: true });
-      if (!result.canceled) addPhotos(album, result.assets, { camera: action === 'camera' });
+      if (result.canceled) return;
+      if (album) addPhotos(album, result.assets, { camera: action === 'camera' });
+      else if (await placePhoto(result.assets[0], Date.now(), where)) onAsk();
     } catch (e) {
       Alert.alert(action === 'camera' ? 'No se pudo abrir la cámara' : 'No se pudieron abrir esas fotos', e?.message || 'Inténtalo de nuevo.');
     }
@@ -7912,7 +7921,11 @@ function AddPhotosSheet({ request, onClose, onCreateAlbum }) {
       return true;
     }
     const { status } = await ImagePicker.requestCameraPermissionsAsync();
-    if (status === 'granted') return true;
+    if (status === 'granted') {
+      // Sin permiso de ubicación igual se toma la foto, y después se pregunta el álbum
+      if (!albumId) await Location.requestForegroundPermissionsAsync().catch(() => {});
+      return true;
+    }
     Alert.alert('Falta el permiso de la cámara', 'Actívalo en los ajustes del teléfono para tomar fotos desde alboom.', [
       { text: 'Ahora no', style: 'cancel' },
       { text: 'Abrir ajustes', onPress: () => Linking.openSettings() },
@@ -7925,16 +7938,21 @@ function AddPhotosSheet({ request, onClose, onCreateAlbum }) {
   const choices = (action) => albumChoices(shown, action);
 
   const pick = async (action) => {
-    if (!albumId && loaded?.albums && choices(action).length === 0) { setKind(action); return; } // sin álbumes: no hay para qué pedir permiso
+    // Sin álbumes donde pueda ir, no hay para qué pedir permiso. Un privado también recibe su foto solo
+    if (!albumId && loaded?.albums && albumChoices(action === 'camera' ? loaded.albums : shown, action).length === 0) { setKind(action); return; }
     if (!(await allowed(action))) return;
     if (albumId) launch(action, loaded.album);
+    else if (action === 'camera') launch(action, null);
     else setKind(action);
+  };
+  const choose = (album) => {
+    if (held) { onClose(); sendHeld(album); } else launch(kind, album);
   };
 
   const finished = !!loaded?.album && isAlbumFinished(loaded.album);
   const actions = [
     // Un álbum terminado no recibe fotos nuevas de la cámara, igual que por dentro
-    !finished && { kind: 'camera', Icon: CameraIcon, label: 'Tomar foto', hint: 'Se sube al instante' },
+    !finished && { kind: 'camera', Icon: CameraIcon, label: 'Tomar foto', hint: albumId ? 'Se sube al instante' : 'Va sola al álbum del lugar donde estás' },
     { kind: 'gallery', Icon: UploadIcon, label: 'Elegir de la galería', hint: 'Fotos y videos que ya tienes' },
   ].filter(Boolean);
   const groups = kind ? choices(kind) : [];
@@ -7966,7 +7984,7 @@ function AddPhotosSheet({ request, onClose, onCreateAlbum }) {
           <View key={group.title} style={{ marginBottom: 12 }}>
             <Text style={[styles.sectionTitle, { paddingHorizontal: 0 }]}>{group.title}</Text>
             {group.items.map(({ album, dateText }) => (
-              <TouchableOpacity key={album.id} style={styles.searchResult} activeOpacity={0.75} accessibilityRole="button" onPress={() => launch(kind, album)}>
+              <TouchableOpacity key={album.id} style={styles.searchResult} activeOpacity={0.75} accessibilityRole="button" onPress={() => choose(album)}>
                 <SearchCover path={album.cover_url} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.searchResultName} numberOfLines={1}>{album.name}</Text>
@@ -8010,18 +8028,21 @@ function AddPhotosSheet({ request, onClose, onCreateAlbum }) {
   }
 
   return (
-    <Modal visible={!!request} transparent animationType="slide" onRequestClose={() => (kind ? setKind(null) : onClose())}>
+    <Modal visible={!!request} transparent animationType="slide" onRequestClose={() => (kind && !held ? setKind(null) : onClose())}>
       <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' }}>
         <TouchableOpacity style={StyleSheet.absoluteFill} activeOpacity={1} onPress={onClose} accessibilityLabel="Cerrar agregar fotos" />
         <View style={{ backgroundColor: C.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '85%', paddingBottom: insets.bottom + 16 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: kind ? 4 : 20, paddingRight: 8, paddingTop: 10 }}>
-            {!!kind && (
+          <View style={{ flexDirection: 'row', alignItems: 'center', paddingLeft: kind && !held ? 4 : 20, paddingRight: 8, paddingTop: 10 }}>
+            {!!kind && !held && (
               <TouchableOpacity onPress={() => setKind(null)} accessibilityLabel="Volver" style={{ width: 44, height: 48, alignItems: 'center', justifyContent: 'center' }}>
                 <Text style={{ fontSize: 26, color: C.textSoft }}>‹</Text>
               </TouchableOpacity>
             )}
             <View style={{ flex: 1 }}>
-              <Text style={[T.h3, { color: C.text }]}>{kind ? '¿A qué álbum?' : 'Agregar fotos'}</Text>
+              <Text style={[T.h3, { color: C.text }]}>{held ? (heldPhotos.length > 1 ? `¿A qué álbum van las ${heldPhotos.length} fotos?` : '¿A qué álbum va la foto?') : kind ? '¿A qué álbum?' : 'Agregar fotos'}</Text>
+              {held && heldPhotos.length > 0 && (
+                <Text style={{ fontSize: 13, fontFamily: F.regular, color: C.textSoft, marginTop: 2 }}>{HELD_REASON[heldPhotos[heldPhotos.length - 1].reason]}</Text>
+              )}
               {!kind && !!loaded?.album && loaded.canUpload && (
                 <Text style={{ fontSize: 13, fontFamily: F.regular, color: C.textSoft, marginTop: 2 }} numberOfLines={2}>Se agregarán a {loaded.album.name}</Text>
               )}
@@ -8037,43 +8058,56 @@ function AddPhotosSheet({ request, onClose, onCreateAlbum }) {
   );
 }
 
-// Sobre la barra de abajo: cómo va la subida, qué se subió y qué falló, con Reintentar
-function AddPhotosStatus() {
+// Sobre la barra de abajo: cómo va la subida, a dónde llegó, qué falló y qué espera un álbum
+function AddPhotosStatus({ onAsk }) {
   const C = useC();
   const insets = useSafeAreaInsets();
-  const { progress, failed, done } = React.useSyncExternalStore(subscribeAddPhotos, getAddPhotosState);
+  const { progress, placing, failed, done, held } = React.useSyncExternalStore(subscribeAddPhotos, getAddPhotosState);
   React.useEffect(() => {
     if (!done) return undefined;
-    const timer = setTimeout(clearDone, 5000);
+    const timer = setTimeout(clearDone, done.undo ? 8000 : 5000);
     return () => clearTimeout(timer);
   }, [done]);
-  if (!progress && !done && failed.length === 0) return null;
-  const problem = !progress && failed.length > 0 ? failedText(failed) : null;
-  const canRetry = failed.some((f) => !f.fatal);
-  const button = (label, onPress, strong) => (
-    <TouchableOpacity onPress={onPress} accessibilityRole="button" style={{ minHeight: 44, paddingHorizontal: 12, justifyContent: 'center' }}>
-      <Text style={{ fontSize: 14, fontFamily: F.semibold, color: strong ? C.brand : C.textSoft }}>{label}</Text>
+  const working = progress?.text || (placing > 0 ? 'Buscando el álbum de tu foto…' : null);
+  const undo = async () => {
+    if (!(await undoLast())) Alert.alert('No se pudo deshacer', 'La foto sigue en el álbum. Revisa tu conexión e inténtalo de nuevo.');
+  };
+  const many = (list, one, more) => (list.length === 1 ? one : more.replace('#', list.length));
+  const offline = held.filter((p) => p.problem), asking = held.filter((p) => !p.problem);
+  const notices = working ? [] : [
+    failed.length > 0 && { key: 'failed', ...failedText(failed), buttons: failed.some((f) => !f.fatal)
+      ? [['Descartar', discardFailed], ['Reintentar', retryFailed]] : [['Entendido', discardFailed]] },
+    offline.length > 0 && { key: 'offline', title: many(offline, 'No se pudo subir la foto', 'No se pudieron subir # fotos'), reason: offline[0].problem,
+      buttons: [['Descartar', () => discardHeld(offline)], ['Reintentar', async () => { if (await retryHeld()) onAsk(); }]] },
+    asking.length > 0 && { key: 'asking', title: many(asking, 'Falta elegir el álbum de tu foto', 'Falta elegir el álbum de # fotos'), reason: 'Todavía no está en ningún álbum.',
+      buttons: [['Descartar', () => discardHeld(asking)], ['Elegir álbum', onAsk]] },
+  ].filter(Boolean);
+  if (!working && !done && notices.length === 0) return null;
+  const button = ([label, onPress], i, list) => (
+    <TouchableOpacity key={label} onPress={onPress} accessibilityRole="button" style={{ minHeight: 44, paddingHorizontal: 12, justifyContent: 'center' }}>
+      <Text style={{ fontSize: 14, fontFamily: F.semibold, color: i === list.length - 1 ? C.brand : C.textSoft }}>{label}</Text>
     </TouchableOpacity>
   );
   return (
-    <View style={[{ position: 'absolute', left: 12, right: 12, bottom: 56 + insets.bottom + 24, backgroundColor: C.surface, borderRadius: 14, borderWidth: 1, borderColor: C.border, paddingHorizontal: 14, paddingVertical: 12 }, C.shadowSm]}>
-      {progress ? (
+    <View style={[{ position: 'absolute', left: 12, right: 12, bottom: 56 + insets.bottom + 24, backgroundColor: C.surface, borderRadius: 14, borderWidth: 1, borderColor: C.border, paddingHorizontal: 14, paddingVertical: 12, gap: 10 }, C.shadowSm]}>
+      {working ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
           <ActivityIndicator size="small" color={C.brand} />
-          <Text style={{ flex: 1, fontSize: 14, fontFamily: F.medium, color: C.text }}>
-            {progress.total === 1 ? 'Subiendo a ' : `Subiendo ${progress.n} de ${progress.total} a `}{progress.album.name}…
-          </Text>
+          <Text style={{ flex: 1, fontSize: 14, fontFamily: F.medium, color: C.text }}>{working}</Text>
         </View>
-      ) : !!done && <Text style={{ fontSize: 14, fontFamily: F.medium, color: C.text }}>{done}</Text>}
-      {!!problem && (
-        <View style={{ marginTop: done ? 10 : 0 }}>
-          <Text style={{ fontSize: 14, fontFamily: F.semibold, color: C.text }}>{problem.title}</Text>
-          <Text style={{ fontSize: 13, fontFamily: F.regular, color: C.textSoft, marginTop: 2 }}>{problem.reason}</Text>
-          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: -8, marginRight: -8 }}>
-            {canRetry ? <>{button('Descartar', discardFailed)}{button('Reintentar', retryFailed, true)}</> : button('Entendido', discardFailed, true)}
-          </View>
+      ) : !!done && (
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginVertical: done.undo ? -12 : 0, marginRight: done.undo ? -8 : 0, minHeight: done.undo ? 56 : 0 }}>
+          <Text style={{ flex: 1, fontSize: 14, fontFamily: F.medium, color: C.text }}>{done.text}</Text>
+          {done.undo && button(['Deshacer', undo], 0, [1])}
         </View>
       )}
+      {notices.map(({ key, title, reason, buttons }) => (
+        <View key={key}>
+          <Text style={{ fontSize: 14, fontFamily: F.semibold, color: C.text }}>{title}</Text>
+          <Text style={{ fontSize: 13, fontFamily: F.regular, color: C.textSoft, marginTop: 2 }}>{reason}</Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: -8, marginRight: -8 }}>{buttons.map(button)}</View>
+        </View>
+      ))}
     </View>
   );
 }
@@ -8085,11 +8119,12 @@ function HomeTabs({ navigation }) {
   const C = useC();
   const insets = useSafeAreaInsets();
   const [unreadCount, setUnreadCount] = React.useState(0);
-  const [adding, setAdding] = React.useState(null); // hoja "Agregar fotos": { albumId } o null
+  const [adding, setAdding] = React.useState(null); // hoja "Agregar fotos": { albumId }, { held } o null
   const [opened, setOpened] = React.useState(0);
-  const openSheet = (albumId) => { setOpened((n) => n + 1); setAdding({ albumId }); };
+  const openSheet = (request) => { setOpened((n) => n + 1); setAdding(request); };
+  const askAlbum = () => openSheet({ held: true });
   React.useEffect(() => {
-    const sub = DeviceEventEmitter.addListener('openAddPhotos', ({ albumId }) => openSheet(albumId));
+    const sub = DeviceEventEmitter.addListener('openAddPhotos', openSheet);
     return () => sub.remove();
   }, []);
 
@@ -8140,18 +8175,19 @@ function HomeTabs({ navigation }) {
     <View style={{ flex: 1 }}>
     <Tab.Navigator
       screenOptions={{ headerShown: false }}
-      tabBar={props => <AnimatedTabBar {...props} unreadCount={unreadCount} onAdd={(route) => openSheet(albumIdOnTop(route))} />}>
+      tabBar={props => <AnimatedTabBar {...props} unreadCount={unreadCount} onAdd={(route) => openSheet({ albumId: albumIdOnTop(route) })} />}>
       <Tab.Screen name="Inicio" component={HomeStack} />
       <Tab.Screen name="Buscar" component={SearchScreen} />
       <Tab.Screen name="Subir" component={NoScreen} />
       <Tab.Screen name="Avisos" component={NotificationsScreen} />
       <Tab.Screen name="Perfil" component={ProfileStack} />
     </Tab.Navigator>
-    <AddPhotosStatus />
+    <AddPhotosStatus onAsk={askAlbum} />
     <AddPhotosSheet
       key={opened}
       request={adding}
       onClose={() => setAdding(null)}
+      onAsk={askAlbum}
       onCreateAlbum={() => navigation.navigate('Main', { screen: 'Inicio', params: { screen: 'NewAlbum', initial: false } })}
     />
     </View>

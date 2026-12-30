@@ -50,6 +50,7 @@ function loadModule(relativePath, mocks = {}) {
     __import: load,
     fetch: mocks.fetch,
     setTimeout,
+    clearTimeout,
   };
 
   vm.runInNewContext(code, sandbox, { filename });
