@@ -8,7 +8,7 @@ import { classifyMedia } from '../utils/cameraMedia';
 import { decideAutoUpload, getAssetKey, isVideoAsset } from '../utils/autoUploadDecision';
 import { validateImageBuffer } from '../utils/security';
 import { compressedBuffer } from './imageCompression';
-import { sendPushBatch } from './pushNotifications';
+import { tellAboutPhotos } from './albumNotices';
 import {
   claimPendingUploads, enqueueAutoUploads, isMissingInfraError,
   markPendingUploadFailed, markPendingUploadSkipped, markPendingUploadSucceeded,
@@ -224,14 +224,7 @@ export const finishAlbum = async (user, album, rows, tellMe = true) => {
     trigger: null,
   }).catch(() => {});
 
-  const { data: others } = await supabase.from('album_collaborators').select('user_id').eq('album_id', album.id).neq('user_id', user.id);
-  if (!others?.length) return;
-  const who = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Alguien';
-  const title = who + ' subió ' + amount;
-  await supabase.from('notifications').insert(others.map((o) => ({
-    user_id: o.user_id, type: 'new_photo', title, body: 'Álbum: ' + album.name, data: { album_id: album.id }, read: false,
-  })));
-  await sendPushBatch(others.map((o) => ({ userId: o.user_id, title, body: album.name, data })));
+  await tellAboutPhotos(user, album, amount);
 };
 
 const processQueue = async (user, targets, onProgress) => {

@@ -135,15 +135,3 @@ export const sendPushBatch = async (messages) => {
     console.log('sendPushBatch error:', e.message);
   }
 };
-
-// Envia push a todos los colaboradores de un album en una sola pasada
-export const notifyAlbumCollaborators = async (albumId, senderId, title, body, data = {}) => {
-  if (!albumId) return;
-  try {
-    await supabase.functions.invoke('send-push', {
-      body: { albumId, title, body, data: normalizePushData(albumId, data) },
-    });
-  } catch (e) {
-    console.log('notifyAlbumCollaborators error:', e.message);
-  }
-};

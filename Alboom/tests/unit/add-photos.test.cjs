@@ -334,5 +334,6 @@ test('pantallas: el botón del centro abre la hoja y la pantalla técnica ya no 
   assert.doesNotMatch(read('src/services/autoUpload.js'), /s[uú]belo a mano/);
   const camera = app.slice(app.indexOf('const uploadCameraAsset'), app.indexOf('const launchCamera'));
   assert.match(camera, /uploadToAlbum\(/);
-  assert.match(camera, /Nueva foto tomada desde la cámara/);
+  assert.doesNotMatch(camera.slice(0, camera.indexOf('const tellCaptured')), /tellAboutPhotos|sendPush/, 'no avisa por cada foto');
+  assert.match(camera, /tellAboutPhotos\(user, album, count/, 'un aviso por tanda');
 });

@@ -70,12 +70,13 @@ import {
   savePushToken,
   sendPushToUser,
   sendPushBatch,
-  notifyAlbumCollaborators,
 } from './src/services/pushNotifications';
 import { initPurchases, purchaseProduct, restorePurchases, PRODUCT_IDS } from './src/services/payments';
 import { uploadToAlbum } from './src/services/albumUpload';
 import { addPhotos, clearAddPhotos, clearDone, discardFailed, discardHeld, getAddPhotosState, loadUploadAlbum, loadUploadAlbums, placePhoto, retryFailed, retryHeld, sendHeld, subscribeAddPhotos, undoLast } from './src/services/addPhotos';
 import { HELD_REASON, albumChoices, albumIdOnTop, failedText } from './src/utils/addPhotos';
+import { othersInAlbum, tellAboutPhotos, tellOwnerJoined } from './src/services/albumNotices';
+import { OWN_RECEIPT, noticeRows } from './src/utils/notices';
 import { startLocating } from './src/services/whereTaken';
 import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoUpload, runAutoUpload, removeLegacyPending } from './src/services/autoUpload';
 import { useUploadFacts } from './src/services/uploadStatus';
@@ -106,7 +107,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 32 · la foto encuentra su álbum';
+const BUILD_TAG = 'build 33 · avisos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
 
@@ -2944,18 +2945,19 @@ function AlbumDetailScreen({ route, navigation }) {
   };
 
   // ── Tomar foto con la cámara y subirla al álbum ────────────────────────────
-  // Sube un asset de cámara al álbum: comprime, sube a storage, inserta y notifica.
+  // Sube un asset de cámara al álbum: comprime, sube a storage e inserta.
   const uploadCameraAsset = async (asset) => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) throw new Error('Sin sesión');
     const now = Date.now();
     await uploadToAlbum({ album, userId: user.id, uri: asset.uri, path: `${album.id}/${user.id}/${now}_cam.jpg`, takenAt: now });
-    notifyAlbumCollaborators(
-      album.id, user.id,
-      `📸 ${album.emoji} ${album.name}`,
-      `Nueva foto tomada desde la cámara`,
-      { albumId: album.id }
-    ).catch(() => {});
+  };
+
+  // Un solo aviso a los demás por tanda, no uno por foto
+  const tellCaptured = async (count) => {
+    if (!count) return;
+    const { data: { user } } = await supabase.auth.getUser();
+    if (user) await tellAboutPhotos(user, album, count + (count === 1 ? ' foto' : ' fotos'));
   };
 
   const launchCamera = () =>
@@ -2985,15 +2987,21 @@ function AlbumDetailScreen({ route, navigation }) {
         );
         return;
       }
-      while (true) {
-        const result = await launchCamera();
-        if (result.canceled) break;
-        const asset = result.assets[0];
-        setCamUploadCount(c => c + 1);
-        uploadCameraAsset(asset)
-          .then(() => loadPhotos())
-          .catch(e => Alert.alert('Error', 'No se pudo subir una foto: ' + (e.message || e)))
-          .finally(() => setCamUploadCount(c => Math.max(0, c - 1)));
+      const uploads = [];
+      let uploaded = 0;
+      try {
+        while (true) {
+          const result = await launchCamera();
+          if (result.canceled) break;
+          const asset = result.assets[0];
+          setCamUploadCount(c => c + 1);
+          uploads.push(uploadCameraAsset(asset)
+            .then(() => { uploaded++; return loadPhotos(); })
+            .catch(e => Alert.alert('Error', 'No se pudo subir una foto: ' + (e.message || e)))
+            .finally(() => setCamUploadCount(c => Math.max(0, c - 1))));
+        }
+      } finally {
+        Promise.all(uploads).then(() => tellCaptured(uploaded)).catch(() => {});
       }
       return;
     }
@@ -3004,6 +3012,7 @@ function AlbumDetailScreen({ route, navigation }) {
     setTakingPhoto(true);
     try {
       await uploadCameraAsset(result.assets[0]);
+      tellCaptured(1).catch(() => {});
       await loadPhotos();
       Alert.alert('✅ Foto subida', 'Tu foto se guardó en el álbum correctamente.');
     } catch (e) {
@@ -4612,17 +4621,15 @@ function PhotoDetailScreen({ route, navigation }) {
       setMyReaction(emoji);
       setReactions(prev => ({ ...prev, [emoji]: prev[emoji] + 1 }));
       triggerLikeAnimation();
-      // Notificar colaboradores
+      // Avisar a los demás del álbum
       if (currentPhoto.album_id) {
         const name = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Alguien';
         const albumLabel = albumName ? ' en ' + albumName : '';
-        const { data: collabs } = await supabase
-          .from('album_collaborators').select('user_id')
-          .eq('album_id', currentPhoto.album_id).neq('user_id', user.id);
-        if (collabs && collabs.length > 0) {
-          const notifRows = collabs.map(c => ({
-            user_id: c.user_id, type: 'like',
-            title: c.user_id === currentPhoto.uploaded_by
+        const others = await othersInAlbum(currentPhoto.album_id, user.id);
+        if (others.length > 0) {
+          const notifRows = others.map(id => ({
+            user_id: id, type: 'like',
+            title: id === currentPhoto.uploaded_by
               ? name + ' reaccionó ' + emoji + ' a tu foto'
               : name + ' reaccionó ' + emoji + ' a una foto' + albumLabel,
             body: '', data: { album_id: currentPhoto.album_id, photo_id: currentPhoto.id }, read: false,
@@ -4630,9 +4637,9 @@ function PhotoDetailScreen({ route, navigation }) {
           await supabase.from('notifications').insert(notifRows);
           // Batch: distintos títulos según si el collab es el fotógrafo o no
           const photoNotifData = { album_id: currentPhoto.album_id, photo_id: currentPhoto.id };
-          await sendPushBatch(collabs.map(c => ({
-            userId: c.user_id,
-            title: c.user_id === currentPhoto.uploaded_by
+          await sendPushBatch(others.map(id => ({
+            userId: id,
+            title: id === currentPhoto.uploaded_by
               ? name + ' ' + emoji + ' tu foto'
               : name + ' ' + emoji + ' una foto' + albumLabel,
             body: '',
@@ -4785,16 +4792,12 @@ function PhotoDetailScreen({ route, navigation }) {
         const shortText = '"' + commentText.slice(0, 80) + (commentText.length > 80 ? '...' : '') + '"';
         const albumLabel = albumName ? ' en ' + albumName : '';
         const notifData = { album_id: currentPhoto.album_id, photo_id: currentPhoto.id };
-        const { data: collabs } = await supabase
-          .from('album_collaborators')
-          .select('user_id')
-          .eq('album_id', currentPhoto.album_id)
-          .neq('user_id', user.id);
-        if (collabs && collabs.length > 0) {
-          const notifRows = collabs.map(c => ({
-            user_id: c.user_id,
+        const others = await othersInAlbum(currentPhoto.album_id, user.id);
+        if (others.length > 0) {
+          const notifRows = others.map(id => ({
+            user_id: id,
             type: 'comment',
-            title: c.user_id === currentPhoto.uploaded_by
+            title: id === currentPhoto.uploaded_by
               ? commenterName + ' comentó tu foto'
               : commenterName + ' comentó una foto' + albumLabel,
             body: shortText,
@@ -4803,9 +4806,9 @@ function PhotoDetailScreen({ route, navigation }) {
           }));
           await supabase.from('notifications').insert(notifRows);
           // Batch: distintos títulos según si el collab es el fotógrafo o no
-          await sendPushBatch(collabs.map(c => ({
-            userId: c.user_id,
-            title: c.user_id === currentPhoto.uploaded_by
+          await sendPushBatch(others.map(id => ({
+            userId: id,
+            title: id === currentPhoto.uploaded_by
               ? commenterName + ' comentó tu foto'
               : commenterName + ' comentó una foto' + albumLabel,
             body: shortText,
@@ -6190,7 +6193,7 @@ function InviteScreen({ route, navigation }) {
       if (!error) {
         ok++;
         const senderName = user?.user_metadata?.full_name || user?.email?.split('@')[0] || 'Alguien';
-        const notifTitle = 'Te invitaron al album "' + album.name + '"';
+        const notifTitle = 'Te invitaron al álbum "' + album.name + '"';
         const notifBody = senderName + ' te agregó como colaborador';
         // Notificación en DB (bell icon)
         await supabase.from('notifications').insert({
@@ -6910,7 +6913,6 @@ const NOTIF_TYPE_META = {
   comment:           { emoji: '💬', color: COLORS_LIGHT.successLight },
   new_collaborator:  { emoji: '👥', color: '#E8F1FB'                },  // blue-tinted surface (externo)
   geo_nearby:        { emoji: '📍', color: COLORS_LIGHT.warnBg      },
-  upload_success:    { emoji: '✅', color: COLORS_LIGHT.successBg   },
 };
 
 // Fila de notificación. Si isNew, entra deslizándose desde arriba + highlight pink.
@@ -6962,49 +6964,56 @@ function NotificationsScreen({ navigation }) {
   const [notifs, setNotifs] = React.useState([]);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
-  const [activeFilter, setActiveFilter] = React.useState('Todas');
+  const [failed, setFailed] = React.useState(false);
   const [recentNotifIds, setRecentNotifIds] = React.useState(() => new Set());
 
-  const FILTERS = ['Todas', 'Fotos', 'Personas', 'Geo'];
-  const FILTER_TYPES = {
-    'Fotos': ['new_photo', 'upload_success'],
-    'Personas': ['comment', 'like', 'new_collaborator', 'invite_accepted'],
-    'Geo': ['geo_nearby'],
-  };
+  const userId = React.useRef(null);
+  const shown = React.useRef(false);  // en esta visita los avisos sí se llegaron a ver
+  const tapped = React.useRef(false); // sale de la pestaña por tocar un aviso
 
   const loadNotifs = React.useCallback(async (isRefresh = false) => {
     if (isRefresh) setRefreshing(true);
     else setLoading(true);
-
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) { setLoading(false); setRefreshing(false); return; }
-
-    let query = supabase
-      .from('notifications')
-      .select('*')
-      .eq('user_id', user.id)
-      .order('created_at', { ascending: false })
-      .limit(60);
-
-    const { data, error } = await query;
-    if (error) console.log('Error cargando notificaciones:', JSON.stringify(error));
-    if (!error && data) setNotifs(data);
-
-    // Marcar todas como leídas en cuanto el usuario abre la pantalla
-    await supabase
-      .from('notifications')
-      .update({ read: true })
-      .eq('user_id', user.id)
-      .eq('read', false);
-
+    try {
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (!user) throw userError || new Error('Sin sesión');
+      userId.current = user.id;
+      const { data, error } = await supabase
+        .from('notifications')
+        .select('*')
+        .eq('user_id', user.id)
+        .neq('type', OWN_RECEIPT)
+        .order('created_at', { ascending: false })
+        .limit(60);
+      if (error) throw error;
+      setNotifs(data || []);
+      setFailed(false);
+      shown.current = true;
+    } catch (e) {
+      console.log('Error cargando avisos:', e?.message || e);
+      setFailed(true);
+    }
     setLoading(false);
     setRefreshing(false);
   }, []);
 
+  // ids: solo esos. Sin ids: todos los de la persona, también los que no se cargaron.
+  const markRead = React.useCallback(async (ids) => {
+    let query = supabase.from('notifications').update({ read: true }).eq('user_id', userId.current).eq('read', false);
+    if (ids) query = query.in('id', ids);
+    const { error } = await query;
+    if (error) { console.log('Error marcando avisos:', error.message); return; }
+    setNotifs(prev => prev.map(n => (!ids || ids.includes(n.id) ? { ...n, read: true } : n)));
+  }, []);
+
+  // Al abrir no se marca nada. Al salir se marcan todos, salvo que se salga tocando un aviso.
   useFocusEffect(
     React.useCallback(() => {
+      shown.current = false;
+      tapped.current = false;
       loadNotifs();
-    }, [loadNotifs])
+      return () => { if (shown.current && !tapped.current) markRead().catch(() => {}); };
+    }, [loadNotifs, markRead])
   );
 
   // Realtime: notificaciones nuevas entran animadas
@@ -7022,6 +7031,7 @@ function NotificationsScreen({ navigation }) {
           filter: 'user_id=eq.' + user.id,
         }, (payload) => {
           const n = payload.new;
+          if (n.type === OWN_RECEIPT) return;
           setNotifs(prev => prev.some(x => x.id === n.id) ? prev : [n, ...prev]);
           setRecentNotifIds(prev => new Set(prev).add(n.id));
           setTimeout(() => setRecentNotifIds(prev => {
@@ -7033,13 +7043,10 @@ function NotificationsScreen({ navigation }) {
     return () => { if (channel) supabase.removeChannel(channel); };
   }, []);
 
-  const filteredNotifs = React.useMemo(() => {
-    if (activeFilter === 'Todas') return notifs;
-    const types = FILTER_TYPES[activeFilter] || [];
-    return notifs.filter(n => types.includes(n.type));
-  }, [notifs, activeFilter]);
+  const rows = React.useMemo(() => noticeRows(notifs), [notifs]);
 
   const handleTap = async (n) => {
+    if (!n.read) markRead(n.ids).catch(() => {});
     if (!n.data?.album_id) return;
     // Obtener nombre real del álbum — evitar usar n.body (texto del comentario) como nombre
     let albumName = 'Álbum';
@@ -7052,64 +7059,67 @@ function NotificationsScreen({ navigation }) {
         .maybeSingle();
       if (row) { albumName = row.name; albumEmoji = row.emoji || '📸'; }
     } catch (_) {}
+    tapped.current = true;
     navigation.navigate('Inicio', {
       screen: 'AlbumDetail',
       params: { album: { id: n.data?.album_id, name: albumName, emoji: albumEmoji } },
     });
   };
 
-  const clearReadNotifs = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) return;
-    await supabase.from('notifications').delete().eq('user_id', user.id).eq('read', true);
-    setNotifs(prev => prev.filter(n => !n.read));
+  // Una fila que todavía tiene algo sin leer se queda entera: si no, cambiaría su número de fotos
+  const deleteRead = async () => {
+    const keep = rows.filter(n => !n.read).flatMap(n => n.readIds);
+    let query = supabase.from('notifications').delete().eq('user_id', userId.current).eq('read', true);
+    if (keep.length) query = query.not('id', 'in', '(' + keep.join(',') + ')');
+    const { error } = await query;
+    if (error) { Alert.alert('No se pudieron borrar', 'Revisa tu conexión e inténtalo de nuevo.'); return; }
+    setNotifs(prev => prev.filter(n => !n.read || keep.includes(n.id)));
   };
+  const clearReadNotifs = () => Alert.alert('¿Borrar los avisos que ya leíste?', undefined, [
+    { text: 'Cancelar', style: 'cancel' },
+    { text: 'Borrar', style: 'destructive', onPress: () => deleteRead().catch(() => {}) },
+  ]);
 
   const renderNotif = ({ item: n }) => (
     <NotifRow n={n} isNew={recentNotifIds.has(n.id)} onPress={() => handleTap(n)} />
   );
 
+  const loadError = (
+    <View style={{ paddingHorizontal: 20, paddingVertical: 24, alignItems: 'center' }}>
+      <Text style={{ fontSize: 14, fontFamily: F.medium, color: C.text, textAlign: 'center' }}>No se pudieron cargar los avisos</Text>
+      <Text style={{ fontSize: 13, fontFamily: F.regular, color: C.textSoft, marginTop: 2 }}>Revisa tu conexión.</Text>
+      <TouchableOpacity onPress={() => loadNotifs()} accessibilityRole="button" style={{ minHeight: 44, paddingHorizontal: 12, justifyContent: 'center' }}>
+        <Text style={{ fontSize: 14, fontFamily: F.semibold, color: C.brand }}>Reintentar</Text>
+      </TouchableOpacity>
+    </View>
+  );
+
   return (
     <View style={styles.container}>
-      {/* Header v2: "Avisos" Newsreader display + "Marcar todo" link */}
+      {/* Header v2: "Avisos" Newsreader display + "Limpiar leídas" */}
       <View style={styles.notifHeaderV2}>
         <Text style={styles.notifTitleHero}>Avisos</Text>
-        {notifs.some(n => n.read) && (
+        {rows.some(n => n.read) && (
           <TouchableOpacity onPress={clearReadNotifs} style={{ paddingHorizontal: 4, paddingVertical: 6 }}>
             <Text style={styles.notifClearLink}>Limpiar leídas</Text>
           </TouchableOpacity>
         )}
       </View>
 
-      {/* Filtros — chips estilo pill */}
-      <View style={styles.notifFilterRow}>
-        {FILTERS.map(f => (
-          <TouchableOpacity
-            key={f}
-            style={[styles.notifFilterChip, activeFilter === f && styles.notifFilterChipOn]}
-            onPress={() => setActiveFilter(f)}>
-            <Text style={[styles.notifFilterChipText, activeFilter === f && styles.notifFilterChipTextOn]}>{f}</Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
       {loading ? (
         <View style={{ padding: 40, alignItems: 'center' }}>
           <Text style={{ color: C.textFaint, fontSize: 14 }}>Cargando...</Text>
         </View>
-      ) : filteredNotifs.length === 0 ? (
-        <View style={{ padding: 60, alignItems: 'center' }}>
-          <Text style={{ fontSize: 36, marginBottom: 12 }}>🔔</Text>
-          <Text style={{ fontSize: 16, fontFamily: F.medium, color: C.text, marginBottom: 6 }}>Sin notificaciones</Text>
-          <Text style={{ fontSize: 13, color: C.textFaint, textAlign: 'center' }}>
-            {activeFilter === 'Todas'
-              ? 'Aqui apareceran las novedades de tus albumes'
-              : 'No hay notificaciones de este tipo aun'}
-          </Text>
-        </View>
+      ) : rows.length === 0 ? (
+        failed ? loadError : (
+          <View style={{ padding: 60, alignItems: 'center' }}>
+            <Text style={{ fontSize: 14, fontFamily: F.regular, color: C.textSoft, textAlign: 'center' }}>Aquí aparecerán las novedades de tus álbumes</Text>
+          </View>
+        )
       ) : (
         <FlatList
-          data={filteredNotifs}
+          data={rows}
+          ListHeaderComponent={failed ? loadError : null}
           keyExtractor={n => n.id}
           renderItem={renderNotif}
           extraData={recentNotifIds}
@@ -8132,19 +8142,23 @@ function HomeTabs({ navigation }) {
   React.useEffect(() => {
     let channel;
 
+    const countUnread = async (userId) => {
+      const { count } = await supabase
+        .from('notifications')
+        .select('*', { count: 'exact', head: true })
+        .eq('user_id', userId)
+        .eq('read', false)
+        .neq('type', OWN_RECEIPT);
+      setUnreadCount(count ?? 0);
+    };
+
     const loadUnread = async () => {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
 
-      const { count } = await supabase
-        .from('notifications')
-        .select('*', { count: 'exact', head: true })
-        .eq('user_id', user.id)
-        .eq('read', false);
+      await countUnread(user.id);
 
-      setUnreadCount(count ?? 0);
-
-      // Realtime: escuchar INSERT y UPDATE en la tabla notifications del usuario
+      // Realtime: recalcular con cualquier cambio en los avisos del usuario
       channel = supabase
         .channel('notif-badge-' + user.id)
         .on('postgres_changes', {
@@ -8152,15 +8166,7 @@ function HomeTabs({ navigation }) {
           schema: 'public',
           table: 'notifications',
           filter: 'user_id=eq.' + user.id,
-        }, async () => {
-          // Recalcular badge al recibir cualquier cambio
-          const { count: newCount } = await supabase
-            .from('notifications')
-            .select('*', { count: 'exact', head: true })
-            .eq('user_id', user.id)
-            .eq('read', false);
-          setUnreadCount(newCount ?? 0);
-        })
+        }, () => countUnread(user.id))
         .subscribe();
     };
 
@@ -8466,6 +8472,7 @@ function App() {
       const join = async () => {
         const { error: joinError } = await supabase.rpc('join_album', { p_album: id });
         if (joinError) { Alert.alert('No pudimos unirte', 'Revisa tu conexión y vuelve a tocar el link.'); return; }
+        tellOwnerJoined(invite.album_id, invite.album_name).catch(() => {});
         openAlbum(invite.album_id);
       };
       Alert.alert(
@@ -9251,34 +9258,6 @@ function makeStyles(C) {
     fontSize: 13,
     fontFamily: F.medium,
     color: C.brand,
-  },
-  notifFilterRow: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 22,
-    marginBottom: 20,
-    flexWrap: 'wrap',
-  },
-  notifFilterChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 9999,
-    backgroundColor: C.surface,
-    borderWidth: 1,
-    borderColor: C.border,
-  },
-  notifFilterChipOn: {
-    backgroundColor: C.brand,
-    borderColor: C.brand,
-  },
-  notifFilterChipText: {
-    fontSize: 13,
-    fontFamily: F.medium,
-    color: C.textSoft,
-  },
-  notifFilterChipTextOn: {
-    color: 'white',
-    fontFamily: F.semibold,
   },
   notifItemV2: {
     flexDirection: 'row',
