@@ -14,6 +14,7 @@ export const STORES_PUBLISHED = false;
 // Correo de contacto que muestra la app (soporte y privacidad).
 // Es PROVISIONAL: cuando haya dominio propio, se cambia aquí y en ningún otro lugar.
 export const SUPPORT_EMAIL = 'mfvargasdelrio@gmail.com';
+export const supportMailUrl = (subject) => 'mailto:' + SUPPORT_EMAIL + '?subject=' + encodeURIComponent(subject);
 
 // Dominios que sirven la página de invitación (Android App Links / iOS Universal Links).
 // El PRIMERO es el que la app comparte; los demás se siguen aceptando para que

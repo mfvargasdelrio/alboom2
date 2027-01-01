@@ -1,10 +1,13 @@
 /**
- * delete-account — Supabase Edge Function (Deno)
+ * delete-account — Supabase Edge Function (Deno). SIN ACTIVAR.
  *
- * Elimina permanentemente la cuenta del usuario autenticado:
- *   1. Archivos de Storage (fotos de álbumes + avatar)
- *   2. Registros en la base de datos (photos, albums, collaborators, notifications, push_tokens, profiles)
- *   3. Usuario en Supabase Auth (via admin API)
+ * Elimina para siempre la cuenta de quien llama.
+ *   1. La base anota los archivos y borra la cuenta y sus datos, todo o nada
+ *      (propuestas/eliminar_cuenta.sql, que hay que ejecutar antes).
+ *   2. Solo si eso resultó, se borran los archivos. Si falla antes, las fotos siguen ahí.
+ *
+ * Al activarla, el botón vuelve a Perfil. La confirmación tiene que decir que se borran sus
+ * álbumes completos, también las fotos que subieron otras personas.
  *
  * POST /functions/v1/delete-account
  * Auth: Bearer <user_jwt>
@@ -18,101 +21,46 @@ const corsHeaders = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 };
 
+const reply = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+
 serve(async (req) => {
-  // Preflight CORS
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
-  }
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  if (req.method !== 'POST') return reply(405, { error: 'Method not allowed' });
 
   try {
-    // ── 1. Verificar JWT del llamante ──────────────────────────────────────────
+    const url = Deno.env.get('SUPABASE_URL') ?? '';
     const authHeader = req.headers.get('Authorization');
-    if (!authHeader) {
-      return new Response(JSON.stringify({ error: 'Missing Authorization header' }), {
-        status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    if (!authHeader) return reply(401, { error: 'Missing Authorization header' });
 
-    const supabaseUser = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_ANON_KEY') ?? '',
-      { global: { headers: { Authorization: authHeader } } },
-    );
-    const { data: { user }, error: authError } = await supabaseUser.auth.getUser();
-    if (authError || !user) {
-      return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-        status: 401, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
-    }
+    // Se elimina la cuenta de la sesión: nunca una que venga en el mensaje
+    const asCaller = createClient(url, Deno.env.get('SUPABASE_ANON_KEY') ?? '', {
+      global: { headers: { Authorization: authHeader } },
+    });
+    const { data: { user }, error: authError } = await asCaller.auth.getUser();
+    if (authError || !user) return reply(401, { error: 'Unauthorized' });
 
-    // ── 2. Cliente admin con service-role ─────────────────────────────────────
-    const supabaseAdmin = createClient(
-      Deno.env.get('SUPABASE_URL') ?? '',
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '',
-    );
+    const admin = createClient(url, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '');
+    const { data: paths, error } = await admin.rpc('delete_account', { p_user: user.id });
+    if (error) throw error;
 
-    // ── 3. Eliminar archivos de Storage — álbumes del usuario ─────────────────
-    const { data: ownedAlbums } = await supabaseAdmin
-      .from('albums')
-      .select('id')
-      .eq('owner_id', user.id);
-
-    if (ownedAlbums && ownedAlbums.length > 0) {
-      for (const album of ownedAlbums) {
-        try {
-          const { data: folders } = await supabaseAdmin.storage
-            .from('alubum-photos')
-            .list(album.id);
-          if (folders && folders.length > 0) {
-            for (const folder of folders) {
-              const { data: files } = await supabaseAdmin.storage
-                .from('alubum-photos')
-                .list(`${album.id}/${folder.name}`);
-              if (files && files.length > 0) {
-                const paths = files.map((f: { name: string }) => `${album.id}/${folder.name}/${f.name}`);
-                await supabaseAdmin.storage.from('alubum-photos').remove(paths);
-              }
-            }
-          }
-        } catch (_) { /* continuar aunque falle un álbum */ }
+    // Desde aquí la cuenta ya no existe. Un archivo que no se pueda borrar queda sin dueño ni
+    // acceso desde la app: se anota en el registro y no cambia la respuesta.
+    const files: string[] = paths ?? [];
+    let left = 0;
+    for (let i = 0; i < files.length; i += 100) {
+      const group = files.slice(i, i + 100);
+      const removed = await admin.storage.from('alubum-photos').remove(group).catch((e: unknown) => ({ error: e }));
+      if (removed.error) {
+        left += group.length;
+        console.error('delete-account: archivos sin borrar', group);
       }
     }
+    await admin.storage.from('avatars').remove([`${user.id}_avatar.jpg`]).catch(() => {});
 
-    // ── 4. Eliminar avatar del Storage ────────────────────────────────────────
-    await supabaseAdmin.storage
-      .from('avatars')
-      .remove([`${user.id}_avatar.jpg`])
-      .catch(() => {});
-
-    // ── 5. Eliminar registros en la BD ────────────────────────────────────────
-    const ownedAlbumIds = (ownedAlbums || []).map((a: { id: string }) => a.id);
-
-    if (ownedAlbumIds.length > 0) {
-      await supabaseAdmin.from('photos').delete().in('album_id', ownedAlbumIds).catch(() => {});
-      await supabaseAdmin.from('album_collaborators').delete().in('album_id', ownedAlbumIds).catch(() => {});
-      await supabaseAdmin.from('notifications').delete().in('album_id', ownedAlbumIds).catch(() => {});
-      await supabaseAdmin.from('albums').delete().in('id', ownedAlbumIds).catch(() => {});
-    }
-
-    // Registros del usuario en otros álbumes
-    await supabaseAdmin.from('photos').delete().eq('uploaded_by', user.id).catch(() => {});
-    await supabaseAdmin.from('album_collaborators').delete().eq('user_id', user.id).catch(() => {});
-    await supabaseAdmin.from('notifications').delete().eq('user_id', user.id).catch(() => {});
-    await supabaseAdmin.from('push_tokens').delete().eq('user_id', user.id).catch(() => {});
-    await supabaseAdmin.from('profiles').delete().eq('id', user.id).catch(() => {});
-
-    // ── 6. Eliminar el usuario de Supabase Auth ───────────────────────────────
-    const { error: deleteError } = await supabaseAdmin.auth.admin.deleteUser(user.id);
-    if (deleteError) throw deleteError;
-
-    return new Response(JSON.stringify({ success: true }), {
-      status: 200,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return reply(200, { success: true, files_left: left });
   } catch (err) {
     console.error('delete-account error:', err);
-    return new Response(JSON.stringify({ error: String(err) }), {
-      status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    return reply(500, { error: 'No se pudo eliminar la cuenta.' });
   }
 });

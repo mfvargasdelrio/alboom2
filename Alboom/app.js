@@ -50,7 +50,7 @@ import { GoogleIcon, OnbCamera, OnbZone, OnbPeople, OnbPlans } from './src/scree
 import { CameraIcon, SearchIcon, UploadIcon } from './src/screens/AutoUpload/AutoUploadIcons';
 import MapView, { Polygon, Marker, Circle } from 'react-native-maps';
 import { Video, ResizeMode } from 'expo-av';
-import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL } from './src/config/links';
+import { STORE_LINKS, STORES_PUBLISHED, buildInviteMessage, buildJoinUrl, parseJoinUrl, buildPhotoUrl, parsePhotoUrl, SUPPORT_EMAIL, supportMailUrl } from './src/config/links';
 import { COLORS_LIGHT, COLORS_DARK, F, ThemeContext, useTheme, useC, SP, R, T, SIZE, shadow } from './src/theme';
 import { isVideoFile, getInitials, fmtDate, fmtDateTime, fmtDay, fmtRelative, formatBytes, formatRadiusKm, albumCountLine, albumPeopleIds } from './src/utils/format';
 import { albumHasZone, isInZone } from './src/utils/geo';
@@ -75,7 +75,9 @@ import { initPurchases, purchaseProduct, restorePurchases, PRODUCT_IDS } from '.
 import { uploadToAlbum } from './src/services/albumUpload';
 import { addPhotos, clearAddPhotos, clearDone, discardFailed, discardHeld, getAddPhotosState, loadUploadAlbum, loadUploadAlbums, placePhoto, retryFailed, retryHeld, sendHeld, subscribeAddPhotos, undoLast } from './src/services/addPhotos';
 import { HELD_REASON, albumChoices, albumIdOnTop, failedText } from './src/utils/addPhotos';
-import { othersInAlbum, tellAboutPhotos, tellOwnerJoined } from './src/services/albumNotices';
+import { tellAboutPhotos, tellOwnerJoined, whoToTell } from './src/services/albumNotices';
+import { FREE_BYTES, loadUsedBytes } from './src/services/storageUsage';
+import { noticesLabel, zoneCountOf } from './src/utils/profile';
 import { OWN_RECEIPT, noticeRows } from './src/utils/notices';
 import { startLocating } from './src/services/whereTaken';
 import { AUTO_UPLOAD_ENABLED_KEY, getAutoUploadState, setAutoUpload as saveAutoUpload, runAutoUpload, removeLegacyPending } from './src/services/autoUpload';
@@ -107,7 +109,7 @@ setupPushNotificationHandler();
 // re-descargar en cada render.
 // Tag de build visible en Perfil — para confirmar qué versión está instalada.
 // Bumpear en cada build de prueba.
-const BUILD_TAG = 'build 33 · avisos';
+const BUILD_TAG = 'build 34 · perfil y avisos';
 const SIGNED_URL_TTL = 3600; // segundos (1h)
 const _signedUrlCache = new Map(); // storage_path -> { url, exp }
 
@@ -1946,7 +1948,7 @@ function HomeScreen({ navigation }) {
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
   const [totalPhotos, setTotalPhotos] = React.useState(0);
-  const [usedBytes, setUsedBytes] = React.useState(0);
+  const [usedBytes, setUsedBytes] = React.useState(null); // null: no se sabe
   const [user, setUser] = React.useState(null);
   const [sharedCount, setSharedCount] = React.useState(0); // álbumes donde otros también colaboran
   const unlocked = useAlbumUnlocked();
@@ -1955,7 +1957,6 @@ function HomeScreen({ navigation }) {
   const gridWidth = useWindowDimensions().width - HOME_PADDING * 2;
   const columns = Math.max(2, Math.floor((gridWidth + HOME_GAP) / (220 + HOME_GAP)));
   const cardWidth = Math.floor((gridWidth - HOME_GAP * (columns - 1)) / columns);
-  const HOME_MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB plan Free
   const fadeAnim = React.useRef(new Animated.Value(0)).current;
   const slideAnim = React.useRef(new Animated.Value(30)).current;
 
@@ -2044,12 +2045,8 @@ function HomeScreen({ navigation }) {
       setTotalPhotos(normalized.reduce((sum, a) => sum + (a.photos || 0), 0));
       // "Compartidos" = álbumes que tienen ≥1 colaborador (excluyendo al dueño)
       setSharedCount((collabAlbums || []).length + (owned || []).filter(a => a.collaborators?.length > 0).length);
-      // Calcular espacio usado
-      const { data: photoSizes } = await supabase
-        .from('photos').select('file_size').eq('uploaded_by', user.id);
-      if (photoSizes) {
-        setUsedBytes(photoSizes.reduce((sum, p) => sum + (p.file_size || 0), 0));
-      }
+      const used = await loadUsedBytes();
+      if (used !== null) setUsedBytes(used);
     } catch (e) {
       console.log('Error cargando albumes:', e);
     }
@@ -2121,16 +2118,18 @@ function HomeScreen({ navigation }) {
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 }}>
           <Text style={{ fontSize: 12, color: C.textFaint, fontFamily: F.regular }}>Almacenamiento</Text>
           <Text style={{ fontSize: 12, color: C.textSoft, fontFamily: F.mono }}>
-            {formatBytes(usedBytes)} / 5 GB
+            {usedBytes === null ? '5 GB gratis' : formatBytes(usedBytes) + ' / 5 GB'}
           </Text>
         </View>
-        <View style={{ height: 4, borderRadius: 2, backgroundColor: C.surface2, overflow: 'hidden' }}>
-          <View style={{
-            height: 4, borderRadius: 2,
-            width: Math.min((usedBytes / HOME_MAX_BYTES) * 100, 100) + '%',
-            backgroundColor: usedBytes / HOME_MAX_BYTES > 0.85 ? C.error : C.brand,
-          }} />
-        </View>
+        {usedBytes !== null && (
+          <View style={{ height: 4, borderRadius: 2, backgroundColor: C.surface2, overflow: 'hidden' }}>
+            <View style={{
+              height: 4, borderRadius: 2,
+              width: Math.min((usedBytes / FREE_BYTES) * 100, 100) + '%',
+              backgroundColor: usedBytes / FREE_BYTES > 0.85 ? C.error : C.brand,
+            }} />
+          </View>
+        )}
       </View>
     </Animated.View>
   );
@@ -3859,7 +3858,6 @@ function HomeStack() {
       <HomeStackNav.Screen name="EditProfile" component={EditProfileScreen} />
       <HomeStackNav.Screen name="ShareAlbum" component={ShareAlbumScreen} />
       <HomeStackNav.Screen name="AlbumStats" component={AlbumStatsScreen} />
-      <HomeStackNav.Screen name="Planes" component={PlansScreen} />
       <HomeStackNav.Screen name="Privacidad" component={PrivacyScreen} />
       <HomeStackNav.Screen name="Ayuda" component={HelpScreen} />
     </HomeStackNav.Navigator>
@@ -3873,7 +3871,6 @@ function ProfileStack() {
       <ProfileStackNav.Screen name="ProfileMain" component={ProfileScreen} />
       <ProfileStackNav.Screen name="EditProfile"  component={EditProfileScreen} />
       <ProfileStackNav.Screen name="NotifSettings" component={NotifSettingsScreen} />
-      <ProfileStackNav.Screen name="Planes"       component={PlansScreen} />
       <ProfileStackNav.Screen name="Privacidad"   component={PrivacyScreen} />
       <ProfileStackNav.Screen name="Ayuda"        component={HelpScreen} />
     </ProfileStackNav.Navigator>
@@ -4047,6 +4044,7 @@ function MapScreen() {
   );
 }
 
+// Sin ruta: no se abre hasta que se pueda comprar un plan
 function PlansScreen({ navigation }) {
   const C = useC();
   const styles = useStyles();
@@ -4244,6 +4242,9 @@ function PlansScreen({ navigation }) {
   );
 }
 
+const writeToSupport = (subject) => Linking.openURL(supportMailUrl(subject))
+  .catch(() => Alert.alert('No se pudo abrir tu correo', 'Escríbenos a ' + SUPPORT_EMAIL));
+
 function PrivacyScreen({ navigation }) {
   const C = useC();
   const styles = useStyles();
@@ -4254,15 +4255,15 @@ function PrivacyScreen({ navigation }) {
     },
     {
       title: 'Cómo usamos tus datos',
-      body: 'Tus datos se usan exclusivamente para ofrecerte el servicio de álbumes compartidos. No vendemos ni compartimos tu información con terceros con fines comerciales.',
+      body: 'Tus datos se usan solo para ofrecerte el servicio de álbumes compartidos. No vendemos tus fotos ni tu información. Usamos servicios externos para guardar las fotos y mostrar los mapas.',
     },
     {
       title: 'Almacenamiento',
-      body: 'Las fotos se almacenan de forma segura en servidores de Supabase Storage. Solo tú y los colaboradores del álbum pueden ver las fotos compartidas en él.',
+      body: 'Las fotos de un álbum solo las ven las personas de ese álbum.',
     },
     {
       title: 'Eliminación de datos',
-      body: `Puedes eliminar tus álbumes y fotos en cualquier momento desde la app. Para eliminar tu cuenta y todos tus datos, contáctanos a ${SUPPORT_EMAIL}.`,
+      body: `Puedes eliminar tus álbumes y fotos en cualquier momento desde la app. Para eliminar tu cuenta y todos tus datos, escríbenos a ${SUPPORT_EMAIL} desde el correo de tu cuenta.`,
     },
     {
       title: 'Contacto',
@@ -4277,7 +4278,7 @@ function PrivacyScreen({ navigation }) {
           <Text style={styles.backText}>Volver</Text>
         </TouchableOpacity>
         <Text style={styles.detailTitle}>Privacidad</Text>
-        <Text style={styles.detailMeta}>Última actualización: enero 2025</Text>
+        <Text style={styles.detailMeta}>Última actualización: enero 2027</Text>
       </View>
       {sections.map((s, i) => (
         <View key={i} style={[styles.newAlbumSection, {marginBottom: 4}]}>
@@ -4289,7 +4290,7 @@ function PrivacyScreen({ navigation }) {
       ))}
       <TouchableOpacity
         style={[styles.btnGhost, {marginHorizontal: 20, marginTop: 8, marginBottom: 40}]}
-        onPress={() => Linking.openURL('mailto:' + SUPPORT_EMAIL)}>
+        onPress={() => writeToSupport('Privacidad en alboom')}>
         <Text style={styles.btnGhostText}>✉️ Contactar sobre privacidad</Text>
       </TouchableOpacity>
     </ScrollView>
@@ -4304,11 +4305,11 @@ function HelpScreen({ navigation }) {
   const faqs = [
     {
       q: '¿Cómo funciona la subida automática?',
-      a: 'Cuando abres la app y estás dentro de la zona geográfica del álbum, las fotos tomadas en ese periodo se suben automáticamente. Debes tener activado el permiso de ubicación y galería.',
+      a: 'Mira dónde y cuándo se tomó cada foto. Si fue en la zona y en las fechas del álbum, la sube sola. Puede subirla después, aunque ya no estés en la zona. Necesita los permisos de fotos y de ubicación, y estar encendida en Perfil y en el álbum.',
     },
     {
       q: '¿Cómo creo un álbum?',
-      a: 'Ve a la pestaña "Inicio" y presiona "+ Crear nuevo album". Configura el nombre, zona (radio o polígono), fechas y permisos. Los colaboradores que invites podrán subir fotos automáticamente.',
+      a: 'Ve a la pestaña "Inicio" y toca "+ Crear nuevo álbum". Elige el nombre, la zona, las fechas y los permisos. Después puedes invitar a otras personas.',
     },
     {
       q: '¿Cómo invito a alguien a mi álbum?',
@@ -4320,15 +4321,15 @@ function HelpScreen({ navigation }) {
     },
     {
       q: '¿Qué pasa si desactivo la subida automática?',
-      a: 'Las fotos no se subirán automáticamente. Puedes subirlas a mano: entra al álbum y toca "Subir fotos".',
+      a: 'Las fotos no se suben solas. Las que quieras las agregas a mano: entra al álbum y toca "Subir fotos".',
     },
     {
-      q: '¿Cuánto almacenamiento tengo en el plan Free?',
-      a: 'El plan Free incluye 5 GB de almacenamiento y hasta 3 álbumes activos. Si necesitas más, puedes ampliar a un plan de pago desde tu perfil.',
+      q: '¿Cuánto espacio tengo en el plan Gratis?',
+      a: 'El plan Gratis incluye 5 GB. Cuentan las fotos de los álbumes que creaste, también las que suben otras personas ahí. Los planes de pago todavía no se pueden comprar.',
     },
     {
       q: '¿Cómo elimino mi cuenta?',
-      a: `Para eliminar tu cuenta y todos tus datos, escríbenos a ${SUPPORT_EMAIL} indicando el email de tu cuenta. Procesamos las solicitudes dentro de 5 días hábiles.`,
+      a: `Para eliminar tu cuenta y todos tus datos, escríbenos a ${SUPPORT_EMAIL} desde el correo de tu cuenta. Se borran tus álbumes completos, también las fotos que subieron otras personas ahí.`,
     },
   ];
 
@@ -4371,7 +4372,7 @@ function HelpScreen({ navigation }) {
         <Text style={[styles.newAlbumLabel, {marginBottom: 10}]}>¿No encontraste lo que buscas?</Text>
         <TouchableOpacity
           style={[styles.btnPrimary, {marginHorizontal: 0}]}
-          onPress={() => Linking.openURL('mailto:' + SUPPORT_EMAIL)}>
+          onPress={() => writeToSupport('Ayuda con alboom')}>
           <Text style={styles.btnText}>✉️ Escribir al soporte</Text>
         </TouchableOpacity>
       </View>
@@ -4625,19 +4626,19 @@ function PhotoDetailScreen({ route, navigation }) {
       if (currentPhoto.album_id) {
         const name = user.user_metadata?.full_name || user.email?.split('@')[0] || 'Alguien';
         const albumLabel = albumName ? ' en ' + albumName : '';
-        const others = await othersInAlbum(currentPhoto.album_id, user.id);
-        if (others.length > 0) {
-          const notifRows = others.map(id => ({
+        const tell = await whoToTell(currentPhoto.album_id, user.id, 'like');
+        if (tell.rows.length > 0 || tell.push.length > 0) {
+          const notifRows = tell.rows.map(id => ({
             user_id: id, type: 'like',
             title: id === currentPhoto.uploaded_by
               ? name + ' reaccionó ' + emoji + ' a tu foto'
               : name + ' reaccionó ' + emoji + ' a una foto' + albumLabel,
             body: '', data: { album_id: currentPhoto.album_id, photo_id: currentPhoto.id }, read: false,
           }));
-          await supabase.from('notifications').insert(notifRows);
+          if (notifRows.length) await supabase.from('notifications').insert(notifRows);
           // Batch: distintos títulos según si el collab es el fotógrafo o no
           const photoNotifData = { album_id: currentPhoto.album_id, photo_id: currentPhoto.id };
-          await sendPushBatch(others.map(id => ({
+          await sendPushBatch(tell.push.map(id => ({
             userId: id,
             title: id === currentPhoto.uploaded_by
               ? name + ' ' + emoji + ' tu foto'
@@ -4792,9 +4793,9 @@ function PhotoDetailScreen({ route, navigation }) {
         const shortText = '"' + commentText.slice(0, 80) + (commentText.length > 80 ? '...' : '') + '"';
         const albumLabel = albumName ? ' en ' + albumName : '';
         const notifData = { album_id: currentPhoto.album_id, photo_id: currentPhoto.id };
-        const others = await othersInAlbum(currentPhoto.album_id, user.id);
-        if (others.length > 0) {
-          const notifRows = others.map(id => ({
+        const tell = await whoToTell(currentPhoto.album_id, user.id, 'comment');
+        if (tell.rows.length > 0 || tell.push.length > 0) {
+          const notifRows = tell.rows.map(id => ({
             user_id: id,
             type: 'comment',
             title: id === currentPhoto.uploaded_by
@@ -4804,9 +4805,9 @@ function PhotoDetailScreen({ route, navigation }) {
             data: notifData,
             read: false,
           }));
-          await supabase.from('notifications').insert(notifRows);
+          if (notifRows.length) await supabase.from('notifications').insert(notifRows);
           // Batch: distintos títulos según si el collab es el fotógrafo o no
-          await sendPushBatch(others.map(id => ({
+          await sendPushBatch(tell.push.map(id => ({
             userId: id,
             title: id === currentPhoto.uploaded_by
               ? commenterName + ' comentó tu foto'
@@ -4823,12 +4824,12 @@ function PhotoDetailScreen({ route, navigation }) {
             c => c.name.toLowerCase() === mentionedName.toLowerCase() && c.id !== user.id
           );
           if (mentioned) {
-            await supabase.from('notifications').insert({
+            if (tell.rows.includes(mentioned.id)) await supabase.from('notifications').insert({
               user_id: mentioned.id, type: 'comment',
               title: commenterName + ' te mencionó en un comentario',
               body: shortText, data: notifData, read: false,
             });
-            await sendPushToUser(mentioned.id, commenterName + ' te mencionó 💬', shortText, notifData);
+            if (tell.push.includes(mentioned.id)) await sendPushToUser(mentioned.id, commenterName + ' te mencionó 💬', shortText, notifData);
           }
         }
       }
@@ -5892,30 +5893,6 @@ function EditProfileScreen({ navigation }) {
     }
   };
 
-  const handleDeleteAccount = () => {
-    Alert.alert(
-      'Eliminar cuenta',
-      '¿Estás seguro? Esta acción eliminará permanentemente tu cuenta, álbumes y todas tus fotos. No se puede deshacer.',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        { text: 'Eliminar cuenta', style: 'destructive', onPress: async () => {
-          try {
-            const { error } = await supabase.functions.invoke('delete-account');
-            if (error) throw error;
-            await supabase.auth.signOut();
-            Alert.alert('Cuenta eliminada', 'Tu cuenta y todos tus datos han sido eliminados permanentemente.');
-          } catch (e) {
-            Alert.alert(
-              'Error',
-              `No se pudo eliminar la cuenta automáticamente.\n\nContacta a ${SUPPORT_EMAIL} para gestionar la eliminación manualmente.`,
-              [{ text: 'OK' }]
-            );
-          }
-        }},
-      ]
-    );
-  };
-
   return (
     <ScrollView style={styles.container} keyboardShouldPersistTaps="handled">
       <View style={styles.detailHeader}>
@@ -6038,12 +6015,7 @@ function EditProfileScreen({ navigation }) {
         </TouchableOpacity>
       </View>
 
-      {/* Eliminar cuenta */}
-      <TouchableOpacity
-        style={[styles.btnGhost, {marginTop: 8, marginBottom: 40, borderColor: 'rgba(200,50,50,0.3)'}]}
-        onPress={handleDeleteAccount}>
-        <Text style={[styles.btnGhostText, {color: 'rgba(200,50,50,0.6)'}]}>Eliminar cuenta</Text>
-      </TouchableOpacity>
+      <View style={{height: 40}} />
     </ScrollView>
   );
 }
@@ -6508,34 +6480,37 @@ function NotifSettingsScreen({ navigation }) {
   const [newPhotos, setNewPhotos] = React.useState(true);
   const [comments, setComments] = React.useState(true);
   const [collaborators, setCollaborators] = React.useState(true);
-  const [geoNearby, setGeoNearby] = React.useState(false);
   const [weeklySummary, setWeeklySummary] = React.useState(true);
-  const [emailDigest, setEmailDigest] = React.useState(false);
+  const [loadState, setLoadState] = React.useState('loading'); // 'loading' | 'ready' | 'failed'
   const [saving, setSaving] = React.useState(false);
   const [saveMsg, setSaveMsg] = React.useState('');
 
-  // Cargar preferencias desde Supabase al abrir la pantalla
-  React.useEffect(() => {
-    const load = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
-      const { data } = await supabase
+  // Hasta que carguen no se muestran ni se pueden guardar: pisarían los que ya tenía
+  const load = React.useCallback(async () => {
+    setLoadState('loading');
+    try {
+      const { data: { user }, error: userError } = await supabase.auth.getUser();
+      if (!user) throw userError || new Error('Sin sesión');
+      const { data, error } = await supabase
         .from('notification_settings')
         .select('*')
         .eq('user_id', user.id)
-        .single();
+        .maybeSingle();
+      if (error) throw error;
       if (data) {
         setPushEnabled(data.push_enabled ?? true);
         setNewPhotos(data.new_photos ?? true);
         setComments(data.comments ?? true);
         setCollaborators(data.new_collaborators ?? true);
-        setGeoNearby(data.geo_nearby ?? false);
         setWeeklySummary(data.weekly_summary ?? true);
-        setEmailDigest(data.email_digest ?? false);
       }
-    };
-    load();
+      setLoadState('ready');
+    } catch (e) {
+      console.log('Error cargando ajustes de avisos:', e?.message || e);
+      setLoadState('failed');
+    }
   }, []);
+  React.useEffect(() => { load(); }, [load]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -6549,9 +6524,7 @@ function NotifSettingsScreen({ navigation }) {
       new_photos: newPhotos,
       comments,
       new_collaborators: collaborators,
-      geo_nearby: geoNearby,
       weekly_summary: weeklySummary,
-      email_digest: emailDigest,
       updated_at: new Date().toISOString(),
     };
 
@@ -6572,74 +6545,66 @@ function NotifSettingsScreen({ navigation }) {
           <Text style={styles.backText}>Volver</Text>
         </TouchableOpacity>
         <Text style={styles.detailTitle}>Notificaciones</Text>
-        <Text style={styles.detailMeta}>Configura que avisos quieres recibir</Text>
+        <Text style={styles.detailMeta}>Configura qué avisos quieres recibir</Text>
       </View>
+      {loadState === 'loading' && <ActivityIndicator color={C.brand} style={{ marginTop: 40 }} />}
+      {loadState === 'failed' && (
+        <View style={{ paddingHorizontal: 20, paddingVertical: 24, alignItems: 'center' }}>
+          <Text style={{ fontSize: 14, fontFamily: F.medium, color: C.text, textAlign: 'center' }}>No se pudieron cargar tus ajustes</Text>
+          <Text style={{ fontSize: 13, fontFamily: F.regular, color: C.textSoft, marginTop: 2 }}>Revisa tu conexión.</Text>
+          <TouchableOpacity onPress={load} accessibilityRole="button" style={{ minHeight: 44, paddingHorizontal: 12, justifyContent: 'center' }}>
+            <Text style={{ fontSize: 14, fontFamily: F.semibold, color: C.brand }}>Reintentar</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+      {loadState === 'ready' && <>
       <View style={styles.notifSettingSection}>
         <Text style={styles.notifSettingTitle}>General</Text>
         <View style={styles.configBlock}>
           <View style={styles.configRow}>
             <View style={{flex: 1}}>
               <Text style={styles.configVal}>Notificaciones push</Text>
-              <Text style={styles.notifSettingDesc}>Recibir avisos en tu telefono</Text>
+              <Text style={styles.notifSettingDesc}>Recibir avisos en tu teléfono</Text>
             </View>
             <AppToggle value={pushEnabled} onPress={() => setPushEnabled(!pushEnabled)} accessibilityLabel="Activar notificaciones push" />
           </View>
         </View>
       </View>
-      <View style={[styles.notifSettingSection, {opacity: pushEnabled ? 1 : 0.4}]}>
-        <Text style={styles.notifSettingTitle}>Actividad en albumes</Text>
+      <View style={styles.notifSettingSection}>
+        <Text style={styles.notifSettingTitle}>Actividad en álbumes</Text>
         <View style={styles.configBlock}>
           <View style={styles.configRow}>
             <View style={{flex: 1}}>
               <Text style={styles.configVal}>Nuevas fotos</Text>
               <Text style={styles.notifSettingDesc}>Cuando alguien sube fotos</Text>
             </View>
-            <AppToggle value={newPhotos} onPress={() => pushEnabled && setNewPhotos(!newPhotos)} accessibilityLabel="Notificar nuevas fotos" />
+            <AppToggle value={newPhotos} onPress={() => setNewPhotos(!newPhotos)} accessibilityLabel="Notificar nuevas fotos" />
           </View>
           <View style={styles.configRow}>
             <View style={{flex: 1}}>
               <Text style={styles.configVal}>Comentarios</Text>
               <Text style={styles.notifSettingDesc}>Cuando comentan tus fotos</Text>
             </View>
-            <AppToggle value={comments} onPress={() => pushEnabled && setComments(!comments)} accessibilityLabel="Notificar comentarios" />
+            <AppToggle value={comments} onPress={() => setComments(!comments)} accessibilityLabel="Notificar comentarios" />
           </View>
           <View style={[styles.configRow, {borderBottomWidth: 0}]}>
             <View style={{flex: 1}}>
               <Text style={styles.configVal}>Nuevos colaboradores</Text>
               <Text style={styles.notifSettingDesc}>Cuando alguien se une</Text>
             </View>
-            <AppToggle value={collaborators} onPress={() => pushEnabled && setCollaborators(!collaborators)} accessibilityLabel="Notificar nuevos colaboradores" />
+            <AppToggle value={collaborators} onPress={() => setCollaborators(!collaborators)} accessibilityLabel="Notificar nuevos colaboradores" />
           </View>
         </View>
       </View>
       <View style={[styles.notifSettingSection, {opacity: pushEnabled ? 1 : 0.4}]}>
-        <Text style={styles.notifSettingTitle}>Geolocalización</Text>
-        <View style={styles.configBlock}>
-          <View style={styles.configRow}>
-            <View style={{flex: 1}}>
-              <Text style={styles.configVal}>Fotos cerca tuyo</Text>
-              <Text style={styles.notifSettingDesc}>Cuando hay fotos a menos de 500 m · Premium</Text>
-            </View>
-            <AppToggle value={geoNearby} onPress={() => pushEnabled && setGeoNearby(!geoNearby)} accessibilityLabel="Notificar fotos cercanas" />
-          </View>
-        </View>
-      </View>
-      <View style={styles.notifSettingSection}>
         <Text style={styles.notifSettingTitle}>Resúmenes</Text>
         <View style={styles.configBlock}>
-          <View style={styles.configRow}>
-            <View style={{flex: 1}}>
-              <Text style={styles.configVal}>Resumen semanal</Text>
-              <Text style={styles.notifSettingDesc}>Un resumen cada domingo</Text>
-            </View>
-            <AppToggle value={weeklySummary} onPress={() => setWeeklySummary(!weeklySummary)} accessibilityLabel="Activar resumen semanal" />
-          </View>
           <View style={[styles.configRow, {borderBottomWidth: 0}]}>
             <View style={{flex: 1}}>
-              <Text style={styles.configVal}>Digest por email</Text>
-              <Text style={styles.notifSettingDesc}>Resumen mensual por correo</Text>
+              <Text style={styles.configVal}>Resumen semanal</Text>
+              <Text style={styles.notifSettingDesc}>Como máximo una vez por semana, al abrir la app</Text>
             </View>
-            <AppToggle value={emailDigest} onPress={() => setEmailDigest(!emailDigest)} accessibilityLabel="Activar digest por email" />
+            <AppToggle value={weeklySummary} onPress={() => setWeeklySummary(!weeklySummary)} accessibilityLabel="Activar resumen semanal" />
           </View>
         </View>
       </View>
@@ -6653,8 +6618,9 @@ function NotifSettingsScreen({ navigation }) {
         style={[styles.btnPrimary, {marginBottom: 40, opacity: saving ? 0.6 : 1}]}
         onPress={handleSave}
         disabled={saving}>
-        <Text style={styles.btnText}>{saving ? 'Guardando...' : 'Guardar configuracion'}</Text>
+        <Text style={styles.btnText}>{saving ? 'Guardando...' : 'Guardar configuración'}</Text>
       </TouchableOpacity>
+      </>}
     </ScrollView>
   );
 }
@@ -7144,9 +7110,9 @@ function ProfileScreen({ navigation }) {
   const [albumCount, setAlbumCount] = React.useState(0);
   const [photoCount, setPhotoCount] = React.useState(0);
   const [zoneCount, setZoneCount] = React.useState(0);
-  const [usedBytes, setUsedBytes] = React.useState(0);
+  const [usedBytes, setUsedBytes] = React.useState(null); // null: no se sabe
 
-  const MAX_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB plan Free
+  const [noticeSettings, setNoticeSettings] = React.useState(undefined); // undefined: sin cargar
   const [refreshing, setRefreshing] = React.useState(false);
   const [hasLock, setHasLock] = React.useState(false);
   const [lockModal, setLockModal] = React.useState(null); // null | 'set' | 'remove'
@@ -7162,22 +7128,14 @@ function ProfileScreen({ navigation }) {
       .select('id, zones, lat')
       .eq('owner_id', user.id);
     setAlbumCount((ownedAlbums || []).length);
-    const zones = (ownedAlbums || []).filter(a => {
-      try {
-        const z = typeof a.zones === 'string' ? JSON.parse(a.zones) : a.zones;
-        return (Array.isArray(z) && z.length > 0) || a.lat != null;
-      } catch { return a.lat != null; }
-    });
-    setZoneCount(zones.length);
-    // Fotos subidas
-    const { data: photos } = await supabase
+    setZoneCount((ownedAlbums || []).reduce((sum, a) => sum + zoneCountOf(a), 0));
+    const { count } = await supabase
       .from('photos')
-      .select('file_size')
+      .select('id', { count: 'exact', head: true })
       .eq('uploaded_by', user.id);
-    if (photos) {
-      setPhotoCount(photos.length);
-      setUsedBytes(photos.reduce((sum, p) => sum + (p.file_size || 0), 0));
-    }
+    if (count != null) setPhotoCount(count);
+    const used = await loadUsedBytes();
+    if (used !== null) setUsedBytes(used);
   };
 
   React.useEffect(() => {
@@ -7186,6 +7144,19 @@ function ProfileScreen({ navigation }) {
       setAutoUploadOn(val !== 'false');
     });
   }, []);
+
+  // Al volver de los ajustes, el texto de la fila tiene que decir lo que quedó guardado
+  useFocusEffect(React.useCallback(() => {
+    let alive = true;
+    (async () => {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const { data, error } = await supabase.from('notification_settings')
+        .select('push_enabled, new_photos, comments, new_collaborators').eq('user_id', user.id).maybeSingle();
+      if (alive && !error) setNoticeSettings(data);
+    })();
+    return () => { alive = false; };
+  }, []));
 
   const toggleAutoUpload = async (val) => {
     setAutoUploadOn(val);
@@ -7210,43 +7181,7 @@ function ProfileScreen({ navigation }) {
     setLoggingOut(false);
   };
 
-  const handleDeleteAccount = () => {
-    Alert.alert(
-      'Eliminar cuenta',
-      '¿Estás seguro? Esta acción eliminará permanentemente tu cuenta, todos tus álbumes y fotos. No se puede deshacer.',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Eliminar cuenta',
-          style: 'destructive',
-          onPress: () => {
-            Alert.alert(
-              'Confirmación final',
-              'Escribe "ELIMINAR" para confirmar. Esta acción borrará todo tu contenido.',
-              [
-                { text: 'Cancelar', style: 'cancel' },
-                {
-                  text: 'Sí, eliminar todo',
-                  style: 'destructive',
-                  onPress: async () => {
-                    try {
-                      const { error } = await supabase.functions.invoke('delete-account');
-                      if (error) throw error;
-                      await supabase.auth.signOut();
-                    } catch (e) {
-                      Alert.alert('Error', 'No se pudo eliminar la cuenta. Contacta a soporte: ' + SUPPORT_EMAIL);
-                    }
-                  },
-                },
-              ]
-            );
-          },
-        },
-      ]
-    );
-  };
-
-  const usagePct = Math.min((usedBytes / MAX_BYTES) * 100, 100);
+  const usagePct = Math.min((usedBytes / FREE_BYTES) * 100, 100);
 
   const openLockOptions = () => {
     if (!hasLock) { setLockModal('set'); return; }
@@ -7300,36 +7235,32 @@ function ProfileScreen({ navigation }) {
         <Text style={styles.profilePlanName}>
           alboom <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>Gratis</Text>
         </Text>
-        {/* Progress bar */}
-        <View style={styles.profilePlanProgressBg}>
-          <View style={[styles.profilePlanProgressFill, {width: usagePct + '%'}]} />
-        </View>
-        <View style={{flexDirection: 'row', justifyContent: 'space-between', marginTop: 8, marginBottom: 16}}>
-          <Text style={styles.profilePlanUsage}>{formatBytes(usedBytes)} usados</Text>
-          <Text style={styles.profilePlanUsage}>{usagePct.toFixed(1)}%</Text>
-        </View>
-        <TouchableOpacity onPress={() => navigation.navigate('Planes')} style={styles.profilePlanCTA}>
-          <View style={{flex: 1}}>
-            <Text style={styles.profilePlanCTAText}>
-              Pásate a <Text style={{fontFamily: F.displayItalic, fontStyle: 'italic'}}>Plus</Text>
-            </Text>
-            <Text style={styles.profilePlanCTASub}>50 GB · USD 5/mes</Text>
-          </View>
-          <Text style={{color: 'white', fontSize: 18}}>→</Text>
-        </TouchableOpacity>
+        {usedBytes === null ? (
+          <Text style={styles.profilePlanUsage}>5 GB gratis</Text>
+        ) : (
+          <>
+            <View style={styles.profilePlanProgressBg}>
+              <View style={[styles.profilePlanProgressFill, {width: usagePct + '%'}]} />
+            </View>
+            <View style={{flexDirection: 'row', justifyContent: 'space-between', marginTop: 8}}>
+              <Text style={styles.profilePlanUsage}>{formatBytes(usedBytes)} usados</Text>
+              <Text style={styles.profilePlanUsage}>{usagePct.toFixed(1)}%</Text>
+            </View>
+          </>
+        )}
       </View>
 
       {/* Stats row 3 columnas */}
       <View style={styles.profileStatsRow}>
         <View style={styles.profileStatCol}>
           <Text style={styles.profileStatVal}>{albumCount}</Text>
-          <Text style={styles.profileStatLabel}>álbumes</Text>
+          <Text style={styles.profileStatLabel}>álbumes creados</Text>
         </View>
         <View style={[styles.profileStatCol, styles.profileStatColDivider]}>
           <Text style={styles.profileStatVal}>
             {photoCount > 999 ? (photoCount/1000).toFixed(1) + 'k' : photoCount}
           </Text>
-          <Text style={styles.profileStatLabel}>fotos</Text>
+          <Text style={styles.profileStatLabel}>fotos subidas</Text>
         </View>
         <View style={[styles.profileStatCol, styles.profileStatColDivider]}>
           <Text style={styles.profileStatVal}>{zoneCount}</Text>
@@ -7342,7 +7273,7 @@ function ProfileScreen({ navigation }) {
         <TouchableOpacity style={styles.profileSettingRow} onPress={() => navigation.navigate('NotifSettings')}>
           <View style={{flex:1}}>
             <Text style={styles.profileSettingLabel}>Notificaciones</Text>
-            <Text style={styles.profileSettingSub}>Personalizado</Text>
+            {noticeSettings !== undefined && <Text style={styles.profileSettingSub}>{noticesLabel(noticeSettings)}</Text>}
           </View>
           <Text style={{color: C.textFaint, fontSize: 18}}>›</Text>
         </TouchableOpacity>
@@ -7350,7 +7281,7 @@ function ProfileScreen({ navigation }) {
         <View style={styles.profileSettingRow}>
           <View style={{flex:1}}>
             <Text style={styles.profileSettingLabel}>Subida automática</Text>
-            <Text style={styles.profileSettingSub}>Sube fotos al estar en la zona</Text>
+            <Text style={styles.profileSettingSub}>Sube las fotos tomadas en la zona y las fechas del álbum</Text>
           </View>
           <AppToggle value={autoUploadOn} onPress={() => toggleAutoUpload(!autoUploadOn)} accessibilityLabel="Activar subida automática" />
         </View>
@@ -7384,7 +7315,7 @@ function ProfileScreen({ navigation }) {
         <TouchableOpacity style={[styles.profileSettingRow, {borderBottomWidth: 0}]} onPress={() => navigation.navigate('Ayuda')}>
           <View style={{flex:1}}>
             <Text style={styles.profileSettingLabel}>Ayuda y soporte</Text>
-            <Text style={styles.profileSettingSub}>FAQ, contacto, tutoriales</Text>
+            <Text style={styles.profileSettingSub}>Preguntas y contacto</Text>
           </View>
           <Text style={{color: C.textFaint, fontSize: 18}}>›</Text>
         </TouchableOpacity>
@@ -7395,13 +7326,6 @@ function ProfileScreen({ navigation }) {
         disabled={loggingOut}>
         <Text style={[styles.btnGhostText, {color: 'rgba(200,50,50,0.7)'}]}>
           {loggingOut ? 'Cerrando sesión...' : 'Cerrar sesión'}
-        </Text>
-      </TouchableOpacity>
-      <TouchableOpacity
-        style={{marginHorizontal: 20, marginBottom: 40, paddingVertical: 12, alignItems: 'center'}}
-        onPress={handleDeleteAccount}>
-        <Text style={{fontSize: 13, color: C.textFaint, fontFamily: F.regular, textDecorationLine: 'underline'}}>
-          Eliminar cuenta
         </Text>
       </TouchableOpacity>
       <Text style={{fontSize: 11, color: C.textFaint, fontFamily: F.mono, textAlign: 'center', marginBottom: 24}}>
@@ -7452,8 +7376,8 @@ function OnboardingScreen({ navigation }) {
     },
     {
       Illu: OnbPlans,
-      title: 'Elige el plan\nque necesitas',
-      desc: 'Empieza gratis con 5 GB. Amplía a Premium para tener más espacio y calidad alta.',
+      title: 'Empieza\ngratis',
+      desc: 'Tienes 5 GB para las fotos de los álbumes que crees.',
       color: '#faeeda',
     },
   ];
@@ -8296,19 +8220,21 @@ function App() {
         const { data: { user } } = await supabase.auth.getUser();
         if (!user) return;
         // Verificar preferencia del usuario
-        const { data: notifPrefs } = await supabase
-          .from('notification_settings').select('weekly_summary').eq('user_id', user.id).single();
-        if (notifPrefs?.weekly_summary === false) return;
+        const { data: notifPrefs, error: prefsError } = await supabase
+          .from('notification_settings').select('weekly_summary, push_enabled').eq('user_id', user.id).maybeSingle();
+        if (prefsError || notifPrefs?.weekly_summary === false || notifPrefs?.push_enabled === false) return;
         // Throttle: solo una vez por semana
         const lastStr = await AsyncStorage.getItem(WEEKLY_SUMMARY_KEY);
         const lastTs = lastStr ? parseInt(lastStr) : 0;
         const daysSinceLast = (Date.now() - lastTs) / (1000 * 60 * 60 * 24);
         if (daysSinceLast < 7) return;
-        // Obtener álbumes del usuario
-        const { data: collabs } = await supabase
-          .from('album_collaborators').select('album_id').eq('user_id', user.id);
-        if (!collabs || collabs.length === 0) return;
-        const albumIds = collabs.map(c => c.album_id);
+        // Los álbumes que creó y en los que colabora
+        const [{ data: owned }, { data: collabs }] = await Promise.all([
+          supabase.from('albums').select('id').eq('owner_id', user.id),
+          supabase.from('album_collaborators').select('album_id').eq('user_id', user.id),
+        ]);
+        const albumIds = [...new Set([...(owned || []).map(a => a.id), ...(collabs || []).map(c => c.album_id)])];
+        if (albumIds.length === 0) return;
         // Contar fotos subidas esta semana
         const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
         const { count: weekPhotos } = await supabase
@@ -9166,26 +9092,6 @@ function makeStyles(C) {
     fontSize: 12,
     fontFamily: F.regular,
     color: 'rgba(255,255,255,0.65)',
-  },
-  profilePlanCTA: {
-    backgroundColor: C.brand,
-    borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 18,
-    flexDirection: 'row',
-    alignItems: 'center',
-    ...shadow.brand,
-  },
-  profilePlanCTAText: {
-    fontSize: 15,
-    fontFamily: F.semibold,
-    color: 'white',
-    marginBottom: 2,
-  },
-  profilePlanCTASub: {
-    fontSize: 11,
-    fontFamily: F.regular,
-    color: 'rgba(255,255,255,0.78)',
   },
   // Stats row 3 cols
   profileStatsRow: {

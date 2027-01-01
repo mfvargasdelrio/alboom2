@@ -46,10 +46,15 @@ test('avisos: una fila está leída solo si lo está todo lo que junta', () => {
   assert.equal(noticeRows([notice(0, 'Ana subió 3 fotos', read), notice(1, 'Ana subió 1 foto', read)])[0].read, true);
 });
 
-const service = ({ owner = 'duena', members = ['yo', 'luis'], me = 'yo' } = {}) => {
-  const log = { rows: [], push: [] };
+const service = ({ owner = 'duena', members = ['yo', 'luis'], me = 'yo', recipients } = {}) => {
+  const log = { rows: [], push: [], asked: [] };
   const supabase = {
     auth: { getUser: async () => ({ data: { user: { id: me, user_metadata: { full_name: 'Ana' } } } }) },
+    // Sin `recipients`, la función todavía no está en la base
+    rpc: async (name, args) => {
+      log.asked.push(name + ' ' + args.p_kind + ' ' + args.p_push);
+      return recipients ? recipients(args) : { data: null, error: { code: 'PGRST202' } };
+    },
     from: (table) => {
       const q = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: owner && { owner_id: owner } }),
         insert: async (v) => { assert.equal(table, 'notifications'); log.rows.push(...[].concat(v)); return { error: null }; },
@@ -57,7 +62,7 @@ const service = ({ owner = 'duena', members = ['yo', 'luis'], me = 'yo' } = {}) 
       return q;
     },
   };
-  return { log, ...loadModule('src/services/albumNotices.js', { '../../supabase': { supabase }, './pushNotifications': { sendPushBatch: async (m) => { log.push.push(...m); } } }) };
+  return { log, ...loadModule('src/services/albumNotices.js', { '../../supabase': { supabase }, '@react-native-async-storage/async-storage': { default: {} }, './pushNotifications': { sendPushBatch: async (m) => { log.push.push(...m); } } }) };
 };
 const me = { id: 'yo', user_metadata: { full_name: 'Ana' } };
 const ids = (list) => list.map((x) => x.user_id || x.userId).join();
@@ -68,8 +73,8 @@ test('avisos: las fotos llegan al dueño y a los colaboradores, una vez y no a q
   assert.equal(ids(s.log.rows), 'duena,luis');
   assert.equal(ids(s.log.push), 'duena,luis');
   assert.equal(titles([{ ...s.log.rows[0], id: 'x', created_at: at(0) }])[0], 'Ana subió 12 fotos a Casa');
-  assert.equal((await service({ members: ['duena', 'yo', 'luis'] }).othersInAlbum('casa', 'yo')).join(), 'duena,luis', 'dueño repetido');
-  assert.equal((await service({ owner: 'yo' }).othersInAlbum('casa', 'yo')).join(), 'luis');
+  assert.equal((await service({ members: ['duena', 'yo', 'luis'] }).whoToTell('casa', 'yo', 'like')).rows.join(), 'duena,luis', 'dueño repetido');
+  assert.equal((await service({ owner: 'yo' }).whoToTell('casa', 'yo', 'like')).push.join(), 'luis');
   const alone = service({ owner: 'yo', members: [] });
   await alone.tellAboutPhotos(me, { id: 'casa', name: 'Casa' }, '1 foto');
   assert.equal(alone.log.rows.length + alone.log.push.length, 0);
@@ -86,9 +91,48 @@ test('avisos: cuando alguien se une con el link lo sabe solo el dueño', async (
   assert.equal(own.log.rows.length, 0);
 });
 
+test('avisos: con la función en la base se respetan los interruptores de cada persona', async () => {
+  const answer = (rows, push) => ({ recipients: ({ p_push }) => ({ data: p_push ? push : rows, error: null }) });
+  const s = service(answer(['duena', 'luis'], ['luis']));
+  await s.tellAboutPhotos(me, { id: 'casa', name: 'Casa' }, '1 foto');
+  assert.equal(ids(s.log.rows), 'duena,luis');
+  assert.equal(ids(s.log.push), 'luis', 'con el push apagado queda la fila');
+  assert.equal(s.log.asked.join(), 'notice_recipients new_photo false,notice_recipients new_photo true');
+  const off = service(answer([], []));
+  await off.tellAboutPhotos(me, { id: 'casa', name: 'Casa' }, '1 foto');
+  await off.tellOwnerJoined('casa', 'Casa');
+  assert.equal(off.log.rows.length + off.log.push.length, 0);
+  const joined = service(answer(['duena'], []));
+  await joined.tellOwnerJoined('casa', 'Casa');
+  assert.equal(ids(joined.log.rows), 'duena');
+});
+
+test('perfil: zonas, texto de avisos y espacio', async () => {
+  const { zoneCountOf, noticesLabel } = loadModule('src/utils/profile.js');
+  assert.equal(zoneCountOf({ zones: JSON.stringify([{}, {}, {}]), lat: 1 }), 3);
+  assert.equal(zoneCountOf({ zones: [{}], lat: null }), 1);
+  assert.equal(zoneCountOf({ zones: null, lat: -33 }), 1);
+  assert.equal(zoneCountOf({ zones: '[]', lat: null }), 0);
+  assert.equal(noticesLabel(null), 'Activadas', 'sin ajustes guardados');
+  assert.equal(noticesLabel({ push_enabled: true, new_photos: true, comments: true, new_collaborators: true }), 'Activadas');
+  assert.equal(noticesLabel({ push_enabled: true, weekly_summary: false }), 'Activadas', 'el resumen no cuenta');
+  assert.equal(noticesLabel({ push_enabled: true, comments: false }), 'Personalizado');
+  assert.equal(noticesLabel({ push_enabled: false, comments: false }), 'Desactivadas');
+  const used = (answer) => loadModule('src/services/storageUsage.js', { '../../supabase': { supabase: { rpc: async () => answer } } }).loadUsedBytes();
+  assert.equal(await used({ data: 1234, error: null }), 1234);
+  assert.equal(await used({ data: 0, error: null }), 0);
+  assert.equal(await used({ data: null, error: { code: 'PGRST202' } }), null, 'sin la función no se inventa un número');
+});
+
+test('pantallas: no se puede abrir Planes ni eliminar la cuenta, y los ajustes viejos no se pisan', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
+  assert.doesNotMatch(app, /'Planes'|"Planes"|handleDeleteAccount|functions\.invoke\('delete-account'|geo_nearby:\s*geo|email_digest|select\('file_size'\)\.eq\('uploaded_by'[^\n]*\n\s*if \(photoSizes/);
+  assert.doesNotMatch(app, /mailto:' \+ SUPPORT_EMAIL/);
+});
+
 test('pantallas: nadie crea recibos propios, y la campana y la lista no los cuentan', () => {
   const app = fs.readFileSync(path.join(__dirname, '../../app.js'), 'utf8');
   assert.ok(!/upload_success/.test(app));
   assert.equal(app.split(".neq('type', OWN_RECEIPT)").length - 1, 2);
-  assert.equal(app.split('othersInAlbum(currentPhoto.album_id, user.id)').length - 1, 2, 'comentarios y reacciones');
+  for (const kind of ['like', 'comment']) assert.ok(app.includes("whoToTell(currentPhoto.album_id, user.id, '" + kind + "')"), kind);
 });
